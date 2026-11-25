@@ -1,0 +1,76 @@
+---
+description: Non-negotiable application security, RBAC/RLS, DPDP compliance, and single-node stability rules for Dravya (Express v5, Supabase PostgreSQL 17, Next.js 16 LTS, Expo SDK 58)
+alwaysApply: true
+---
+
+# Dravya Security & Hardening Standards (Always Enforced)
+
+Enforce these 10 non-negotiable security standards across every file in `apps/api`, `apps/web`, `apps/mobile`, and `packages/shared`. Never trade security or crash-prevention guardrails for convenience.
+
+## 1. Authentication, Token Storage & Suspension Kill-Switch (OWASP API2)
+- **Strict Auth Boundary:** Every Express route requires Bearer JWT verification EXCEPT:
+  - Liveness/readiness probes: `GET /health`, `GET /ready`
+  - Unauthenticated auth endpoints: `POST /api/auth/login`, `POST /api/auth/reset`
+  - Dual-mode refresh/logout endpoints: `POST /api/auth/refresh`, `POST /api/auth/logout` (Web authenticates via `HttpOnly` cookie with mandatory server-side `Origin` verification; Mobile authenticates via refresh token in the JSON body without cookies and bypasses the `Origin` check)
+- **Immediate Status Verification:** Never rely solely on JWT expiry. Re-verify `status = 'ACTIVE'` and `role` against `users` inside `app.begin_session($1, $2)` on every DB transaction and WebSocket handshake/fan-out. Return `401` with machine-readable codes: `USER_SUSPENDED`, `USER_EXITED`, `TOKEN_EXPIRED`, or `ROLE_MISMATCH`.
+- **Mobile Token & Key Storage (`apps/mobile`):** Store JWTs and the 256-bit SQLCipher `PRAGMA key` strictly in `expo-secure-store` (never `AsyncStorage`). On `USER_SUSPENDED`, immediately stop background location tasks, delete tokens and the `PRAGMA key`, permanently delete the local SQLite DB file (zero server key escrow), and reset to login. Bare `401` / `TOKEN_EXPIRED` must never wipe local data.
+- **Web Token Storage (`apps/web`):** Issue rotating refresh tokens strictly in `HttpOnly; Secure; SameSite=Lax` cookies (requires same root domain e.g. `app.dravya.in` + `api.dravya.in`, or Next.js `/api/*` rewrite proxy / `SameSite=None; Secure` + `Origin` check). Hold short-lived access tokens strictly in React/JS memory (never `localStorage` or `sessionStorage`).
+- **Zero Token Leaks:** Never pass JWTs in URL query strings. All logging must go through `pino` + `pino-http` with redaction on `req.headers.authorization`, `req.headers.cookie`, `res.headers["set-cookie"]`, `*.password`, `*.token`, `*.access_token`, `*.refresh_token`, `*.session_sig`, and PII fields. Raw `console.log` / `console.error` is forbidden (`no-console: "error"`).
+
+## 2. Authorization, RBAC, IDOR Prevention & Forced RLS (OWASP API1 & API5)
+- **Default-Deny Routing:** Register every Express route through a mandatory role allow-list wrapper (`MR`, `ASM`, `RBM`, `SENIOR_MANAGER`, `CEO`). Unwrapped routes must throw at startup.
+- **IDOR Prevention:** Every endpoint accepting resource IDs (`doctor_id`, `chemist_id`, `visit_id`, `mr_user_id`, `route_plan_stop_id`, `sales_entry_id`) must verify caller access against `user_hierarchy_closure` and `micro_area_assignments` via both Express RBAC and PostgreSQL RLS.
+- **Forced RLS & Session Wrapper:** Enable and force RLS (`ENABLE` + `FORCE ROW LEVEL SECURITY`) on every table. Never export raw `pg.Pool` instances. All request queries must run through `withSession(user, fn)`, executing `SELECT app.begin_session($1, $2)` which binds signed context strictly via `set_config(..., true)` (transaction-local, safe for Supavisor port `6543`).
+- **Least-Privilege Roles & Closed Surfaces:** Use only the four constrained roles (`app_request`, `app_import_matcher`, `app_reporting`, `app_admin`)—zero `BYPASSRLS`, zero `SUPERUSER`, zero table ownership. Prohibit `service_role` on the request path (confined solely to the Supabase Admin invite/reset email module). Keep PostgREST, Supabase Realtime, `anon`, and `authenticated` disabled.
+
+## 3. Mass Assignment & Zod v4 Strict Validation (OWASP API3)
+- **Canonical Shared Schemas:** Define all request/query/param schemas once in `packages/shared` using **Zod v4 (`^4.6.x`)**.
+- **Zod v4 Syntax:** Always use `z.strictObject({...})` (never deprecated v3 `.strict()`) and top-level `z.uuid()` / `z.iso.datetime()`. Reject unknown keys with `400 Bad Request`.
+- **Explicit Field Picking:** Never pass `req.body` directly into Drizzle `.insert()` or `.update()`. Explicitly pick allowlisted fields so clients cannot inject protected columns (`role`, `status`, `approval_status`, `deviation_status`, `counts_toward_kpi`, `approved_by`, `total_visit_count`, `is_latest`).
+
+## 4. SQL Injection, Supavisor Pooler & Text-to-SQL Sandboxing
+- **100% Parameterized Queries:** Use Drizzle ORM (`0.45.x`) or `$1, $2` parameterized raw SQL only—zero string interpolation.
+- **Supavisor Port 6543 Compliance:** All four runtime `pg.Pool` instances (`app_request` 15, `app_reporting` 3, `app_import_matcher` 2, `app_admin` 2; `connectionTimeoutMillis: 5000`) connect via Supavisor Transaction Pooler (`port 6543`). Omit `name` on raw `pg` queries and **prohibit Drizzle `.prepare()` calls**. Use Session Pooler (`port 5432`) strictly for `drizzle-kit` CLI migrations.
+- **Role-Level Timeouts:** Enforce `statement_timeout` (`10s` `app_request`, `15s` `app_reporting`, `60s` `app_import_matcher`, `60s` `app_admin`) and `idle_in_transaction_session_timeout = '15s'` across all four roles directly in PostgreSQL via `ALTER ROLE <role> SET ...`. Use `SET LOCAL statement_timeout = '60s'` only inside streamed CEO export transactions running under `app_request`.
+- **CEO Text-to-SQL Sandbox:** Execute strictly on the isolated `app_reporting` pool inside read-only transactions. Parse generated SQL through an AST parser allowing only a single `SELECT` over `reporting_views_allowlist` with allowlisted functions (reject `set_config`, `RESET ROLE`, `pg_sleep`, and file/network functions), enforce row caps, and audit every query in `exec_query_log`.
+
+## 5. LLM Prompt Injection, Stockist PDF Safety & AI Isolation
+- **Vertex AI Pinning & Failover:** Pin to `gemini-3.5-flash` (GA). Express targets `asia-south1` (Mumbai) primary and handles fallback retry to the `global` endpoint on `429`/`503` inside the existing `AbortSignal.timeout()` (`15s` Text-to-SQL, `30s` PDF/RAG).
+- **Prompt Injection Defense:** Wrap all untrusted MR notes and extracted PDF text inside strict `<untrusted_data>...</untrusted_data>` XML delimiters and enforce structured JSON output schemas.
+- **Deterministic Sales Matching:** Gemini extracts raw Stockist PDF rows only; deterministic Express code performs all database matching and credit assignment.
+- **PDF Upload Hardening:** Enforce `10 MB` max size, validate binary magic bytes (`%PDF-`), reject PDFs containing active exploit actions (`/JavaScript`, `/JS`, `/OpenAction`, `/Launch`), cap concurrency at max 2 simultaneous extractions via an in-process semaphore, store in private Supabase Storage only, and issue short-lived signed URLs exclusively via Express after RBAC checks (uploader, `SENIOR_MANAGER`, `CEO`).
+- **AI Context Exclusions:** Strictly exclude ASM coaching notes, `user_calendar_events`, and `INVALIDATED` ad-hoc visits from all AI/RAG prompts and embeddings.
+
+## 6. Rate Limiting, Pagination, Payload Caps & DoS Protection (OWASP API4)
+- **Reverse Proxy Trust:** Configure `app.set('trust proxy', 1)` in Express behind Railway/Render so IP limiters evaluate the true client IP.
+- **Tiered In-Memory Rate Limits (`express-rate-limit`):**
+  - Authenticated routes keyed strictly by `user_id`: Global `120 req / min`, `POST /api/sync/batch` `30 req / min`, PDF upload `5 / hr`, Vertex AI / Text-to-SQL `15 req / min`, CEO bulk exports `3 / 15 min`.
+  - Unauthenticated/auth routes keyed by IP: `/api/auth/login` & `/api/auth/reset` `10 req / 15 min`; `POST /api/auth/refresh` `60 req / 15 min` (prevents shared office Wi-Fi lockouts).
+- **Pagination & Payload Caps:** Global `express.json({ limit: '512kb' })`; cap `POST /api/sync/batch` at `100` items/request; enforce cursor (keyset) pagination and server-side `?search=` on every unbounded collection across Mobile and Web with Zod `limit` default `50`, hard max `100`.
+- **Streamed CEO Bulk Exports:** HTTPS REST only (never WSS), `role === 'CEO'` (`403` otherwise), max 365-day date range, 500-row keyset streaming directly to HTTP response, max 1 concurrent export server-wide.
+- **Outbound Timeouts:** Every external `fetch()` must set `AbortSignal.timeout()` (`10s` async post-commit Expo Push, `15s` Text-to-SQL, `30s` PDF/RAG).
+
+## 7. Idempotency, Offline Outbox & Replay Protection
+- **Unified Batch Sync:** Route all mobile offline writes—including visits, diverts, joint visit answers, DLP incidents, consent logs, and GPS pings/heartbeats—through `POST /api/sync/batch` keyed by `client_uuid`.
+- **Database Idempotency:** Enforce unique constraints (`UNIQUE (client_uuid)` on unpartitioned `location_pings`; client-UUID keys on visits, events, and DLP rows) with `ON CONFLICT DO NOTHING`. Duplicate replays must return `{ client_uuid, status: "ACCEPTED" }` without double-counting KPIs or `total_visit_count`.
+- **Mobile SQLite Outbox (`apps/mobile`):** `local_outbox_queue` (inside SQLCipher DB) must include `priority INTEGER NOT NULL` (`1–4`) with index `(sync_status, priority ASC, created_at ASC)`, append-only SQLite triggers, and `1–5s` randomized reconnect jitter. Use `expo-background-task` (never deprecated `expo-background-fetch`) for the iOS stationary heartbeat.
+
+## 8. Data Exposure, PII Isolation & DPDP Compliance (Act 2023 + Rules 2025)
+- **Explicit DTO Projections:** Never return raw `SELECT *` rows. Project only required response fields so internal flags, `push_token`, `file_hash`, and audit metadata never leak.
+- **Strict Data Silos:**
+  - `user_calendar_events`: Self-scoped RLS only (zero hierarchy/CEO/export/AI access).
+  - Joint Visit status, ASM GPS proof, and coaching notes: Visible to owning ASM, subtree RBM, and subtree Senior Manager only (strictly hidden from CEO, MR, and AI).
+  - `dlp_incident` alerts: Visible to Senior Manager and CEO only (never ASM, RBM, or MR).
+- **Audit Logging & Erasure:** Log every CEO bulk export and sensitive PII download into monthly-partitioned `pii_access_audit` (composite PK `(id, created_at)`). Do not write synchronous audit rows on routine paginated list scrolls. Execute DPDP erasure cascades synchronously in Express (never cron-batched).
+- **Mobile Screen DLP:** Enforce Android `FLAG_SECURE` on clinical, directory, AI pitch, map, and revenue screens; enforce iOS `addScreenshotListener`, `UIScreen.capturedDidChangeNotification` blur, and app-switcher blur overlay.
+
+## 9. HTTP Security Headers, CORS, CSRF & Error Handling (OWASP API8)
+- **Transport & Headers:** Enforce `helmet()`, TLS-only transport, HSTS on web, and strict single-origin CORS with `credentials: true`.
+- **Server-Side CSRF Defense (Web Cookie Guard):** On `POST /api/auth/refresh` and `POST /api/auth/logout`, if a `Cookie` header is present (Web Dashboard), mandate Express middleware validating that the `Origin` header matches the exact allowed web dashboard origin (`403` otherwise). If no `Cookie` header is present and the refresh token is submitted in the JSON body (`apps/mobile`), bypass the `Origin` check so native mobile clients are never blocked.
+- **Sanitized Error Responses:** Express v5 centralized error middleware must strip stack traces, SQL errors, constraint names, and internal file paths from production responses.
+
+## 10. WebSocket (`ws`) Security & Backpressure
+- **Web Dashboard Only:** Mobile apps (`apps/mobile`) must NEVER open WebSocket connections.
+- **Handshake & Lifecycle:** Require short-lived JWT in the **first WebSocket frame** (never URL query params), verify `Origin` on upgrade, and close unauthenticated sockets after `5s`.
+- **Abuse & Memory Guards:** Enforce `maxPayload: 4096` (4 KB), max `3` concurrent sockets per `user_id`, max `10` inbound messages/min per socket, `30s` server `ping`/`pong` heartbeat (terminate after 2 missed `pong`s), and drop frames or close sockets if `ws.bufferedAmount > 65536` (64 KB).
+- **Dynamic Scoping:** Re-evaluate `user_hierarchy_closure` and active status on every fan-out; auto-close immediately on JWT expiry, suspension, or role change.

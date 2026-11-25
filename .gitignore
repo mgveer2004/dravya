@@ -1,0 +1,31 @@
+# Dependencies
+node_modules/
+
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+
+# Build output
+dist/
+*.tsbuildinfo
+
+# Next.js
+.next/
+next-env.d.ts
+
+# Expo / React Native
+.expo/
+expo-env.d.ts
+/apps/mobile/ios/
+/apps/mobile/android/
+
+# Local databases (SQLite / SQLCipher)
+*.db
+*.db-shm
+*.db-wal
+
+# Logs & OS cruft
+*.log
+.DS_Store
+Thumbs.db

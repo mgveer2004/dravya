@@ -1,0 +1,454 @@
+# Dravya MR Tracker - Definitive Master Guide
+
+## What This Feature Is
+
+**MR taps Start Route → phone tracks every 20m → only the active stop's circle is armed → crossing it marks the stop arrived → MR opens the Modal Hub → each doctor or chemist stays locked until the MR stands within 50m of that pin for 60 seconds → Sniper Ping checks the doorstep at submit, and a watermark covers dead indoor GPS until the MR walks out of that facility's expiry distance → leaving without resolving the visit raises a Red Alert → End Route closes unfinished work as end-of-day, with no fraud alert → no location permission means the app stops.**
+
+This is one company. There is no tenant and no company switcher. Every user has one manager. The tree is CEO → Senior Manager → RBM → ASM → MR. The Senior Manager is the state scope (managing RBMs who own regions).
+
+On a Joint Visit Day, the direct ASM confirms finished calls from the bell. Each confirmation is one GPS check against that call's pin plus a coaching note.
+
+All of these thresholds live in backend settings and can be tuned without an app update:
+
+| Setting | Value |
+| :--- | :--- |
+| Arrival circle, Android | 120m |
+| Arrival circle, iPhone | 200m |
+| Doorstep radius | 50m |
+| Doorstep dwell | 60 seconds |
+| Gray-zone (yellow) time | 30 minutes |
+| Leave radius and time | 250m for 60 seconds |
+| GPS accuracy bar | ≤ 20m |
+| Watermark expiry, Front Door | 100m |
+| Watermark expiry, Chemist | 100m |
+| Watermark expiry, Main Gate | 250m |
+| Sniper Ping timeout | 10 seconds |
+| Live-map heartbeat (Android / iPhone) | 5 minutes / 15 minutes |
+| Stale after missed heartbeat (Android / iPhone) | 15 minutes / 20 minutes |
+| Joint-visit radius | 250m |
+| Joint-visit answer window | 30 minutes |
+| ASM joint snapshot | 3 seconds |
+
+---
+
+## 1. The Active Tracking Window
+
+| Time | What Happens | Who Cares |
+| :--- | :--- | :--- |
+| Morning | MR taps **Start Route → Start Navigation**. The first unresolved stop becomes the active stop and its circle arms. | MR |
+| All day | Phone tracks, detects arrival at the active stop, enforces doorstep locks, validates submit distance, and watches for fraud. | App |
+| Evening | MR taps **End Route**. The phone stops watching. | MR |
+
+**End Route**
+
+* Every doorstep, yellow, and red timer cancels.
+* Every unfinished stop closes as `EOD_AUTO_DIVERT`. That includes a stop the MR reached and did not finish, and a planned stop the MR never reached.
+* The ASM end-of-day report labels each one: **"Unfinished visit because the workday ended."**
+* No Red Alert fires.
+* The outbox flushes when the network is available.
+* Tracking stops. Geofences deregister.
+* The live map keeps a gray dot at the last point and tags it **Route Ended**.
+
+---
+
+## 2. How Tracking Works
+
+The phone follows one battery rule:
+
+> **"I'll only pay attention if you move 20 meters. If you're sitting still, I sleep."**
+
+* **Driving:** the phone wakes about every 20m and saves the position.
+* **Sitting in a waiting room:** no movement, the phone sleeps.
+* **Inside a concrete building:** GPS dies, the phone sleeps.
+* **Battery:** driving about 2–4% per hour. Sitting about 0%. A full day of 8–10 hours is about 15–25%.
+
+The 20m distance filter is what wakes normal high-accuracy tracking.
+
+### Five-minute heartbeat
+
+While a route is open, the phone sends a heartbeat every 5 minutes.
+
+* The heartbeat reads the last cached location, or a low-power network location. It does not start a high-accuracy GPS search.
+* It sends that point, battery level, and network status through the outbox.
+* Movement of 20m or more is detected by the normal distance filter, which wakes the tracking loop.
+* A fresh heartbeat with movement under 20m means the MR is still at the same spot and the phone is alive.
+
+On Android the 5-minute timer runs inside the foreground service. WorkManager remains a 15-minute safety net for the case where that service is killed.On iPhone, because iOS pauses continuous updates when stationary, a 15-minute `expo-background-task` heartbeat reads the last cached location.
+
+---
+
+## 3. Platform Survival
+
+| Feature | Android | iPhone |
+| :--- | :--- | :--- |
+| **Keep-alive** | Foreground service with a persistent notification | Background Location Mode (blue bar) |
+| **Sleep when still** | 20m distance filter | `pausesUpdatesAutomatically: true` |
+| **Route heartbeat** | Every 5 minutes inside the foreground service | Every 15 minutes via `expo-background-task` |
+| **OEM battery killers** | First-launch whitelist UI for Xiaomi, Vivo, Oppo, and Samsung | Apple handles this |
+| **Safety net** | WorkManager every 15 minutes if the foreground service dies | Not used |
+| **Survives force-quit** | Armed geofences survive. Continuous tracking stops. | Both survive |
+| **Survives reboot** | No. The route registers again on the next app launch. | Yes |
+
+---
+
+## 4. Entities and Pins
+
+Geographic location and business details are separate. Every doctor and every chemist has an independent GPS pin.
+
+### Who creates an entity
+
+* An MR or an ASM can create a doctor or a chemist.
+* A draft (name, phone, specialty) can be saved from anywhere.
+* The final save requires a pin dropped while the person is standing at the place.
+
+### Save Pin accuracy
+
+When an MR or ASM taps **Save Pin**, including an ASM re-drop:
+
+1. The app reads the live GPS accuracy.
+2. Accuracy **≤ 20m** saves the pin.
+3. Accuracy **worse than 20m** blocks the save. The popup says: *"GPS signal too weak (Accuracy: [X]m). To prevent future visit check-in errors, please step outside, move closer to a doorway, window, or open area with a clear view of the sky, and try again."*
+
+### Approval
+
+| Who saved it | Status | Who can visit it |
+| :--- | :--- | :--- |
+| MR | `PENDING_APPROVAL` | The creator can put it on today's route and visit it. Other MRs do not see it. |
+| ASM | `ACTIVE` immediately | Available on the master list. |
+
+The direct ASM has a **Pending Approvals** queue and can:
+
+* Correct name and specialty.
+* Convert a Front Door into a Main Gate without deleting the entity.
+* Re-drop the pin. The ASM must be physically at the new location, and the new fix must be ≤ 20m. Remote pin edits are blocked. Pin edits belong to the direct ASM only.
+* Unlink a chemist and link the correct one. The system re-measures the distance.
+* **Approve.** Status becomes `ACTIVE`. The backend notifies the assigned RBM.
+* **Reject.** Status becomes `REJECTED`. The entity stays off the master list and cannot be added to a route. If it was still unresolved on the creator's route, it leaves that route and no Red Alert fires.
+
+### Facility types (doctors)
+
+1. **Front Door (`FRONT_DOOR`).** A small single-doctor clinic. The pin is locked: no other doctor can be added to it later.
+2. **Main Gate (`MAIN_GATE`).** A hospital. The pin stays open: more doctors can be added to the same gate pin later. Doctors on that pin share one doorstep timer and one watermark.
+
+### Chemists
+
+A chemist has no Front Door or Main Gate type. One shop is one pin.
+
+### Linking
+
+* **Add Doctor**, when joining an existing facility, lists **Main Gate** entries only.
+* **Add Chemist**, when linking to a doctor, lists **Front Door and Main Gate** doctors.
+* Either profile can be linked later with the **Link** action.
+
+A doctor and a linked chemist on the same route form one stop.
+
+---
+
+## 5. The Active Stop
+
+The MR sees the full day's route. Every stop that is not the active stop is a gray map marker. The phone ignores those pins.
+
+* **Start Route** arms the first unresolved stop.
+* A stop with one pin arms one circle: **120m on Android, 200m on iPhone.**
+* A linked doctor + chemist stop arms **both** pins, each at the platform radius. Entering either circle marks the whole stop `ARRIVED`.
+* Neighbors stay disarmed, including a clinic 40m away.
+* The next stop's circle stays disarmed until every entity on the current stop is finished.
+
+A stop entity is finished only by one of these:
+
+* Submitted (`ON_SITE` or `SUBMITTED_VIA_WATERMARK`)
+* `DID_NOT_MEET`
+* `MR_DIVERTED`
+* `LEFT_WITHOUT_SUBMIT`
+
+The MR cannot open or arm the next stop while any entity on the current stop is still unfinished. After the last entity is finished, the app disarms the current circles and arms the next stop.
+
+---
+
+## 6. Arrival and the Modal Hub
+
+Crossing the active stop's circle marks the stop `ARRIVED` once. **Visit Complete** enables on the route screen. The MR taps it to open the Modal Hub. The hub lists everyone at the stop, whichever pin was crossed first:
+
+* Dr. A — Walk to door to unlock
+* Dr. B — Walk to door to unlock
+* Chemist — Walk to counter to unlock
+
+Each row stays locked until that entity's own doorstep dwell completes.
+
+**Main Gate.** Doctors who share the gate pin share one 60-second dwell. Completing it unlocks every doctor on that pin. It does not unlock a linked chemist.
+
+**Chemist.** The chemist form stays locked until the MR walks to the chemist pin and completes that pin's own 50m / 60-second dwell.
+
+---
+
+## 7. The Doorstep Lock
+
+A form unlocks only after a GPS fix within **50m of that entity's pin** and a **60-second** dwell.
+
+The doorstep clock never resets once it has started.
+
+* A later GPS jump to 70m keeps the clock running.
+* GPS dying inside the building keeps the clock running.
+
+The MR can complete the chemist dwell first. The doctor on a different pin stays locked until that doctor's own dwell completes.
+
+The yellow 30-minute clock and the red 60-second clock are separate. Those two reset when the MR walks back within 50m of the pin.
+
+---
+
+## 8. Did Not Meet
+
+Did Not Meet is a completed visit. It raises no alert.
+
+The MR can choose it only after that entity's doorstep dwell has unlocked the form. The form asks whether the doctor was met. **No** requires a reason, such as surgery or leave, and then Submit.
+
+Submit uses the same Sniper Ping, watermark, timestamp, and time-on-site as a met visit. The ASM sees that proof.
+
+Standing at a doctor's gate does not allow Did Not Meet for the chemist.
+
+---
+
+## 9. The Watermark
+
+While the MR is within 50m of a pin, the app keeps the best GPS fix whose accuracy is **≤ 20m**. That saved point is the watermark. A weaker fix never replaces it and never deletes it.
+
+Each pin has its own watermark. Doctors who share a Main Gate pin share that pin's watermark.
+
+The watermark expires when a fix with accuracy **≤ 20m** is farther than the expiry distance for that pin. The saved point is wiped. A low-accuracy bounce cannot expire it.
+
+| Pin | Expiry distance |
+| :--- | :--- |
+| `FRONT_DOOR` | 100m |
+| Chemist | 100m |
+| `MAIN_GATE` | 250m |
+
+A Main Gate watermark stays valid anywhere inside the 250m campus. A Front Door or chemist watermark dies at 100m, while the Red Alert boundary stays at 250m.
+
+Returning to the door can save a new watermark. A submit with an accurate on-site Sniper Ping succeeds even if the old watermark has already expired.
+
+---
+
+## 10. Submit (Sniper Ping)
+
+Each form submit fires a **10-second** high-accuracy Sniper Ping.
+
+| Sniper result | Result |
+| :--- | :--- |
+| Accuracy ≤ 20m and distance ≤ 50m | **Clean submit.** Status `ON_SITE`. |
+| Accuracy ≤ 20m and distance > 50m | **Hard block.** *"You must be at the clinic/chemist to submit. Please return to the doorstep."* |
+| Accuracy worse than 20m, watermark still valid | **Submit.** Status `SUBMITTED_VIA_WATERMARK`. |
+| No fix within 10 seconds, watermark still valid | **Submit.** Status `SUBMITTED_VIA_WATERMARK`. |
+| Weak or missing fix, and the watermark is missing or expired | **Hard block.** *"Watermark expired because you left the area. Please return to the clinic doorstep to submit."* |
+
+A passed submit cancels the active yellow and red timers for that entity.
+
+---
+
+## 11. Alerts and Divert Reasons
+
+Three divert reasons stay separate.
+
+| Code | When | Alert |
+| :--- | :--- | :--- |
+| `LEFT_WITHOUT_SUBMIT` | The entity is unresolved, the MR is more than **250m** from **that entity's pin**, and stays there for **60 seconds**. | Red Alert |
+| `EOD_AUTO_DIVERT` | The MR taps **End Route** and the stop is unfinished. | None. End-of-day report: "Unfinished visit because the workday ended." |
+| `MR_DIVERTED` | The MR formally skips the current stop and must enter a reason. Already submitted and Did Not Meet entities stay as they are. Every still-unresolved entity on the stop closes with this code. | None. The ASM sees the reason. |
+
+`MR_DIVERTED` is available before arrival and after arrival. It is how a cancelled clinic is cleared so the next stop can arm.
+
+### Red Alert
+
+The watch is per pin. On a linked stop, submitting the doctor and driving away diverts the chemist only, once the MR has been more than 250m from the chemist pin for 60 seconds. The ASM sees the doctor as visited and the chemist as left without submit. When every entity on the stop is finished, the next stop arms.
+
+### Yellow Alert
+
+The yellow clock starts at `ARRIVED`, not when the modal opens.
+
+If the MR stays between 50m and 250m from the pin for **30 minutes** without finishing the entity, a Yellow Alert fires. The visit stays open. The MR is not diverted.
+
+### What cancels the yellow and red clocks
+
+| Situation | Result |
+| :--- | :--- |
+| MR returns within 50m before the clock ends | That alert clock resets. |
+| Entity is submitted or marked Did Not Meet | That entity's alert clocks cancel. |
+| MR moves from the gray zone into the zone beyond 250m | The yellow clock cancels. The 60-second red clock starts. |
+| MR taps End Route | All clocks cancel. Unfinished stops become `EOD_AUTO_DIVERT`. |
+| MR formally diverts the stop | Unresolved entities become `MR_DIVERTED`. Alert clocks for those entities cancel. |
+
+Red and yellow alerts roll up the manager tree as read-only. RBM, Senior Manager, and CEO can see them. Pin edits stay with the direct ASM.
+
+---
+
+## 12. Offline
+
+* Every visit, alert, pin, location ping, and joint-visit answer saves to on-device SQLite immediately.
+* The outbox syncs in the background when the network returns, including hours later.
+* A joint-visit snapshot is accepted when its own timestamp falls inside that card's 30-minute window.
+* If the phone shuts down, the data remains on disk and syncs on the next launch.
+
+---
+
+## 13. Location Permission
+
+There is no manual "mark arrived" action and no location bypass.
+
+If location permission is denied, the app shows: *"Location access is strictly required for field duty. Please enable it in Settings to continue."*
+
+The MR cannot start a route until location access is on. This is a B2B field-attendance utility.
+
+---
+
+## 14. Live Map and the Manager Tree
+
+Each user has one `manager_id`. A manager sees the MRs in their own subtree. The CEO sees every MR.
+
+| Role | Sidebar | Map |
+| :--- | :--- | :--- |
+| ASM | That ASM's MRs, with a status tag and last-seen time | Those MRs |
+| RBM | ASMs under that RBM. Each ASM row shows Completed, Did Not Meet, Diverted, and Remaining. Expanding an ASM lists that ASM's MRs. | Starts empty (or with zone outlines). Clicking an ASM loads that ASM's MRs onto the map. |
+| Senior Manager | RBMs in that senior manager's subtree, then the same drill-down | Starts empty (or with zone outlines); loads MRs once an ASM is selected in the tree. |
+| CEO | Senior Managers, then RBMs, then ASMs, then MRs | Starts empty (or with zone outlines); loads MRs once an ASM is selected in the tree. |
+
+### Status tags
+
+Every dot shows **last seen X min ago**. The tag is chosen in this order:
+
+| Order | Tag | Rule |
+| :--- | :--- | :--- |
+| 1 | **Route Ended** | End Route was tapped. The dot is gray and stays on the map at the last point. |
+| 2 | **At Stop** | The MR has a stop in `ARRIVED`. |
+| 3 | **Moving** | A fresh update shows movement of at least 20m. |
+| 4 | **Idle** | The heartbeat is fresh, movement is under 20m, and no stop is `ARRIVED`. |
+| 5 | **Stale** | The route is still open and no ping or heartbeat has arrived for 15 minutes (Android) or 20 minutes (iPhone). |
+
+---
+
+## 15. What the MR Sees
+
+| Moment | MR app |
+| :--- | :--- |
+| Morning | "Tap **Start Route** to begin your day." |
+| Joint Visit Day | Banner: "Joint Visit Day — ASM Ramesh is scheduled with you today." |
+| Driving | Tracking active. Android shows the notification. iPhone shows the blue bar. |
+| Arriving | "Arrived at Stop 4." **Visit Complete** enables. |
+| At the stop | The hub lists each person as locked until that pin's dwell finishes. |
+| At the door | "Standing at doorstep… 58… 57… 56…" |
+| Dwell complete | "Form Unlocked." |
+| Submit on site | "Visit Submitted." |
+| Submit away from the pin with a good GPS fix | "You must be at the clinic/chemist to submit. Please return to the doorstep." |
+| Submit after the watermark expired and GPS is weak | "Watermark expired because you left the area. Please return to the clinic doorstep to submit." |
+| Did Not Meet | Reason required. Submit stores the same GPS proof. |
+| Formal skip | A reason is required. The stop closes as `MR_DIVERTED` and the next stop arms. |
+| Leave without resolving | "Visit auto-diverted due to leaving location." The next stop arms once every entity on this stop is finished. |
+| Evening | "Tap **End Route** to stop tracking." |
+
+---
+
+## 16. What the ASM Sees
+
+| Field | Example |
+| :--- | :--- |
+| Live map | Rahul, tagged **At Stop**, last seen 2 min ago. |
+| Route trail | Rahul drove Andheri → Juhu. |
+| Arrival proof | Rahul arrived at Dr. Sharma at 10:23 AM (GPS 12m). |
+| Submit proof | Rahul submitted at 11:15 AM (`ON_SITE` or `SUBMITTED_VIA_WATERMARK`). |
+| Did Not Meet | Rahul did not meet Dr. Mehta. Reason: surgery. GPS proof attached. |
+| Red Alert | Rahul left Ramesh Pharmacy without submitting (`LEFT_WITHOUT_SUBMIT`). |
+| Yellow Alert | Rahul was 100m from Dr. Sharma for 30 minutes. Visit still open. |
+| Formal divert | Rahul skipped Dr. Iyer. Reason recorded (`MR_DIVERTED`). |
+| End of day | Unfinished visits labeled "Unfinished visit because the workday ended" (`EOD_AUTO_DIVERT`). |
+| Daily summary | 12 planned, 9 submitted, 1 Did Not Meet, 1 formal divert, 1 left without submit. |
+| Pending Approvals | New doctors and chemists waiting for Approve or Reject. |
+| Joint Visit Day | Wednesday is marked for Rahul. His app shows the banner. No visit is stamped yet. |
+| Bell | "Rahul finished Dr. Sharma and Dr. Iyer. Joint visit?" 18 minutes left. |
+| Joint stamp | Yes. GPS 12m, 40m from the Main Gate pin. The coaching note is locked. |
+
+RBM, Senior Manager, and CEO see the same visit facts and the same alerts for the MRs in their subtree. They do not edit pins. Joint-visit stamps, the ASM's GPS proof, and coaching notes are visible to the ASM, the RBM, and the Senior Manager. The CEO sees the MR's visit result only.
+
+---
+
+## 17. A Complete Visit
+
+1. The MR starts the route. Stop 4 is the active stop. Its doctor pin and chemist pin arm. Every other clinic stays a gray marker.
+2. The MR crosses either circle. The stop is `ARRIVED`. **Visit Complete** enables.
+3. The MR opens the hub, walks within 50m of the doctor pin, and waits 60 seconds. The doctor watermark saves. The doctor form unlocks. A Main Gate unlocks every doctor on that shared pin, and the chemist stays locked.
+4. The MR submits. The Sniper Ping returns `ON_SITE`, or the watermark covers a dead indoor fix.
+5. The MR walks to the chemist pin, completes that pin's own 60-second dwell, and submits the chemist.
+6. Both entities are finished. Stop 4 disarms. Stop 5 arms.
+
+---
+
+## 18. Joint Visit
+
+A Joint Visit Day is the plan. The proof is a separate stamp on each finished call.
+
+### The day flag
+
+The direct ASM opens the route planner, selects one MR and one date, and marks **Joint Visit Day**.
+
+That MR sees this banner for the whole day: *"Joint Visit Day — ASM [Name] is scheduled with you today."*
+
+Checking the box stamps nothing. The ASM is not tracked in the background and does not appear on the live map. The ASM app asks for location only when the ASM taps **Yes** on a bell card.
+
+### When a bell card is created
+
+Cards are created only on a Joint Visit Day, and only for the direct ASM. A divert or an end-of-day close does not create a card on its own.
+
+| Stop | Card |
+| :--- | :--- |
+| Front Door, or a Main Gate with one doctor on today's route | One card when that doctor is submitted (`ON_SITE`, `SUBMITTED_VIA_WATERMARK`, or `DID_NOT_MEET`). The 30 minutes start at that submit time. |
+| Main Gate with more than one doctor on the shared pin | One card when every doctor on that pin for this stop is finished, and at least one was submitted or marked Did Not Meet. |
+| Linked chemist | A separate card. Its clock starts at the chemist's own submit time. Its check uses the chemist pin. |
+
+A partial outbox sync does not create the hospital card. The server waits until every doctor on that shared pin for the stop has a finished record. If every one of those doctors was diverted, no card is created.
+
+The hospital clock starts at the latest finish time among those doctors. When the last doctor is diverted, that divert time is the start. Diverted doctors are not stamped.
+
+The server keeps those finish timestamps. It does not start a fresh 30 minutes when the upload arrives. If time remains, the bell shows the remainder. If the 30 minutes have already passed when the completing sync arrives, the result is `EXPIRED` and no card is shown.
+
+An offline hospital visit and an offline chemist visit sync as two cards. Each card has its own clock and its own pin.
+
+### The bell
+
+The card stays in the ASM's bell and shows the time left.
+
+| ASM action | Result for that card |
+| :--- | :--- |
+| **No** | Locks immediately as `NO`. Every submitted and Did Not Meet visit on the card stays a solo call. |
+| No accepted answer within 30 minutes | `EXPIRED`. The report shows this separately from `NO`. |
+| **Yes**, with the GPS check and the note accepted | `JOINT_VISIT` on every submitted and Did Not Meet visit on the card. Diverted visits stay diverted. |
+
+The MR's result stays `ON_SITE`, `SUBMITTED_VIA_WATERMARK`, or `DID_NOT_MEET`. The joint result is stored beside it.
+
+### Yes
+
+Tapping **Yes** opens the coaching-note box and takes one 3-second high-accuracy fix. A note can be a single comma. The typed text stays on the open card and is not saved yet.
+
+The server saves the stamp only when all of these are true:
+
+* The snapshot time falls inside that card's 30 minutes.
+* Accuracy is ≤ 20m, and the distance to that card's pin is ≤ 250m.
+* The coaching note was submitted with the snapshot.
+
+The hospital card is checked against the Main Gate pin once. The chemist card is checked against the chemist pin.
+
+| Snapshot | What the ASM sees |
+| :--- | :--- |
+| Accuracy ≤ 20m, distance ≤ 250m, and the note is submitted | The stamp and the note lock. |
+| Accuracy worse than 20m, or no fix | *"Please step outside and retry."* The card stays open. |
+| Accuracy ≤ 20m and distance > 250m | *"Cannot log joint visit. Your GPS shows you are not on-site with the MR."* The card stays open. |
+
+A failed check can be retried until that card's 30 minutes end. **No** cannot be retried. A saved note cannot be edited.
+
+### Who can see the joint result
+
+The ASM can read the joint visits and notes they submitted.
+
+The RBM and the Senior Manager see the report read-only, and only inside their own subtree: the joint result, including `NO` and `EXPIRED`, the MR's visit proof, the ASM's GPS proof, and the coaching note.
+
+The CEO sees the MR's normal visit result. The CEO does not see the joint result, the ASM's GPS proof, or the coaching note. The MR does not see them. External systems do not receive them.
+
+### Questionnaire data
+
+MR-submitted questionnaires, clinical feedback, and doctor discussions are the only source for follow-up questions and pitching recommendations. ASM coaching notes are excluded from that data.
