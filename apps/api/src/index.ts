@@ -1,21 +1,60 @@
+import { loadEnv } from "./config/env.ts";
 import { createServer } from "node:http";
 import { createApp } from "./app.ts";
-import { env } from "./env.ts";
+import { createJwtService } from "./auth/jwt.ts";
+import { bootCheck } from "./db/boot-check.ts";
+import { asDb, createRuntimePools, probeTls } from "./db/pool.ts";
+import { createSessions } from "./db/session.ts";
 import { logger } from "./logger.ts";
+import { createEmailService } from "./services/email.ts";
 import { attachWebSocketServer } from "./ws.ts";
 
 const SHUTDOWN_GRACE_MS = 10_000;
 
+const env = loadEnv();
+const pools = createRuntimePools(env.DATABASE_URL);
+
+// Fail closed: the port is never bound unless TLS, forced RLS, and the closed API surface all hold.
+try {
+  await bootCheck({ db: asDb(pools.request), probeTls: () => probeTls(pools.request) });
+  logger.info("boot check passed: TLS 1.3, forced RLS on every public table, Supabase API roles closed");
+} catch (err) {
+  logger.fatal({ err }, "boot check failed; refusing to start");
+  logger.flush();
+  await pools.end().catch(() => undefined);
+  process.exit(1);
+}
+
+const email = createEmailService(
+  {
+    from: env.EMAIL_FROM,
+    resendApiKey: env.RESEND_API_KEY,
+    smtp: env.SMTP_HOST
+      ? { host: env.SMTP_HOST, port: env.SMTP_PORT, secure: env.SMTP_SECURE, user: env.SMTP_USER, pass: env.SMTP_PASS }
+      : undefined,
+  },
+  logger,
+);
+if (email.mode === "dev_noop" && env.NODE_ENV === "production") {
+  logger.warn("no email provider configured in production; welcome emails will not be delivered");
+}
+
 let listening = false;
 let shuttingDown = false;
 
-const app = createApp({ isReady: () => listening && !shuttingDown });
+const app = createApp({
+  sessions: createSessions({ request: asDb(pools.request), admin: asDb(pools.admin) }),
+  jwt: createJwtService(env.JWT_SECRET),
+  email,
+  readiness: { isReady: () => listening && !shuttingDown },
+  config: { webOrigin: env.WEB_ORIGIN, appLoginUrl: env.APP_LOGIN_URL },
+});
 const server = createServer(app);
 const realtime = attachWebSocketServer(server, env.WEB_ORIGIN);
 
 server.listen(env.PORT, () => {
   listening = true;
-  logger.info({ port: env.PORT, env: env.NODE_ENV }, "dravya api listening");
+  logger.info({ port: env.PORT, env: env.NODE_ENV, email: email.mode }, "dravya api listening");
 });
 
 async function shutdown(reason: string, exitCode: number): Promise<void> {
@@ -33,6 +72,7 @@ async function shutdown(reason: string, exitCode: number): Promise<void> {
   const httpClosed = new Promise<void>((resolve) => server.close(() => resolve()));
   await realtime.close();
   await httpClosed;
+  await pools.end();
 
   logger.info("graceful shutdown complete");
   logger.flush();

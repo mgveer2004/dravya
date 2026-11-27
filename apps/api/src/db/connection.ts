@@ -40,6 +40,6 @@ export function pgConnectionParams(url: string, expectedPort: SupavisorPort): Pg
     user: decodeURIComponent(parsed.username),
     password: decodeURIComponent(parsed.password),
     database: decodeURIComponent(parsed.pathname.replace(/^\//, "")) || "postgres",
-    ssl: { ca: SUPABASE_ROOT_CA, rejectUnauthorized: true },
+    ssl: { ca: SUPABASE_ROOT_CA, rejectUnauthorized: true, minVersion: "TLSv1.3" },
   };
 }

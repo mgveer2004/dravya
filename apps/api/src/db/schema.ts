@@ -4,6 +4,7 @@ import {
   CONSENT_TYPES,
   DOCTOR_CODE_PATTERN,
   EMPLOYEE_CODE_PATTERN,
+  INDIAN_MOBILE_PATTERN,
   DEVIATION_STATUSES,
   DEVICE_PLATFORMS,
   DOCTOR_CATEGORIES,
@@ -145,13 +146,15 @@ const exactlyOneTarget = (table: string) =>
 export const users = pgTable(
   "users",
   {
-    // Equals the Supabase Auth user id; never generated here.
-    id: uuid("id").primaryKey(),
+    id: uuid("id").primaryKey().defaultRandom(),
     // Trigger-assigned from a per-role sequence and immutable (migration 0002); NULL only for the CEO.
     employeeCode: text("employee_code").unique(),
     fullName: text("full_name").notNull(),
     email: text("email").notNull(),
-    phone: text("phone"),
+    phone: text("phone").notNull(),
+    // scrypt$N$r$p$salt$hash (src/auth/password.ts). Readable only by app_admin (migration 0005).
+    passwordHash: text("password_hash").notNull(),
+    mustChangePassword: boolean("must_change_password").notNull().default(true),
     role: userRoleEnum("role").notNull(),
     status: userStatusEnum("status").notNull().default("ACTIVE"),
     managerId: uuid("manager_id").references((): AnyPgColumn => users.id, {
@@ -165,6 +168,7 @@ export const users = pgTable(
   },
   (t) => [
     uniqueIndex("users_email_lower_key").on(sql`lower(email)`),
+    uniqueIndex("users_single_ceo_key").on(t.role).where(sql`role = 'CEO'`),
     index("users_manager_id_idx").on(t.managerId),
     check("users_manager_not_self", sql`manager_id IS DISTINCT FROM id`),
     check("users_only_ceo_has_no_manager", sql`(role = 'CEO') = (manager_id IS NULL)`),
@@ -172,6 +176,11 @@ export const users = pgTable(
     check(
       "users_employee_code_format",
       sql`employee_code IS NULL OR employee_code ~ '${sql.raw(EMPLOYEE_CODE_PATTERN)}'`,
+    ),
+    check("users_phone_format", sql`phone ~ '${sql.raw(INDIAN_MOBILE_PATTERN)}'`),
+    check(
+      "users_password_hash_format",
+      sql`password_hash ~ '^scrypt\\$[0-9]+\\$[0-9]+\\$[0-9]+\\$[A-Za-z0-9+/=]+\\$[A-Za-z0-9+/=]+$'`,
     ),
   ],
 ).enableRLS();

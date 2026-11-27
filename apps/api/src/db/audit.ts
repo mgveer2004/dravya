@@ -197,6 +197,30 @@ async function main(): Promise<void> {
     const partitionsJob = jobs.find((j) => j.jobname === "dravya-pii-access-audit-partitions");
     record("cron: pii_access_audit partition job is active", partitionsJob?.active === true, partitionsJob ?? "missing");
 
+    // 4b. users.password_hash: app_admin only (migration 0005).
+    const hashPrivileges = await rows<{ role: string; privilege: string; granted: boolean }>(
+      `SELECT r.rolname AS role, p.privilege,
+              has_column_privilege(r.rolname, 'public.users', 'password_hash', p.privilege) AS granted
+       FROM pg_roles AS r
+       CROSS JOIN unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'REFERENCES']) AS p(privilege)
+       WHERE r.rolname = ANY($1::text[])`,
+      [[...APP_ROLES, ...API_ROLES]],
+    );
+    const leaked = hashPrivileges.filter((h) => h.role !== "app_admin" && h.granted);
+    record("users.password_hash: zero privileges for every role except app_admin", leaked.length === 0, leaked);
+    const adminHash = hashPrivileges.filter((h) => h.role === "app_admin" && ["SELECT", "UPDATE"].includes(h.privilege));
+    record(
+      "users.password_hash: app_admin can SELECT and UPDATE (login, password change)",
+      adminHash.length === 2 && adminHash.every((h) => h.granted),
+      adminHash,
+    );
+    const hashProbe = await probe("SET LOCAL ROLE app_request; SELECT password_hash FROM public.users LIMIT 1");
+    record("live probe: app_request SELECT password_hash is denied", hashProbe !== null, hashProbe ?? "allowed");
+    const [mustChange] = await rows<{ granted: boolean }>(
+      "SELECT has_column_privilege('app_request', 'public.users', 'must_change_password', 'SELECT') AS granted",
+    );
+    record("users.must_change_password: readable by app_request", mustChange?.granted === true, mustChange);
+
     // 5. Entities belong to a Sub-Locality (never directly to a Micro-Area).
     const entityTerritory = await rows<{
       table_name: string;

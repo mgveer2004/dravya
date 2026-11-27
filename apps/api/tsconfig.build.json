@@ -8,5 +8,5 @@
     "customConditions": ["dravya-dist"]
   },
   "include": ["src"],
-  "exclude": ["src/db/seed.ts", "src/db/audit.ts"]
+  "exclude": ["src/db/seed.ts", "src/db/seed-ceo.ts", "src/db/audit.ts"]
 }

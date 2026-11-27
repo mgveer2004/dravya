@@ -36,6 +36,13 @@
       "when": 1795764758493,
       "tag": "0004_eod_cron_schedules",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1795775384435,
+      "tag": "0005_auth_columns",
+      "breakpoints": true
     }
   ]
 }

@@ -4,16 +4,32 @@ import cors from "cors";
 import express, { type ErrorRequestHandler, type Express } from "express";
 import helmet from "helmet";
 import { pinoHttp } from "pino-http";
-import { env } from "./env.ts";
+import type { JwtService } from "./auth/jwt.ts";
+import type { Sessions } from "./db/session.ts";
+import { HttpError } from "./http/errors.ts";
+import { assertAllRoutesRegistered, registerRoutes } from "./http/routes.ts";
 import { logger } from "./logger.ts";
+import { DEFAULT_RATE_LIMITS, type RateLimitConfig } from "./middleware/rate-limit.ts";
+import { authRoutes } from "./routes/auth.ts";
+import { healthRoutes, type Readiness } from "./routes/health.ts";
+import { userRoutes } from "./routes/users.ts";
+import type { EmailService } from "./services/email.ts";
 
-export type Readiness = {
-  isReady: () => boolean;
+export type { Readiness } from "./routes/health.ts";
+
+export type AppDeps = {
+  sessions: Sessions;
+  jwt: JwtService;
+  email: EmailService;
+  readiness: Readiness;
+  config: { webOrigin: string; appLoginUrl: string };
+  rateLimits?: Partial<RateLimitConfig>;
 };
 
-const PROBE_PATHS = new Set(["/health", "/ready"]);
+const PROBE_PATHS = new Set(["/health", "/ready", "/api/health"]);
 
-export function createApp(readiness: Readiness): Express {
+export function createApp(deps: AppDeps): Express {
+  const rateLimits: RateLimitConfig = { ...DEFAULT_RATE_LIMITS, ...deps.rateLimits };
   const app = express();
 
   // Exactly one reverse-proxy hop (Railway/Render) so rate limiters see the real client IP.
@@ -23,7 +39,7 @@ export function createApp(readiness: Readiness): Express {
   app.use(
     pinoHttp({
       logger,
-      genReqId: (req, res) => {
+      genReqId: (_req, res) => {
         const id = randomUUID();
         res.setHeader("x-request-id", id);
         return id;
@@ -32,22 +48,20 @@ export function createApp(readiness: Readiness): Express {
     }),
   );
   app.use(helmet());
-  app.use(cors({ origin: env.WEB_ORIGIN, credentials: true }));
+  app.use(cors({ origin: deps.config.webOrigin, credentials: true }));
   app.use(express.json({ limit: "512kb" }));
   app.use(cookieParser());
 
-  // Unauthenticated liveness/readiness probes.
-  app.get("/health", (_req, res) => {
-    res.status(200).json({ status: "ok" });
-  });
-
-  app.get("/ready", (_req, res) => {
-    if (!readiness.isReady()) {
-      res.status(503).json({ status: "unavailable" });
-      return;
-    }
-    res.status(200).json({ status: "ready" });
-  });
+  registerRoutes(
+    app,
+    [
+      ...healthRoutes({ sessions: deps.sessions, readiness: deps.readiness }),
+      ...authRoutes({ sessions: deps.sessions, jwt: deps.jwt, webOrigin: deps.config.webOrigin, rateLimits }),
+      ...userRoutes({ sessions: deps.sessions, email: deps.email, appLoginUrl: deps.config.appLoginUrl }),
+    ],
+    { jwt: deps.jwt, sessions: deps.sessions, authenticatedPerUser: rateLimits.authenticatedPerUser },
+  );
+  assertAllRoutesRegistered(app);
 
   app.use((_req, res) => {
     res.status(404).json({ error: { code: "NOT_FOUND" } });
@@ -58,13 +72,14 @@ export function createApp(readiness: Readiness): Express {
   return app;
 }
 
+/** Clients only ever see a status and a code (plus field paths for validation errors). */
 const errorHandler: ErrorRequestHandler = (err: unknown, req, res, _next) => {
-  const status = httpStatusOf(err);
+  const status = err instanceof HttpError ? err.status : httpStatusOf(err);
 
   if (status >= 500) {
     req.log.error({ err }, "unhandled request error");
   } else {
-    req.log.warn({ status }, "request rejected");
+    req.log.warn({ status, code: err instanceof HttpError ? err.code : undefined }, "request rejected");
   }
 
   if (res.headersSent) {
@@ -72,14 +87,19 @@ const errorHandler: ErrorRequestHandler = (err: unknown, req, res, _next) => {
     return;
   }
 
+  if (err instanceof HttpError) {
+    res.status(status).json({ error: { code: err.code, ...(err.details === undefined ? {} : { details: err.details }) } });
+    return;
+  }
   res.status(status).json({ error: { code: errorCodeFor(status) } });
 };
 
+/** Honors status only from body-parser style errors (4xx); anything else is an opaque 500. */
 function httpStatusOf(err: unknown): number {
   if (typeof err === "object" && err !== null) {
     const candidate = (err as { status?: unknown; statusCode?: unknown }).status ??
       (err as { statusCode?: unknown }).statusCode;
-    if (typeof candidate === "number" && candidate >= 400 && candidate < 600) {
+    if (typeof candidate === "number" && candidate >= 400 && candidate < 500) {
       return candidate;
     }
   }

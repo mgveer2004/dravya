@@ -1,5 +1,5 @@
 import { pino } from "pino";
-import { env } from "./env.ts";
+import { logLevel } from "./config/env.ts";
 
 export const REDACT_PATHS = [
   "req.headers.authorization",
@@ -7,6 +7,11 @@ export const REDACT_PATHS = [
   'res.headers["set-cookie"]',
   "req.body",
   "*.password",
+  "*.password_hash",
+  "*.current_password",
+  "*.new_password",
+  "*.temporary_password",
+  "*.temporaryPassword",
   "*.token",
   "*.access_token",
   "*.refresh_token",
@@ -15,12 +20,13 @@ export const REDACT_PATHS = [
   "*.phone_number",
   "*.mobile_number",
   "*.email",
+  "*.identifier",
   "*.notes",
   "*.personal_notes",
 ];
 
 export const logger = pino({
-  level: env.LOG_LEVEL,
+  level: logLevel,
   redact: { paths: REDACT_PATHS, censor: "[REDACTED]" },
   base: { service: "dravya-api" },
 });
