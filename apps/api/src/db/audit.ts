@@ -1,0 +1,351 @@
+/**
+ * Read-only live security audit (runs inside BEGIN READ ONLY; never writes). Exits 1 on any failure.
+ *
+ *   pnpm --filter api db:audit
+ */
+import pg from "pg";
+import { logger } from "../logger.ts";
+import { pgConnectionParams } from "./connection.ts";
+
+const APP_ROLES = ["app_request", "app_import_matcher", "app_reporting", "app_admin"] as const;
+const API_ROLES = ["anon", "authenticated", "service_role"] as const;
+const EXPECTED_PUBLIC_TABLES = 31;
+
+interface CheckResult {
+  check: string;
+  pass: boolean;
+  detail: unknown;
+}
+
+async function main(): Promise<void> {
+  const url = process.env.MIGRATION_DATABASE_URL;
+  if (!url) throw new Error("MIGRATION_DATABASE_URL is not set.");
+
+  const client = new pg.Client({ ...pgConnectionParams(url, "5432"), connectionTimeoutMillis: 10_000 });
+  await client.connect();
+  const results: CheckResult[] = [];
+  const record = (check: string, pass: boolean, detail: unknown) => results.push({ check, pass, detail });
+  const rows = async <T extends pg.QueryResultRow>(text: string, values: unknown[] = []) =>
+    (await client.query<T>(text, values)).rows;
+  /** Runs a probe that is expected to fail without aborting the read-only transaction. */
+  const probe = async (text: string, values: unknown[] = []): Promise<string | null> => {
+    await client.query("SAVEPOINT audit_probe");
+    try {
+      await client.query(text, values);
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    } finally {
+      await client.query("ROLLBACK TO SAVEPOINT audit_probe");
+    }
+  };
+
+  try {
+    await client.query("BEGIN READ ONLY");
+
+    const [server] = await rows<{ version: string; ro: string }>(
+      "SELECT current_setting('server_version') AS version, current_setting('transaction_read_only') AS ro",
+    );
+    record("audit transaction is read-only", server?.ro === "on", server);
+
+    // 1. RLS enabled + forced on every public table (and on every pii_access_audit partition).
+    const tables = await rows<{ relname: string; rls: boolean; forced: boolean; partition: boolean }>(`
+      SELECT c.relname, c.relrowsecurity AS rls, c.relforcerowsecurity AS forced, c.relispartition AS partition
+      FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace
+      WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')
+      ORDER BY c.relname`);
+    const logical = tables.filter((t) => !t.partition);
+    const partitions = tables.filter((t) => t.partition);
+    const unprotected = tables.filter((t) => !(t.rls && t.forced)).map((t) => t.relname);
+    record(`public has exactly ${EXPECTED_PUBLIC_TABLES} tables`, logical.length === EXPECTED_PUBLIC_TABLES, {
+      tables: logical.length,
+      partitions: partitions.map((p) => p.relname),
+    });
+    record("every public table + partition has ENABLE + FORCE RLS", unprotected.length === 0, {
+      checked: tables.length,
+      unprotected,
+    });
+
+    // 2. Constrained app roles.
+    const roles = await rows<{ rolname: string; rolsuper: boolean; rolbypassrls: boolean; rolcanlogin: boolean; owned: number }>(
+      `SELECT r.rolname, r.rolsuper, r.rolbypassrls, r.rolcanlogin,
+              (SELECT count(*)::int FROM pg_class AS c WHERE c.relowner = r.oid) AS owned
+       FROM pg_roles AS r WHERE r.rolname = ANY($1::text[]) ORDER BY r.rolname`,
+      [APP_ROLES],
+    );
+    record("all 4 app roles exist", roles.length === APP_ROLES.length, roles.map((r) => r.rolname));
+    for (const r of roles) {
+      record(
+        `${r.rolname}: no SUPERUSER / BYPASSRLS / LOGIN, owns 0 relations`,
+        !r.rolsuper && !r.rolbypassrls && !r.rolcanlogin && r.owned === 0,
+        r,
+      );
+    }
+    // PG16+ keeps one membership row per grantor (the CREATEROLE self-grant carries ADMIN only).
+    const membership = await rows<{ role: string; can_set: boolean; inherits: boolean; admin: boolean }>(
+      `SELECT g.rolname AS role, bool_or(m.set_option) AS can_set, bool_or(m.inherit_option) AS inherits,
+              bool_or(m.admin_option) AS admin
+       FROM pg_auth_members AS m
+       JOIN pg_roles AS g ON g.oid = m.roleid
+       JOIN pg_roles AS u ON u.oid = m.member
+       WHERE u.rolname = 'postgres' AND g.rolname = ANY($1::text[])
+       GROUP BY g.rolname ORDER BY g.rolname`,
+      [APP_ROLES],
+    );
+    record(
+      "postgres can SET (but does not INHERIT) each app role",
+      membership.length === APP_ROLES.length && membership.every((m) => m.can_set && !m.inherits),
+      membership,
+    );
+
+    // 3. Supabase API roles hold nothing on our objects.
+    const grants = await rows<{ grantee: string; kind: string; object: string; privilege: string }>(
+      `SELECT g.rolname AS grantee, 'table' AS kind, c.relname AS object, a.privilege_type AS privilege
+       FROM pg_class AS c
+       JOIN pg_namespace AS n ON n.oid = c.relnamespace
+       CROSS JOIN LATERAL aclexplode(c.relacl) AS a
+       JOIN pg_roles AS g ON g.oid = a.grantee
+       WHERE n.nspname IN ('public', 'app', 'app_private', 'reporting', 'drizzle') AND g.rolname = ANY($1::text[])
+       UNION ALL
+       SELECT g.rolname, 'column', c.relname || '.' || att.attname, a.privilege_type
+       FROM pg_attribute AS att
+       JOIN pg_class AS c ON c.oid = att.attrelid
+       JOIN pg_namespace AS n ON n.oid = c.relnamespace
+       CROSS JOIN LATERAL aclexplode(att.attacl) AS a
+       JOIN pg_roles AS g ON g.oid = a.grantee
+       WHERE n.nspname IN ('public', 'app', 'app_private', 'reporting', 'drizzle') AND g.rolname = ANY($1::text[])
+       UNION ALL
+       SELECT g.rolname, 'schema', n.nspname, a.privilege_type
+       FROM pg_namespace AS n
+       CROSS JOIN LATERAL aclexplode(n.nspacl) AS a
+       JOIN pg_roles AS g ON g.oid = a.grantee
+       WHERE n.nspname IN ('public', 'app', 'app_private', 'reporting', 'drizzle') AND g.rolname = ANY($1::text[])
+       UNION ALL
+       SELECT g.rolname, 'function', p.proname, a.privilege_type
+       FROM pg_proc AS p
+       JOIN pg_namespace AS n ON n.oid = p.pronamespace
+       CROSS JOIN LATERAL aclexplode(p.proacl) AS a
+       JOIN pg_roles AS g ON g.oid = a.grantee
+       WHERE n.nspname IN ('public', 'app', 'app_private', 'reporting') AND g.rolname = ANY($1::text[])`,
+      [API_ROLES],
+    );
+    for (const role of API_ROLES) {
+      const mine = grants.filter((g) => g.grantee === role);
+      const byKind = Object.fromEntries(
+        ["table", "column", "schema", "function"].map((k) => [k, mine.filter((g) => g.kind === k).length]),
+      );
+      record(`${role}: 0 privileges on tables/columns/schemas/functions in our schemas`, mine.length === 0, {
+        ...byKind,
+        sample: mine.slice(0, 5),
+      });
+    }
+    const defaults = await rows<{ schema: string; objtype: string; acl: string }>(
+      `SELECT coalesce(n.nspname, '<all>') AS schema, d.defaclobjtype AS objtype, d.defaclacl::text AS acl
+       FROM pg_default_acl AS d LEFT JOIN pg_namespace AS n ON n.oid = d.defaclnamespace
+       WHERE d.defaclrole = 'postgres'::regrole AND (n.nspname IS NULL OR n.nspname = 'public')
+         AND EXISTS (SELECT 1 FROM aclexplode(d.defaclacl) AS a WHERE a.grantee::regrole::text = ANY($1::text[]))`,
+      [API_ROLES],
+    );
+    record("future postgres-created public objects grant nothing to API roles", defaults.length === 0, defaults);
+
+    for (const role of ["anon", "authenticated"] as const) {
+      const switchErr = await probe(`SET LOCAL ROLE ${role}`);
+      if (switchErr) {
+        record(`live probe as ${role}`, true, `skipped: postgres cannot assume ${role} (${switchErr})`);
+        continue;
+      }
+      const denied: string[] = [];
+      const allowed: string[] = [];
+      for (const table of ["users", "doctors", "visits", "system_settings", "question_bank"]) {
+        const err = await probe(`SET LOCAL ROLE ${role}; SELECT 1 FROM public.${table} LIMIT 1`);
+        (err ? denied : allowed).push(table);
+      }
+      record(`live probe: ${role} cannot read public tables`, allowed.length === 0, { denied, allowed });
+    }
+
+    // 4. pg_cron jobs.
+    const jobs = await rows<{ jobname: string; schedule: string; active: boolean; command: string }>(
+      "SELECT jobname, schedule, active, command FROM cron.job WHERE jobname LIKE 'dravya-%' ORDER BY jobname",
+    );
+    const adhoc = jobs.find((j) => j.jobname === "dravya-invalidate-unapproved-adhoc");
+    record(
+      "cron: ad-hoc invalidation at 16:00 UTC (9:30 PM IST) is active",
+      adhoc?.schedule === "0 16 * * *" && adhoc.active && adhoc.command.includes("invalidate_unapproved_adhoc_visits"),
+      adhoc ?? "missing",
+    );
+    const eodClose = jobs.find((j) => j.jobname === "dravya-eod-auto-close-routes");
+    record(
+      "cron: EOD route auto-close at 16:30 UTC (10:00 PM IST) is active",
+      eodClose?.schedule === "30 16 * * *" && eodClose.active && eodClose.command.includes("auto_close_eod_routes"),
+      eodClose ?? "missing",
+    );
+    const cronHelpers = await rows<{ proname: string; secdef: boolean; config: string[] | null; public_exec: boolean }>(
+      `SELECT p.proname, p.prosecdef AS secdef, p.proconfig AS config,
+              has_function_privilege('public', p.oid, 'EXECUTE') AS public_exec
+       FROM pg_proc AS p JOIN pg_namespace AS n ON n.oid = p.pronamespace
+       WHERE n.nspname = 'app_private'
+         AND p.proname IN ('invalidate_unapproved_adhoc_visits', 'auto_close_eod_routes')`,
+    );
+    record(
+      "cron helpers: SECURITY DEFINER, pinned search_path, no PUBLIC execute",
+      cronHelpers.length === 2 &&
+        cronHelpers.every(
+          (f) => f.secdef && !f.public_exec && (f.config ?? []).some((c) => c.startsWith("search_path=")),
+        ),
+      cronHelpers,
+    );
+    const partitionsJob = jobs.find((j) => j.jobname === "dravya-pii-access-audit-partitions");
+    record("cron: pii_access_audit partition job is active", partitionsJob?.active === true, partitionsJob ?? "missing");
+
+    // 5. Entities belong to a Sub-Locality (never directly to a Micro-Area).
+    const entityTerritory = await rows<{
+      table_name: string;
+      has_micro: boolean;
+      sub_not_null: boolean;
+      fk_restrict: boolean;
+      indexed: boolean;
+    }>(`
+      SELECT t.table_name,
+             EXISTS (
+               SELECT 1 FROM pg_attribute AS a
+               WHERE a.attrelid = t.oid AND a.attname = 'micro_area_id' AND NOT a.attisdropped
+             ) AS has_micro,
+             EXISTS (
+               SELECT 1 FROM pg_attribute AS a
+               WHERE a.attrelid = t.oid AND a.attname = 'sub_locality_id' AND a.attnotnull AND NOT a.attisdropped
+             ) AS sub_not_null,
+             EXISTS (
+               SELECT 1
+               FROM pg_constraint AS con
+               JOIN pg_attribute AS a ON a.attrelid = con.conrelid AND a.attnum = con.conkey[1]
+               WHERE con.conrelid = t.oid AND con.contype = 'f'
+                 AND con.confrelid = 'public.sub_localities'::regclass
+                 AND a.attname = 'sub_locality_id' AND cardinality(con.conkey) = 1
+                 AND con.confdeltype = 'r'
+             ) AS fk_restrict,
+             EXISTS (
+               SELECT 1
+               FROM pg_index AS i
+               JOIN pg_attribute AS a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0]
+               WHERE i.indrelid = t.oid AND a.attname = 'sub_locality_id'
+             ) AS indexed
+      FROM (VALUES
+              ('doctors'::text, 'public.doctors'::regclass),
+              ('chemists'::text, 'public.chemists'::regclass)
+           ) AS t(table_name, oid)
+      ORDER BY 1`);
+    record(
+      "entities: doctors/chemists link only via sub_locality_id (NOT NULL, ON DELETE RESTRICT, indexed)",
+      entityTerritory.length === 2 &&
+        entityTerritory.every((r) => !r.has_micro && r.sub_not_null && r.fk_restrict && r.indexed),
+      entityTerritory,
+    );
+    const [helper] = await rows<{ exists: boolean }>(
+      "SELECT to_regprocedure('app.my_sub_locality_ids()') IS NOT NULL AS exists",
+    );
+    record("entities: app.my_sub_locality_ids() helper exists", helper?.exists === true, helper);
+
+    // 6. Immutable business codes (migration 0002).
+    const codeColumns = await rows<{ col: string; not_null: boolean; is_unique: boolean }>(`
+      SELECT c.relname || '.' || a.attname AS col, a.attnotnull AS not_null,
+             EXISTS (SELECT 1 FROM pg_constraint AS k
+                     WHERE k.conrelid = c.oid AND k.contype = 'u' AND k.conkey = ARRAY[a.attnum]) AS is_unique
+      FROM pg_attribute AS a JOIN pg_class AS c ON c.oid = a.attrelid
+      WHERE c.relnamespace = 'public'::regnamespace AND NOT a.attisdropped
+        AND (c.relname, a.attname) IN (('doctors', 'code'), ('chemists', 'code'), ('users', 'employee_code'))
+      ORDER BY 1`);
+    const byCol = Object.fromEntries(codeColumns.map((c) => [c.col, c]));
+    record(
+      "codes: doctors/chemists.code NOT NULL UNIQUE; users.employee_code nullable UNIQUE",
+      byCol["chemists.code"]?.not_null === true &&
+        byCol["doctors.code"]?.not_null === true &&
+        byCol["users.employee_code"]?.not_null === false &&
+        codeColumns.length === 3 &&
+        codeColumns.every((c) => c.is_unique),
+      codeColumns,
+    );
+    const codeTriggers = await rows<{ tgname: string }>(`
+      SELECT tgname FROM pg_trigger
+      WHERE NOT tgisinternal AND tgenabled = 'O' AND tgname IN (
+        'doctors_assign_code', 'chemists_assign_code', 'users_assign_employee_code',
+        'doctors_code_immutable', 'chemists_code_immutable', 'users_employee_code_immutable')
+      ORDER BY tgname`);
+    record("codes: 3 BEFORE INSERT + 3 BEFORE UPDATE triggers enabled", codeTriggers.length === 6, codeTriggers.map((t) => t.tgname));
+    const [codePrivs] = await rows<Record<"req_seq" | "admin_seq" | "req_select" | "req_update" | "anon_seq", boolean>>(`
+      SELECT has_sequence_privilege('app_request', 'app.doctor_code_seq', 'USAGE')
+               AND has_sequence_privilege('app_request', 'app.chemist_code_seq', 'USAGE') AS req_seq,
+             has_sequence_privilege('app_admin', 'app.employee_code_sm_seq', 'USAGE')
+               AND has_sequence_privilege('app_admin', 'app.employee_code_rbm_seq', 'USAGE')
+               AND has_sequence_privilege('app_admin', 'app.employee_code_asm_seq', 'USAGE')
+               AND has_sequence_privilege('app_admin', 'app.employee_code_mr_seq', 'USAGE') AS admin_seq,
+             has_column_privilege('app_request', 'public.doctors', 'code', 'SELECT')
+               AND has_column_privilege('app_request', 'public.chemists', 'code', 'SELECT')
+               AND has_column_privilege('app_request', 'public.users', 'employee_code', 'SELECT') AS req_select,
+             has_column_privilege('app_request', 'public.doctors', 'code', 'UPDATE')
+               OR has_column_privilege('app_request', 'public.chemists', 'code', 'UPDATE')
+               OR has_column_privilege('app_request', 'public.users', 'employee_code', 'UPDATE') AS req_update,
+             has_sequence_privilege('anon', 'app.doctor_code_seq', 'USAGE')
+               OR has_sequence_privilege('authenticated', 'app.doctor_code_seq', 'USAGE') AS anon_seq`);
+    record(
+      "codes: app_request USAGE on entity sequences + SELECT on codes, no UPDATE; app_admin USAGE on staff sequences; anon none",
+      !!codePrivs && codePrivs.req_seq && codePrivs.admin_seq && codePrivs.req_select && !codePrivs.req_update && !codePrivs.anon_seq,
+      codePrivs,
+    );
+
+    // 7. Session bootstrap works live and fails closed.
+    const sessionErr = await probe("SELECT app.begin_session($1, 'MR')", ["00000000-0000-4000-8000-000000000000"]);
+    record("app.begin_session rejects unknown users with USER_EXITED", sessionErr === "USER_EXITED", sessionErr);
+
+    // 8. Reference-only data: no people, entities, or routes were seeded.
+    const [data] = await rows<{
+      users: number;
+      doctors: number;
+      chemists: number;
+      route_plans: number;
+      visits: number;
+      states: number;
+      cities: number;
+      system_settings: number;
+      question_bank: number;
+    }>(`
+      SELECT (SELECT count(*)::int FROM public.users) AS users,
+             (SELECT count(*)::int FROM public.doctors) AS doctors,
+             (SELECT count(*)::int FROM public.chemists) AS chemists,
+             (SELECT count(*)::int FROM public.route_plans) AS route_plans,
+             (SELECT count(*)::int FROM public.visits) AS visits,
+             (SELECT count(*)::int FROM public.states) AS states,
+             (SELECT count(*)::int FROM public.cities) AS cities,
+             (SELECT count(*)::int FROM public.system_settings) AS system_settings,
+             (SELECT count(*)::int FROM public.question_bank) AS question_bank`);
+    record(
+      "zero users / doctors / chemists / routes / visits",
+      !!data && data.users + data.doctors + data.chemists + data.route_plans + data.visits === 0,
+      data,
+    );
+    const perVisit = await rows<{ target_type: string; visit_number: number; n: number }>(
+      `SELECT target_type::text, visit_number, count(*)::int AS n
+       FROM public.question_bank WHERE layer = 1 AND is_active GROUP BY 1, 2 ORDER BY 1, 2`,
+    );
+    record(
+      "question_bank covers visits 1–9 for DOCTOR and CHEMIST",
+      ["DOCTOR", "CHEMIST"].every((t) => perVisit.filter((r) => r.target_type === t && r.n > 0).length === 9),
+      perVisit.map((r) => `${r.target_type}:${r.visit_number}=${r.n}`).join(" "),
+    );
+
+  } finally {
+    await client.query("ROLLBACK").catch(() => undefined);
+    await client.end();
+  }
+
+  for (const r of results) {
+    (r.pass ? logger.info.bind(logger) : logger.error.bind(logger))({ pass: r.pass, detail: r.detail }, r.check);
+  }
+  const failed = results.filter((r) => !r.pass).length;
+  logger.info({ passed: results.length - failed, failed }, "security audit complete");
+  if (failed > 0) process.exitCode = 1;
+}
+
+main().catch((err: unknown) => {
+  logger.error({ err }, "security audit crashed");
+  process.exitCode = 1;
+});

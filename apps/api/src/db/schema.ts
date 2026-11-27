@@ -1,0 +1,1234 @@
+import {
+  APPROVAL_DECISIONS,
+  CHEMIST_CODE_PATTERN,
+  CONSENT_TYPES,
+  DOCTOR_CODE_PATTERN,
+  EMPLOYEE_CODE_PATTERN,
+  DEVIATION_STATUSES,
+  DEVICE_PLATFORMS,
+  DOCTOR_CATEGORIES,
+  ENTITY_APPROVAL_ACTIONS,
+  ENTITY_STATUSES,
+  EXEC_QUERY_STATUSES,
+  FACILITY_TYPES,
+  FIELD_ALERT_TYPES,
+  JOINT_VISIT_STATUSES,
+  NOTIFICATION_CHANNELS,
+  NOTIFICATION_STATUSES,
+  PII_ACCESS_ACTIONS,
+  PING_KINDS,
+  QUESTION_TYPES,
+  QUESTIONNAIRE_SOURCE_TYPES,
+  QUESTIONNAIRE_STATUSES,
+  ROLES,
+  ROUTE_DAY_TYPES,
+  ROUTE_PLAN_STATUSES,
+  SALES_MATCH_STATUSES,
+  STOCKIST_UPLOAD_STATUSES,
+  STOP_ORIGINS,
+  TARGET_TYPES,
+  USER_STATUSES,
+  VISIT_STATUSES,
+} from "@dravya/shared";
+import { sql } from "drizzle-orm";
+import {
+  type AnyPgColumn,
+  boolean,
+  check,
+  date,
+  doublePrecision,
+  index,
+  integer,
+  jsonb,
+  numeric,
+  pgEnum,
+  pgRole,
+  pgTable,
+  primaryKey,
+  real,
+  smallint,
+  text,
+  timestamp,
+  unique,
+  uniqueIndex,
+  uuid,
+} from "drizzle-orm/pg-core";
+import { geographyPoint } from "./custom-types.ts";
+
+/* -------------------------------------------------------------------------- */
+/* Database roles (created and granted in drizzle/0001_security_roles_rls_and_cron.sql) */
+/* -------------------------------------------------------------------------- */
+
+export const appRequestRole = pgRole("app_request").existing();
+export const appImportMatcherRole = pgRole("app_import_matcher").existing();
+export const appReportingRole = pgRole("app_reporting").existing();
+export const appAdminRole = pgRole("app_admin").existing();
+
+/* -------------------------------------------------------------------------- */
+/* Enums (values are the canonical arrays from @dravya/shared)                */
+/* -------------------------------------------------------------------------- */
+
+export const userRoleEnum = pgEnum("user_role", ROLES);
+export const userStatusEnum = pgEnum("user_status", USER_STATUSES);
+export const devicePlatformEnum = pgEnum("device_platform", DEVICE_PLATFORMS);
+export const targetTypeEnum = pgEnum("target_type", TARGET_TYPES);
+export const entityStatusEnum = pgEnum("entity_status", ENTITY_STATUSES);
+export const facilityTypeEnum = pgEnum("facility_type", FACILITY_TYPES);
+export const doctorCategoryEnum = pgEnum("doctor_category", DOCTOR_CATEGORIES);
+export const approvalDecisionEnum = pgEnum("approval_decision", APPROVAL_DECISIONS);
+export const entityApprovalActionEnum = pgEnum("entity_approval_action", ENTITY_APPROVAL_ACTIONS);
+export const routePlanStatusEnum = pgEnum("route_plan_status", ROUTE_PLAN_STATUSES);
+export const routeDayTypeEnum = pgEnum("route_day_type", ROUTE_DAY_TYPES);
+export const stopOriginEnum = pgEnum("stop_origin", STOP_ORIGINS);
+export const visitStatusEnum = pgEnum("visit_status", VISIT_STATUSES);
+export const deviationStatusEnum = pgEnum("deviation_status", DEVIATION_STATUSES);
+export const questionTypeEnum = pgEnum("question_type", QUESTION_TYPES);
+export const questionnaireSourceTypeEnum = pgEnum(
+  "questionnaire_source_type",
+  QUESTIONNAIRE_SOURCE_TYPES,
+);
+export const questionnaireStatusEnum = pgEnum("questionnaire_status", QUESTIONNAIRE_STATUSES);
+export const pingKindEnum = pgEnum("ping_kind", PING_KINDS);
+export const fieldAlertTypeEnum = pgEnum("field_alert_type", FIELD_ALERT_TYPES);
+export const jointVisitStatusEnum = pgEnum("joint_visit_status", JOINT_VISIT_STATUSES);
+export const notificationChannelEnum = pgEnum("notification_channel", NOTIFICATION_CHANNELS);
+export const notificationStatusEnum = pgEnum("notification_status", NOTIFICATION_STATUSES);
+export const consentTypeEnum = pgEnum("consent_type", CONSENT_TYPES);
+export const piiAccessActionEnum = pgEnum("pii_access_action", PII_ACCESS_ACTIONS);
+export const execQueryStatusEnum = pgEnum("exec_query_status", EXEC_QUERY_STATUSES);
+export const stockistUploadStatusEnum = pgEnum("stockist_upload_status", STOCKIST_UPLOAD_STATUSES);
+export const salesMatchStatusEnum = pgEnum("sales_match_status", SALES_MATCH_STATUSES);
+
+/* -------------------------------------------------------------------------- */
+/* Column helpers                                                             */
+/* -------------------------------------------------------------------------- */
+
+const timestamptz = (name: string) => timestamp(name, { withTimezone: true });
+const createdAt = () => timestamptz("created_at").notNull().defaultNow();
+const updatedAt = () =>
+  timestamptz("updated_at")
+    .notNull()
+    .defaultNow()
+    .$onUpdate(() => new Date());
+
+/** Device-captured pin. `location` is derived so PostGIS and the Haversine inputs never diverge. */
+const pinColumns = () => ({
+  latitude: doublePrecision("latitude").notNull(),
+  longitude: doublePrecision("longitude").notNull(),
+  pinAccuracyMeters: real("pin_accuracy_meters").notNull(),
+  pinCapturedAt: timestamptz("pin_captured_at").notNull(),
+  location: geographyPoint("location")
+    .notNull()
+    .generatedAlwaysAs(
+      sql`extensions.st_setsrid(extensions.st_makepoint(longitude, latitude), 4326)::extensions.geography`,
+    ),
+});
+
+const pinChecks = (table: string) => [
+  check(`${table}_latitude_range`, sql`latitude BETWEEN -90 AND 90`),
+  check(`${table}_longitude_range`, sql`longitude BETWEEN -180 AND 180`),
+  check(`${table}_pin_accuracy_non_negative`, sql`pin_accuracy_meters >= 0`),
+];
+
+/** Exactly one of doctor_id / chemist_id is set, matching target_type. */
+const exactlyOneTarget = (table: string) =>
+  check(
+    `${table}_exactly_one_target`,
+    sql`(target_type = 'DOCTOR' AND doctor_id IS NOT NULL AND chemist_id IS NULL)
+      OR (target_type = 'CHEMIST' AND chemist_id IS NOT NULL AND doctor_id IS NULL)`,
+  );
+
+/* ========================================================================== */
+/* 1. Users & Hierarchy                                                       */
+/* ========================================================================== */
+
+export const users = pgTable(
+  "users",
+  {
+    // Equals the Supabase Auth user id; never generated here.
+    id: uuid("id").primaryKey(),
+    // Trigger-assigned from a per-role sequence and immutable (migration 0002); NULL only for the CEO.
+    employeeCode: text("employee_code").unique(),
+    fullName: text("full_name").notNull(),
+    email: text("email").notNull(),
+    phone: text("phone"),
+    role: userRoleEnum("role").notNull(),
+    status: userStatusEnum("status").notNull().default("ACTIVE"),
+    managerId: uuid("manager_id").references((): AnyPgColumn => users.id, {
+      onDelete: "restrict",
+    }),
+    devicePlatform: devicePlatformEnum("device_platform"),
+    pushToken: text("push_token"),
+    statusChangedAt: timestamptz("status_changed_at"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex("users_email_lower_key").on(sql`lower(email)`),
+    index("users_manager_id_idx").on(t.managerId),
+    check("users_manager_not_self", sql`manager_id IS DISTINCT FROM id`),
+    check("users_only_ceo_has_no_manager", sql`(role = 'CEO') = (manager_id IS NULL)`),
+    check("users_only_ceo_has_no_employee_code", sql`(role = 'CEO') = (employee_code IS NULL)`),
+    check(
+      "users_employee_code_format",
+      sql`employee_code IS NULL OR employee_code ~ '${sql.raw(EMPLOYEE_CODE_PATTERN)}'`,
+    ),
+  ],
+).enableRLS();
+
+/** Maintained exclusively by the `users` trigger in migration 0001. Includes depth-0 self rows. */
+export const userHierarchyClosure = pgTable(
+  "user_hierarchy_closure",
+  {
+    ancestorId: uuid("ancestor_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    descendantId: uuid("descendant_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    depth: smallint("depth").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.ancestorId, t.descendantId] }),
+    index("user_hierarchy_closure_descendant_idx").on(t.descendantId, t.ancestorId),
+    check("user_hierarchy_closure_depth_non_negative", sql`depth >= 0`),
+  ],
+).enableRLS();
+
+/** Personal diary. Strictly self-scoped: no hierarchy, CEO, export, or AI access. */
+export const userCalendarEvents = pgTable(
+  "user_calendar_events",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    title: text("title").notNull(),
+    notes: text("notes"),
+    startsAt: timestamptz("starts_at").notNull(),
+    endsAt: timestamptz("ends_at").notNull(),
+    isAllDay: boolean("is_all_day").notNull().default(false),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index("user_calendar_events_user_starts_idx").on(t.userId, t.startsAt),
+    check("user_calendar_events_range", sql`ends_at >= starts_at`),
+  ],
+).enableRLS();
+
+/* ========================================================================== */
+/* 2. Territory & Geography                                                   */
+/* ========================================================================== */
+
+export const states = pgTable(
+  "states",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    code: text("code").notNull().unique(),
+    name: text("name").notNull().unique(),
+    seniorManagerUserId: uuid("senior_manager_user_id").references(() => users.id),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index("states_senior_manager_idx").on(t.seniorManagerUserId),
+    check("states_code_format", sql`code ~ '^[A-Z]{2,3}$'`),
+  ],
+).enableRLS();
+
+export const cities = pgTable(
+  "cities",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    stateId: uuid("state_id")
+      .notNull()
+      .references(() => states.id),
+    code: text("code").notNull().unique(),
+    name: text("name").notNull(),
+    rbmUserId: uuid("rbm_user_id").references(() => users.id),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    unique("cities_state_name_key").on(t.stateId, t.name),
+    index("cities_rbm_idx").on(t.rbmUserId),
+    check("cities_code_format", sql`code ~ '^[A-Z]{2,4}$'`),
+  ],
+).enableRLS();
+
+export const zones = pgTable(
+  "zones",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    cityId: uuid("city_id")
+      .notNull()
+      .references(() => cities.id),
+    name: text("name").notNull(),
+    asmUserId: uuid("asm_user_id").references(() => users.id),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    unique("zones_city_name_key").on(t.cityId, t.name),
+    index("zones_asm_idx").on(t.asmUserId),
+  ],
+).enableRLS();
+
+/** Codes like BLR-JAY-01; a split keeps 01A and creates 01B (no parent id by design). */
+export const microAreas = pgTable(
+  "micro_areas",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    zoneId: uuid("zone_id")
+      .notNull()
+      .references(() => zones.id),
+    name: text("name").notNull(),
+    code: text("code").notNull().unique(),
+    areaCode: text("area_code").notNull(),
+    sequenceNumber: smallint("sequence_number").notNull(),
+    splitSuffix: text("split_suffix"),
+    createdBy: uuid("created_by")
+      .notNull()
+      .references(() => users.id),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index("micro_areas_zone_idx").on(t.zoneId),
+    check("micro_areas_code_format", sql`code ~ '^[A-Z]{2,4}-[A-Z]{2,4}-[0-9]{2}[A-Z]?$'`),
+    check("micro_areas_area_code_format", sql`area_code ~ '^[A-Z]{2,4}$'`),
+    check("micro_areas_sequence_range", sql`sequence_number BETWEEN 1 AND 99`),
+    check("micro_areas_split_suffix_format", sql`split_suffix IS NULL OR split_suffix ~ '^[A-Z]$'`),
+  ],
+).enableRLS();
+
+export const subLocalities = pgTable(
+  "sub_localities",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    microAreaId: uuid("micro_area_id")
+      .notNull()
+      .references(() => microAreas.id),
+    name: text("name").notNull(),
+    createdBy: uuid("created_by")
+      .notNull()
+      .references(() => users.id),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [unique("sub_localities_micro_area_name_key").on(t.microAreaId, t.name)],
+).enableRLS();
+
+/** MR ↔ Micro-Area allocation history. One active MR per Micro-Area. */
+export const microAreaAssignments = pgTable(
+  "micro_area_assignments",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    microAreaId: uuid("micro_area_id")
+      .notNull()
+      .references(() => microAreas.id, { onDelete: "cascade" }),
+    mrUserId: uuid("mr_user_id")
+      .notNull()
+      .references(() => users.id),
+    assignedBy: uuid("assigned_by")
+      .notNull()
+      .references(() => users.id),
+    assignedAt: timestamptz("assigned_at").notNull().defaultNow(),
+    unassignedAt: timestamptz("unassigned_at"),
+    unassignedBy: uuid("unassigned_by").references(() => users.id),
+  },
+  (t) => [
+    uniqueIndex("micro_area_assignments_one_active_mr")
+      .on(t.microAreaId)
+      .where(sql`unassigned_at IS NULL`),
+    index("micro_area_assignments_active_mr_idx")
+      .on(t.mrUserId)
+      .where(sql`unassigned_at IS NULL`),
+    check(
+      "micro_area_assignments_unassign_consistency",
+      sql`(unassigned_at IS NULL) = (unassigned_by IS NULL) AND (unassigned_at IS NULL OR unassigned_at >= assigned_at)`,
+    ),
+  ],
+).enableRLS();
+
+export const territorySplitRequests = pgTable(
+  "territory_split_requests",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    sourceMicroAreaId: uuid("source_micro_area_id")
+      .notNull()
+      .references(() => microAreas.id),
+    requestedBy: uuid("requested_by")
+      .notNull()
+      .references(() => users.id),
+    subLocalityIds: uuid("sub_locality_ids").array().notNull(),
+    proposedSourceCode: text("proposed_source_code").notNull(),
+    proposedNewCode: text("proposed_new_code").notNull(),
+    newMicroAreaName: text("new_micro_area_name").notNull(),
+    status: approvalDecisionEnum("status").notNull().default("PENDING"),
+    reviewedBy: uuid("reviewed_by").references(() => users.id),
+    reviewedAt: timestamptz("reviewed_at"),
+    rejectionReason: text("rejection_reason"),
+    newMicroAreaId: uuid("new_micro_area_id").references(() => microAreas.id),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("territory_split_requests_one_pending")
+      .on(t.sourceMicroAreaId)
+      .where(sql`status = 'PENDING'`),
+    check("territory_split_requests_has_sub_localities", sql`cardinality(sub_locality_ids) >= 1`),
+    check(
+      "territory_split_requests_review_consistency",
+      sql`(status = 'PENDING') = (reviewed_at IS NULL) AND (reviewed_at IS NULL) = (reviewed_by IS NULL)`,
+    ),
+    check(
+      "territory_split_requests_approved_has_target",
+      sql`status <> 'APPROVED' OR new_micro_area_id IS NOT NULL`,
+    ),
+  ],
+).enableRLS();
+
+/* ========================================================================== */
+/* 3. Entities & Approvals                                                    */
+/* ========================================================================== */
+
+export const doctors = pgTable(
+  "doctors",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    // Trigger-assigned and immutable (migration 0002); inserts send DEFAULT so the trigger fills it.
+    code: text("code")
+      .notNull()
+      .unique()
+      .$defaultFn(() => sql`DEFAULT`),
+    fullName: text("full_name").notNull(),
+    phone: text("phone"),
+    specialty: text("specialty"),
+    category: doctorCategoryEnum("category"),
+    facilityType: facilityTypeEnum("facility_type").notNull(),
+    // Doctors joining a Main Gate share that gate's pin, dwell timer, and watermark.
+    sharedPinDoctorId: uuid("shared_pin_doctor_id").references((): AnyPgColumn => doctors.id, {
+      onDelete: "set null",
+    }),
+    // Territory is derived via sub_localities.micro_area_id, so a split moves doctors with their block.
+    subLocalityId: uuid("sub_locality_id")
+      .notNull()
+      .references(() => subLocalities.id, { onDelete: "restrict" }),
+    address: text("address"),
+    ...pinColumns(),
+    status: entityStatusEnum("status").notNull().default("PENDING_APPROVAL"),
+    createdBy: uuid("created_by")
+      .notNull()
+      .references(() => users.id),
+    approvedBy: uuid("approved_by").references(() => users.id),
+    approvedAt: timestamptz("approved_at"),
+    rejectionReason: text("rejection_reason"),
+    totalVisitCount: integer("total_visit_count").notNull().default(0),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index("doctors_location_gist").using("gist", t.location),
+    index("doctors_sub_locality_status_idx").on(t.subLocalityId, t.status),
+    index("doctors_created_by_idx").on(t.createdBy),
+    index("doctors_shared_pin_idx").on(t.sharedPinDoctorId),
+    ...pinChecks("doctors"),
+    check("doctors_total_visit_count_non_negative", sql`total_visit_count >= 0`),
+    check("doctors_code_format", sql`code ~ '${sql.raw(DOCTOR_CODE_PATTERN)}'`),
+    check(
+      "doctors_shared_pin_is_main_gate",
+      sql`shared_pin_doctor_id IS NULL OR (facility_type = 'MAIN_GATE' AND shared_pin_doctor_id <> id)`,
+    ),
+    check(
+      "doctors_active_is_approved",
+      sql`status <> 'ACTIVE' OR (approved_by IS NOT NULL AND approved_at IS NOT NULL)`,
+    ),
+  ],
+).enableRLS();
+
+/** A chemist has no facility type. `linked_doctor_id` NULL means an independent chemist. */
+export const chemists = pgTable(
+  "chemists",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    // Trigger-assigned and immutable (migration 0002); inserts send DEFAULT so the trigger fills it.
+    code: text("code")
+      .notNull()
+      .unique()
+      .$defaultFn(() => sql`DEFAULT`),
+    name: text("name").notNull(),
+    ownerName: text("owner_name"),
+    phone: text("phone"),
+    linkedDoctorId: uuid("linked_doctor_id").references(() => doctors.id, {
+      onDelete: "set null",
+    }),
+    // Territory is derived via sub_localities.micro_area_id, so a split moves chemists with their block.
+    subLocalityId: uuid("sub_locality_id")
+      .notNull()
+      .references(() => subLocalities.id, { onDelete: "restrict" }),
+    address: text("address"),
+    ...pinColumns(),
+    status: entityStatusEnum("status").notNull().default("PENDING_APPROVAL"),
+    createdBy: uuid("created_by")
+      .notNull()
+      .references(() => users.id),
+    approvedBy: uuid("approved_by").references(() => users.id),
+    approvedAt: timestamptz("approved_at"),
+    rejectionReason: text("rejection_reason"),
+    totalVisitCount: integer("total_visit_count").notNull().default(0),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index("chemists_location_gist").using("gist", t.location),
+    index("chemists_sub_locality_status_idx").on(t.subLocalityId, t.status),
+    index("chemists_created_by_idx").on(t.createdBy),
+    index("chemists_linked_doctor_idx").on(t.linkedDoctorId),
+    ...pinChecks("chemists"),
+    check("chemists_total_visit_count_non_negative", sql`total_visit_count >= 0`),
+    check("chemists_code_format", sql`code ~ '${sql.raw(CHEMIST_CODE_PATTERN)}'`),
+    check(
+      "chemists_active_is_approved",
+      sql`status <> 'ACTIVE' OR (approved_by IS NOT NULL AND approved_at IS NOT NULL)`,
+    ),
+  ],
+).enableRLS();
+
+/** Append-only audit of every create / edit / approval decision on a doctor or chemist. */
+export const entityApprovalLogs = pgTable(
+  "entity_approval_logs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    targetType: targetTypeEnum("target_type").notNull(),
+    doctorId: uuid("doctor_id").references(() => doctors.id, { onDelete: "cascade" }),
+    chemistId: uuid("chemist_id").references(() => chemists.id, { onDelete: "cascade" }),
+    action: entityApprovalActionEnum("action").notNull(),
+    actorUserId: uuid("actor_user_id")
+      .notNull()
+      .references(() => users.id),
+    previousValues: jsonb("previous_values"),
+    newValues: jsonb("new_values"),
+    reason: text("reason"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("entity_approval_logs_doctor_idx").on(t.doctorId, t.createdAt),
+    index("entity_approval_logs_chemist_idx").on(t.chemistId, t.createdAt),
+    exactlyOneTarget("entity_approval_logs"),
+  ],
+).enableRLS();
+
+/* ========================================================================== */
+/* 4. Routes & Visits                                                         */
+/* ========================================================================== */
+
+/** One MR route day inside an ASM weekly beat plan (Monday-anchored week). */
+export const routePlans = pgTable(
+  "route_plans",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    mrUserId: uuid("mr_user_id")
+      .notNull()
+      .references(() => users.id),
+    plannedBy: uuid("planned_by")
+      .notNull()
+      .references(() => users.id),
+    planDate: date("plan_date").notNull(),
+    weekStartDate: date("week_start_date").notNull(),
+    dayType: routeDayTypeEnum("day_type").notNull().default("WORKDAY"),
+    status: routePlanStatusEnum("status").notNull().default("DRAFT"),
+    isJointVisitDay: boolean("is_joint_visit_day").notNull().default(false),
+    jointVisitAsmUserId: uuid("joint_visit_asm_user_id").references(() => users.id),
+    publishedAt: timestamptz("published_at"),
+    routeStartedAt: timestamptz("route_started_at"),
+    navigationStartedAt: timestamptz("navigation_started_at"),
+    routeEndedAt: timestamptz("route_ended_at"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    unique("route_plans_mr_date_key").on(t.mrUserId, t.planDate),
+    index("route_plans_planner_week_idx").on(t.plannedBy, t.weekStartDate),
+    check("route_plans_week_starts_monday", sql`extract(isodow FROM week_start_date) = 1`),
+    check(
+      "route_plans_date_in_week",
+      sql`plan_date >= week_start_date AND plan_date < week_start_date + 7`,
+    ),
+    check(
+      "route_plans_joint_visit_consistency",
+      sql`(is_joint_visit_day = (joint_visit_asm_user_id IS NOT NULL)) AND (NOT is_joint_visit_day OR day_type = 'WORKDAY')`,
+    ),
+    check(
+      "route_plans_leave_never_starts",
+      sql`day_type = 'WORKDAY' OR (route_started_at IS NULL AND navigation_started_at IS NULL)`,
+    ),
+    check(
+      "route_plans_published_consistency",
+      sql`(status = 'PUBLISHED') = (published_at IS NOT NULL)`,
+    ),
+    check(
+      "route_plans_lifecycle_order",
+      sql`(navigation_started_at IS NULL OR route_started_at IS NOT NULL)
+        AND (route_ended_at IS NULL OR (route_started_at IS NOT NULL AND route_ended_at >= route_started_at))`,
+    ),
+  ],
+).enableRLS();
+
+/** A stop is one doctor (+ checked linked chemists) or one independent chemist; see route_stop_targets. */
+export const routePlanStops = pgTable(
+  "route_plan_stops",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    routePlanId: uuid("route_plan_id")
+      .notNull()
+      .references(() => routePlans.id, { onDelete: "cascade" }),
+    sequence: smallint("sequence").notNull(),
+    origin: stopOriginEnum("origin").notNull().default("ASM_PLANNED"),
+    status: visitStatusEnum("status").notNull().default("PLANNED"),
+    deviationStatus: deviationStatusEnum("deviation_status"),
+    addedBy: uuid("added_by")
+      .notNull()
+      .references(() => users.id),
+    clientUuid: uuid("client_uuid").unique(),
+    arrivedAt: timestamptz("arrived_at"),
+    completedAt: timestamptz("completed_at"),
+    divertReason: text("divert_reason"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    unique("route_plan_stops_plan_sequence_key").on(t.routePlanId, t.sequence),
+    index("route_plan_stops_unapproved_idx")
+      .on(t.routePlanId)
+      .where(sql`deviation_status = 'UNAPPROVED_DEVIATION'`),
+    check(
+      "route_plan_stops_status_domain",
+      sql`status IN ('PLANNED', 'ARRIVED', 'COMPLETED', 'MR_DIVERTED', 'EOD_AUTO_DIVERT')`,
+    ),
+    check(
+      "route_plan_stops_deviation_only_for_ad_hoc",
+      sql`(origin = 'MR_AD_HOC') = (deviation_status IS NOT NULL)`,
+    ),
+    check("route_plan_stops_sequence_positive", sql`sequence >= 1`),
+    check(
+      "route_plan_stops_divert_has_reason",
+      sql`status <> 'MR_DIVERTED' OR divert_reason IS NOT NULL`,
+    ),
+  ],
+).enableRLS();
+
+/** Each doctor / chemist inside a stop; every target is finished independently. */
+export const routeStopTargets = pgTable(
+  "route_stop_targets",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    routePlanStopId: uuid("route_plan_stop_id")
+      .notNull()
+      .references(() => routePlanStops.id, { onDelete: "cascade" }),
+    targetType: targetTypeEnum("target_type").notNull(),
+    doctorId: uuid("doctor_id").references(() => doctors.id, { onDelete: "cascade" }),
+    chemistId: uuid("chemist_id").references(() => chemists.id, { onDelete: "cascade" }),
+    isLinkedChemist: boolean("is_linked_chemist").notNull().default(false),
+    status: visitStatusEnum("status").notNull().default("PLANNED"),
+    finishedAt: timestamptz("finished_at"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    unique("route_stop_targets_stop_doctor_key").on(t.routePlanStopId, t.doctorId),
+    unique("route_stop_targets_stop_chemist_key").on(t.routePlanStopId, t.chemistId),
+    index("route_stop_targets_doctor_idx").on(t.doctorId),
+    index("route_stop_targets_chemist_idx").on(t.chemistId),
+    exactlyOneTarget("route_stop_targets"),
+    check(
+      "route_stop_targets_status_domain",
+      sql`status IN ('PLANNED', 'ON_SITE', 'SUBMITTED_VIA_WATERMARK', 'DID_NOT_MEET', 'MR_DIVERTED', 'LEFT_WITHOUT_SUBMIT', 'EOD_AUTO_DIVERT')`,
+    ),
+    check(
+      "route_stop_targets_linked_chemist_type",
+      sql`NOT is_linked_chemist OR target_type = 'CHEMIST'`,
+    ),
+    check(
+      "route_stop_targets_finished_consistency",
+      sql`(status = 'PLANNED') = (finished_at IS NULL)`,
+    ),
+  ],
+).enableRLS();
+
+/** The single closing record for a route stop target, ingested via POST /api/sync/batch. */
+export const visits = pgTable(
+  "visits",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    clientUuid: uuid("client_uuid").notNull().unique(),
+    mrUserId: uuid("mr_user_id")
+      .notNull()
+      .references(() => users.id),
+    routePlanId: uuid("route_plan_id")
+      .notNull()
+      .references(() => routePlans.id, { onDelete: "cascade" }),
+    routePlanStopId: uuid("route_plan_stop_id")
+      .notNull()
+      .references(() => routePlanStops.id, { onDelete: "cascade" }),
+    routeStopTargetId: uuid("route_stop_target_id")
+      .notNull()
+      .unique()
+      .references(() => routeStopTargets.id, { onDelete: "cascade" }),
+    targetType: targetTypeEnum("target_type").notNull(),
+    doctorId: uuid("doctor_id").references(() => doctors.id, { onDelete: "cascade" }),
+    chemistId: uuid("chemist_id").references(() => chemists.id, { onDelete: "cascade" }),
+    status: visitStatusEnum("status").notNull(),
+    met: boolean("met"),
+    didNotMeetReason: text("did_not_meet_reason"),
+    divertReason: text("divert_reason"),
+    arrivedAt: timestamptz("arrived_at"),
+    dwellCompletedAt: timestamptz("dwell_completed_at"),
+    occurredAt: timestamptz("occurred_at").notNull(),
+    recordedAt: timestamptz("recorded_at").notNull().defaultNow(),
+    syncLagSeconds: integer("sync_lag_seconds"),
+    timeOnSiteSeconds: integer("time_on_site_seconds"),
+    sniperLatitude: doublePrecision("sniper_latitude"),
+    sniperLongitude: doublePrecision("sniper_longitude"),
+    sniperAccuracyMeters: real("sniper_accuracy_meters"),
+    sniperDistanceMeters: real("sniper_distance_meters"),
+    watermarkLatitude: doublePrecision("watermark_latitude"),
+    watermarkLongitude: doublePrecision("watermark_longitude"),
+    watermarkAccuracyMeters: real("watermark_accuracy_meters"),
+    watermarkCapturedAt: timestamptz("watermark_captured_at"),
+    pobLines: jsonb("pob_lines"),
+    deviationStatus: deviationStatusEnum("deviation_status"),
+    countsTowardKpi: boolean("counts_toward_kpi").notNull().default(true),
+    approvedBy: uuid("approved_by").references(() => users.id),
+    approvedAt: timestamptz("approved_at"),
+    invalidatedAt: timestamptz("invalidated_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("visits_mr_occurred_idx").on(t.mrUserId, t.occurredAt),
+    index("visits_stop_idx").on(t.routePlanStopId),
+    index("visits_doctor_idx").on(t.doctorId, t.occurredAt),
+    index("visits_chemist_idx").on(t.chemistId, t.occurredAt),
+    index("visits_unapproved_idx")
+      .on(t.routePlanId)
+      .where(sql`deviation_status = 'UNAPPROVED_DEVIATION'`),
+    exactlyOneTarget("visits"),
+    check(
+      "visits_status_domain",
+      sql`status IN ('ON_SITE', 'SUBMITTED_VIA_WATERMARK', 'DID_NOT_MEET', 'MR_DIVERTED', 'LEFT_WITHOUT_SUBMIT', 'EOD_AUTO_DIVERT')`,
+    ),
+    check(
+      "visits_submitted_means_met",
+      sql`status NOT IN ('ON_SITE', 'SUBMITTED_VIA_WATERMARK') OR met IS TRUE`,
+    ),
+    check(
+      "visits_did_not_meet_has_reason",
+      sql`status <> 'DID_NOT_MEET' OR (met IS FALSE AND did_not_meet_reason IS NOT NULL)`,
+    ),
+    check(
+      "visits_divert_has_reason",
+      sql`status <> 'MR_DIVERTED' OR divert_reason IS NOT NULL`,
+    ),
+    check(
+      "visits_on_site_has_sniper_fix",
+      sql`status <> 'ON_SITE' OR (sniper_latitude IS NOT NULL AND sniper_longitude IS NOT NULL AND sniper_accuracy_meters IS NOT NULL)`,
+    ),
+    check(
+      "visits_watermark_submit_has_watermark",
+      sql`status <> 'SUBMITTED_VIA_WATERMARK' OR (watermark_latitude IS NOT NULL AND watermark_longitude IS NOT NULL AND watermark_accuracy_meters IS NOT NULL AND watermark_captured_at IS NOT NULL)`,
+    ),
+    check(
+      "visits_did_not_meet_has_gps_proof",
+      sql`status <> 'DID_NOT_MEET' OR sniper_latitude IS NOT NULL OR watermark_latitude IS NOT NULL`,
+    ),
+    check(
+      "visits_approval_consistency",
+      sql`COALESCE(deviation_status IN ('APPROVED', 'REJECTED'), false) = (approved_by IS NOT NULL AND approved_at IS NOT NULL)`,
+    ),
+    check(
+      "visits_invalidated_consistency",
+      sql`COALESCE(deviation_status = 'INVALIDATED', false) = (invalidated_at IS NOT NULL)`,
+    ),
+  ],
+).enableRLS();
+
+/* ========================================================================== */
+/* 5. Questionnaires & AI                                                     */
+/* ========================================================================== */
+
+export const questionBank = pgTable(
+  "question_bank",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    targetType: targetTypeEnum("target_type").notNull(),
+    layer: smallint("layer").notNull().default(1),
+    visitNumber: smallint("visit_number").notNull(),
+    questionKey: text("question_key").notNull(),
+    questionText: text("question_text").notNull(),
+    questionType: questionTypeEnum("question_type").notNull(),
+    options: jsonb("options").notNull().default(sql`'[]'::jsonb`),
+    allowOther: boolean("allow_other").notNull().default(true),
+    isRequired: boolean("is_required").notNull().default(true),
+    sortOrder: smallint("sort_order").notNull(),
+    isActive: boolean("is_active").notNull().default(true),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index("question_bank_prefetch_idx").on(
+      t.targetType,
+      t.layer,
+      t.visitNumber,
+      t.isActive,
+      t.sortOrder,
+    ),
+    unique("question_bank_target_key").on(t.targetType, t.questionKey),
+    check("question_bank_layer_range", sql`layer BETWEEN 1 AND 3`),
+    check("question_bank_visit_number_range", sql`visit_number BETWEEN 1 AND 9`),
+    check("question_bank_options_is_array", sql`jsonb_typeof(options) = 'array'`),
+  ],
+).enableRLS();
+
+/** Phase 2: pre-cached AI pitches. Empty in Phase 1. */
+export const aiPitches = pgTable(
+  "ai_pitches",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    targetType: targetTypeEnum("target_type").notNull(),
+    doctorId: uuid("doctor_id").references(() => doctors.id, { onDelete: "cascade" }),
+    chemistId: uuid("chemist_id").references(() => chemists.id, { onDelete: "cascade" }),
+    mrUserId: uuid("mr_user_id")
+      .notNull()
+      .references(() => users.id),
+    routePlanStopId: uuid("route_plan_stop_id")
+      .notNull()
+      .references(() => routePlanStops.id, { onDelete: "cascade" }),
+    lastVisitSummary: text("last_visit_summary"),
+    pitchContent: jsonb("pitch_content").notNull(),
+    unlockedAt: timestamptz("unlocked_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("ai_pitches_stop_idx").on(t.routePlanStopId),
+    index("ai_pitches_mr_idx").on(t.mrUserId, t.createdAt),
+    exactlyOneTarget("ai_pitches"),
+  ],
+).enableRLS();
+
+/** Frozen per-visit form snapshot so question_bank edits never alter in-flight or historical forms. */
+export const questionnaireInstances = pgTable(
+  "questionnaire_instances",
+  {
+    // Client-generated when created offline for an ad-hoc stop.
+    id: uuid("id").primaryKey().defaultRandom(),
+    targetType: targetTypeEnum("target_type").notNull(),
+    doctorId: uuid("doctor_id").references(() => doctors.id, { onDelete: "cascade" }),
+    chemistId: uuid("chemist_id").references(() => chemists.id, { onDelete: "cascade" }),
+    mrUserId: uuid("mr_user_id")
+      .notNull()
+      .references(() => users.id),
+    routePlanStopId: uuid("route_plan_stop_id")
+      .notNull()
+      .references(() => routePlanStops.id, { onDelete: "cascade" }),
+    visitId: uuid("visit_id")
+      .unique()
+      .references(() => visits.id, { onDelete: "set null" }),
+    visitNumber: smallint("visit_number").notNull(),
+    sourceType: questionnaireSourceTypeEnum("source_type").notNull(),
+    questionsSnapshot: jsonb("questions_snapshot").notNull(),
+    aiPitchId: uuid("ai_pitch_id").references(() => aiPitches.id, { onDelete: "set null" }),
+    generalNote: text("general_note"),
+    status: questionnaireStatusEnum("status").notNull().default("PENDING"),
+    createdAt: createdAt(),
+    submittedAt: timestamptz("submitted_at"),
+  },
+  (t) => [
+    unique("questionnaire_instances_stop_target_key")
+      .on(t.routePlanStopId, t.doctorId, t.chemistId)
+      .nullsNotDistinct(),
+    index("questionnaire_instances_doctor_idx").on(t.doctorId, t.status),
+    index("questionnaire_instances_chemist_idx").on(t.chemistId, t.status),
+    index("questionnaire_instances_mr_idx").on(t.mrUserId, t.createdAt),
+    exactlyOneTarget("questionnaire_instances"),
+    check("questionnaire_instances_visit_number_positive", sql`visit_number >= 1`),
+    check(
+      "questionnaire_instances_static_bank_range",
+      sql`source_type <> 'STATIC_BANK' OR visit_number BETWEEN 1 AND 9`,
+    ),
+    check(
+      "questionnaire_instances_snapshot_is_array",
+      sql`jsonb_typeof(questions_snapshot) = 'array'`,
+    ),
+    check(
+      "questionnaire_instances_submitted_consistency",
+      sql`status <> 'SUBMITTED' OR submitted_at IS NOT NULL`,
+    ),
+  ],
+).enableRLS();
+
+/** Append-only MR answers. The sole structured source for Phase 2 AI questions and pitches. */
+export const questionnaireResponseItems = pgTable(
+  "questionnaire_response_items",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    instanceId: uuid("instance_id")
+      .notNull()
+      .references(() => questionnaireInstances.id, { onDelete: "cascade" }),
+    questionBankId: uuid("question_bank_id").references(() => questionBank.id, {
+      onDelete: "set null",
+    }),
+    snapshotQuestionKey: text("snapshot_question_key").notNull(),
+    selectedValue: jsonb("selected_value").notNull().default(sql`'[]'::jsonb`),
+    valueText: text("value_text"),
+    answeredAt: timestamptz("answered_at").notNull(),
+  },
+  (t) => [
+    unique("questionnaire_response_items_instance_key").on(t.instanceId, t.snapshotQuestionKey),
+    check(
+      "questionnaire_response_items_selected_is_array",
+      sql`jsonb_typeof(selected_value) = 'array'`,
+    ),
+  ],
+).enableRLS();
+
+/* ========================================================================== */
+/* 6. Telemetry, Alerts & Joint Visits                                        */
+/* ========================================================================== */
+
+/** Unpartitioned by design (TRD §4.1): global client_uuid idempotency + one is_latest row per MR. */
+export const locationPings = pgTable(
+  "location_pings",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    clientUuid: uuid("client_uuid").notNull().unique(),
+    mrUserId: uuid("mr_user_id")
+      .notNull()
+      .references(() => users.id),
+    routePlanId: uuid("route_plan_id").references(() => routePlans.id, { onDelete: "set null" }),
+    pingKind: pingKindEnum("ping_kind").notNull(),
+    latitude: doublePrecision("latitude").notNull(),
+    longitude: doublePrecision("longitude").notNull(),
+    accuracyMeters: real("accuracy_meters").notNull(),
+    batteryPercent: smallint("battery_percent"),
+    networkStatus: text("network_status"),
+    platform: devicePlatformEnum("platform").notNull(),
+    occurredAt: timestamptz("occurred_at").notNull(),
+    recordedAt: timestamptz("recorded_at").notNull().defaultNow(),
+    syncLagSeconds: integer("sync_lag_seconds"),
+    isLatest: boolean("is_latest").notNull().default(false),
+  },
+  (t) => [
+    uniqueIndex("location_pings_latest_per_mr").on(t.mrUserId).where(sql`is_latest = true`),
+    index("location_pings_mr_trail_idx").on(t.mrUserId, t.occurredAt.asc()),
+    check("location_pings_latitude_range", sql`latitude BETWEEN -90 AND 90`),
+    check("location_pings_longitude_range", sql`longitude BETWEEN -180 AND 180`),
+    check("location_pings_accuracy_non_negative", sql`accuracy_meters >= 0`),
+    check(
+      "location_pings_battery_range",
+      sql`battery_percent IS NULL OR battery_percent BETWEEN 0 AND 100`,
+    ),
+  ],
+).enableRLS();
+
+/** Append-only Red / Yellow / DLP alerts raised on-device and ingested via sync batch. */
+export const fieldAlerts = pgTable(
+  "field_alerts",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    clientUuid: uuid("client_uuid").notNull().unique(),
+    alertType: fieldAlertTypeEnum("alert_type").notNull(),
+    subjectUserId: uuid("subject_user_id")
+      .notNull()
+      .references(() => users.id),
+    routePlanStopId: uuid("route_plan_stop_id").references(() => routePlanStops.id, {
+      onDelete: "cascade",
+    }),
+    routeStopTargetId: uuid("route_stop_target_id").references(() => routeStopTargets.id, {
+      onDelete: "cascade",
+    }),
+    doctorId: uuid("doctor_id").references(() => doctors.id, { onDelete: "set null" }),
+    chemistId: uuid("chemist_id").references(() => chemists.id, { onDelete: "set null" }),
+    distanceMeters: real("distance_meters"),
+    details: jsonb("details").notNull().default(sql`'{}'::jsonb`),
+    occurredAt: timestamptz("occurred_at").notNull(),
+    recordedAt: timestamptz("recorded_at").notNull().defaultNow(),
+  },
+  (t) => [
+    index("field_alerts_subject_occurred_idx").on(t.subjectUserId, t.occurredAt.desc()),
+    index("field_alerts_type_occurred_idx").on(t.alertType, t.occurredAt.desc()),
+    check(
+      "field_alerts_visit_alert_has_target",
+      sql`alert_type = 'DLP_INCIDENT' OR route_stop_target_id IS NOT NULL`,
+    ),
+  ],
+).enableRLS();
+
+/**
+ * Joint-visit bell card. Visible to the owning ASM and the subtree RBM / Senior Manager only;
+ * the CEO, the MR, and AI pipelines never read this table.
+ */
+export const jointVisitCards = pgTable(
+  "joint_visit_cards",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    routePlanId: uuid("route_plan_id")
+      .notNull()
+      .references(() => routePlans.id, { onDelete: "cascade" }),
+    routePlanStopId: uuid("route_plan_stop_id")
+      .notNull()
+      .references(() => routePlanStops.id, { onDelete: "cascade" }),
+    mrUserId: uuid("mr_user_id")
+      .notNull()
+      .references(() => users.id),
+    asmUserId: uuid("asm_user_id")
+      .notNull()
+      .references(() => users.id),
+    targetType: targetTypeEnum("target_type").notNull(),
+    // Doctor card: the pin-owning doctor (Main Gate anchor). Chemist card: that chemist.
+    doctorId: uuid("doctor_id").references(() => doctors.id, { onDelete: "cascade" }),
+    chemistId: uuid("chemist_id").references(() => chemists.id, { onDelete: "cascade" }),
+    pinLatitude: doublePrecision("pin_latitude").notNull(),
+    pinLongitude: doublePrecision("pin_longitude").notNull(),
+    windowStartedAt: timestamptz("window_started_at").notNull(),
+    windowExpiresAt: timestamptz("window_expires_at").notNull(),
+    status: jointVisitStatusEnum("status").notNull().default("PENDING"),
+    answerClientUuid: uuid("answer_client_uuid").unique(),
+    asmLatitude: doublePrecision("asm_latitude"),
+    asmLongitude: doublePrecision("asm_longitude"),
+    asmAccuracyMeters: real("asm_accuracy_meters"),
+    asmDistanceMeters: real("asm_distance_meters"),
+    asmCapturedAt: timestamptz("asm_captured_at"),
+    coachingNote: text("coaching_note"),
+    answeredAt: timestamptz("answered_at"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    unique("joint_visit_cards_stop_pin_key")
+      .on(t.routePlanStopId, t.doctorId, t.chemistId)
+      .nullsNotDistinct(),
+    index("joint_visit_cards_asm_status_idx").on(t.asmUserId, t.status),
+    index("joint_visit_cards_mr_idx").on(t.mrUserId, t.createdAt),
+    exactlyOneTarget("joint_visit_cards"),
+    check("joint_visit_cards_window_order", sql`window_expires_at > window_started_at`),
+    check(
+      "joint_visit_cards_pending_is_unanswered",
+      sql`status <> 'PENDING' OR (answered_at IS NULL AND coaching_note IS NULL AND asm_captured_at IS NULL)`,
+    ),
+    check("joint_visit_cards_no_is_answered", sql`status <> 'NO' OR answered_at IS NOT NULL`),
+    check(
+      "joint_visit_cards_stamp_is_complete",
+      sql`status <> 'JOINT_VISIT' OR (
+        answered_at IS NOT NULL AND coaching_note IS NOT NULL AND asm_captured_at IS NOT NULL
+        AND asm_latitude IS NOT NULL AND asm_longitude IS NOT NULL
+        AND asm_accuracy_meters IS NOT NULL AND asm_distance_meters IS NOT NULL
+        AND asm_captured_at >= window_started_at AND asm_captured_at <= window_expires_at
+      )`,
+    ),
+  ],
+).enableRLS();
+
+/** Runtime-tunable thresholds (geofence radii, dwell, watermark expiry, stale timers). */
+export const systemSettings = pgTable(
+  "system_settings",
+  {
+    key: text("key").primaryKey(),
+    value: jsonb("value").notNull(),
+    description: text("description").notNull(),
+    updatedBy: uuid("updated_by").references(() => users.id),
+    updatedAt: updatedAt(),
+  },
+  () => [check("system_settings_key_format", sql`key ~ '^[a-z][a-z0-9_.]*$'`)],
+).enableRLS();
+
+/* ========================================================================== */
+/* 7. Audit, Push & Phase 2 Readiness                                         */
+/* ========================================================================== */
+
+/**
+ * Monthly RANGE-partitioned on created_at (drizzle-kit cannot express PARTITION BY; the clause is
+ * appended in drizzle/0000_initial_schema.sql and partitions are managed in migration 0001).
+ */
+export const piiAccessAudit = pgTable(
+  "pii_access_audit",
+  {
+    id: uuid("id").notNull().defaultRandom(),
+    createdAt: createdAt(),
+    actorUserId: uuid("actor_user_id")
+      .notNull()
+      .references(() => users.id),
+    actorRole: userRoleEnum("actor_role").notNull(),
+    action: piiAccessActionEnum("action").notNull(),
+    resourceType: text("resource_type").notNull(),
+    resourceId: uuid("resource_id"),
+    rowCount: integer("row_count"),
+    requestFilters: jsonb("request_filters").notNull().default(sql`'{}'::jsonb`),
+    requestId: text("request_id"),
+  },
+  (t) => [
+    primaryKey({ columns: [t.id, t.createdAt] }),
+    index("pii_access_audit_actor_idx").on(t.actorUserId, t.createdAt),
+  ],
+).enableRLS();
+
+/** Append-only audit of every CEO Text-to-SQL attempt. */
+export const execQueryLog = pgTable(
+  "exec_query_log",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id),
+    question: text("question").notNull(),
+    generatedSql: text("generated_sql"),
+    status: execQueryStatusEnum("status").notNull(),
+    rejectionReason: text("rejection_reason"),
+    rowCount: integer("row_count"),
+    durationMs: integer("duration_ms"),
+    model: text("model").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [index("exec_query_log_user_idx").on(t.userId, t.createdAt)],
+).enableRLS();
+
+export const notificationLog = pgTable(
+  "notification_log",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    recipientUserId: uuid("recipient_user_id")
+      .notNull()
+      .references(() => users.id),
+    channel: notificationChannelEnum("channel").notNull(),
+    notificationType: text("notification_type").notNull(),
+    title: text("title").notNull(),
+    body: text("body"),
+    payload: jsonb("payload").notNull().default(sql`'{}'::jsonb`),
+    status: notificationStatusEnum("status").notNull().default("QUEUED"),
+    expoTicketId: text("expo_ticket_id"),
+    errorMessage: text("error_message"),
+    attemptCount: smallint("attempt_count").notNull().default(0),
+    createdAt: createdAt(),
+    sentAt: timestamptz("sent_at"),
+    receiptCheckedAt: timestamptz("receipt_checked_at"),
+  },
+  (t) => [
+    index("notification_log_recipient_idx").on(t.recipientUserId, t.createdAt.desc()),
+    index("notification_log_pending_receipts_idx")
+      .on(t.createdAt)
+      .where(sql`status IN ('QUEUED', 'SENT')`),
+    check("notification_log_attempts_non_negative", sql`attempt_count >= 0`),
+  ],
+).enableRLS();
+
+/** Append-only DPDP consent ledger; a withdrawal is a new row with granted = false. */
+export const consentRecords = pgTable(
+  "consent_records",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    clientUuid: uuid("client_uuid").notNull().unique(),
+    targetType: targetTypeEnum("target_type").notNull(),
+    doctorId: uuid("doctor_id").references(() => doctors.id, { onDelete: "cascade" }),
+    chemistId: uuid("chemist_id").references(() => chemists.id, { onDelete: "cascade" }),
+    consentType: consentTypeEnum("consent_type").notNull(),
+    granted: boolean("granted").notNull(),
+    noticeVersion: text("notice_version").notNull(),
+    capturedBy: uuid("captured_by")
+      .notNull()
+      .references(() => users.id),
+    occurredAt: timestamptz("occurred_at").notNull(),
+    recordedAt: timestamptz("recorded_at").notNull().defaultNow(),
+    evidence: jsonb("evidence").notNull().default(sql`'{}'::jsonb`),
+  },
+  (t) => [
+    index("consent_records_doctor_idx").on(t.doctorId, t.consentType, t.occurredAt),
+    index("consent_records_chemist_idx").on(t.chemistId, t.consentType, t.occurredAt),
+    exactlyOneTarget("consent_records"),
+  ],
+).enableRLS();
+
+/** Stockist PDFs in private Supabase Storage. `file_hash` is internal and never projected to clients. */
+export const stockistUploads = pgTable(
+  "stockist_uploads",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    uploadedBy: uuid("uploaded_by")
+      .notNull()
+      .references(() => users.id),
+    storageObjectPath: text("storage_object_path").notNull().unique(),
+    originalFilename: text("original_filename").notNull(),
+    fileSizeBytes: integer("file_size_bytes").notNull(),
+    fileHash: text("file_hash").notNull().unique(),
+    stockistName: text("stockist_name"),
+    periodStart: date("period_start"),
+    periodEnd: date("period_end"),
+    status: stockistUploadStatusEnum("status").notNull().default("UPLOADED"),
+    extractionError: text("extraction_error"),
+    extractedRowCount: integer("extracted_row_count"),
+    createdAt: createdAt(),
+    extractedAt: timestamptz("extracted_at"),
+    purgedAt: timestamptz("purged_at"),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index("stockist_uploads_uploader_idx").on(t.uploadedBy, t.createdAt),
+    index("stockist_uploads_purge_idx")
+      .on(t.createdAt)
+      .where(sql`purged_at IS NULL`),
+    check("stockist_uploads_max_10mb", sql`file_size_bytes BETWEEN 1 AND 10485760`),
+    check("stockist_uploads_sha256_hex", sql`file_hash ~ '^[0-9a-f]{64}$'`),
+    check(
+      "stockist_uploads_period_order",
+      sql`period_start IS NULL OR period_end IS NULL OR period_end >= period_start`,
+    ),
+    check("stockist_uploads_purged_consistency", sql`(status = 'PURGED') = (purged_at IS NOT NULL)`),
+  ],
+).enableRLS();
+
+/** Gemini extracts raw rows only; deterministic Express code performs matching and credit. */
+export const stockistSalesLines = pgTable(
+  "stockist_sales_lines",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    uploadId: uuid("upload_id")
+      .notNull()
+      .references(() => stockistUploads.id, { onDelete: "cascade" }),
+    lineNumber: integer("line_number").notNull(),
+    rawRow: jsonb("raw_row").notNull(),
+    rawPartyName: text("raw_party_name"),
+    rawProductName: text("raw_product_name"),
+    quantity: numeric("quantity", { precision: 14, scale: 3 }),
+    amount: numeric("amount", { precision: 14, scale: 2 }),
+    matchedDoctorId: uuid("matched_doctor_id").references(() => doctors.id, {
+      onDelete: "set null",
+    }),
+    matchedChemistId: uuid("matched_chemist_id").references(() => chemists.id, {
+      onDelete: "set null",
+    }),
+    matchedMrUserId: uuid("matched_mr_user_id").references(() => users.id),
+    matchStatus: salesMatchStatusEnum("match_status").notNull().default("UNMATCHED"),
+    matchConfidence: real("match_confidence"),
+    approvalStatus: approvalDecisionEnum("approval_status").notNull().default("PENDING"),
+    approvedBy: uuid("approved_by").references(() => users.id),
+    approvedAt: timestamptz("approved_at"),
+    escalatedAt: timestamptz("escalated_at"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    unique("stockist_sales_lines_upload_line_key").on(t.uploadId, t.lineNumber),
+    index("stockist_sales_lines_approval_idx").on(t.approvalStatus, t.createdAt),
+    index("stockist_sales_lines_matched_mr_idx").on(t.matchedMrUserId),
+    check(
+      "stockist_sales_lines_single_party_match",
+      sql`matched_doctor_id IS NULL OR matched_chemist_id IS NULL`,
+    ),
+    check(
+      "stockist_sales_lines_confidence_range",
+      sql`match_confidence IS NULL OR match_confidence BETWEEN 0 AND 1`,
+    ),
+    check(
+      "stockist_sales_lines_approval_consistency",
+      sql`(approval_status = 'PENDING') = (approved_by IS NULL AND approved_at IS NULL)`,
+    ),
+  ],
+).enableRLS();

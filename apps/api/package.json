@@ -11,7 +11,12 @@
     "build": "tsc -p tsconfig.build.json",
     "start": "node --conditions=dravya-dist dist/index.js",
     "typecheck": "tsc --noEmit",
-    "lint": "eslint ."
+    "lint": "eslint .",
+    "db:generate": "drizzle-kit generate",
+    "db:check": "drizzle-kit check",
+    "db:migrate": "drizzle-kit migrate",
+    "db:seed": "tsx src/db/seed.ts",
+    "db:audit": "tsx src/db/audit.ts"
   },
   "dependencies": {
     "@dravya/shared": "workspace:*",

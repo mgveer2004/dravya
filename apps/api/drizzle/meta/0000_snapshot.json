@@ -1,0 +1,5920 @@
+{
+  "id": "f6e3d0bc-64ad-4597-a6de-02a2d0ca8f54",
+  "prevId": "00000000-0000-0000-0000-000000000000",
+  "version": "7",
+  "dialect": "postgresql",
+  "tables": {
+    "public.ai_pitches": {
+      "name": "ai_pitches",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "target_type": {
+          "name": "target_type",
+          "type": "target_type",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "doctor_id": {
+          "name": "doctor_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "chemist_id": {
+          "name": "chemist_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "mr_user_id": {
+          "name": "mr_user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "route_plan_stop_id": {
+          "name": "route_plan_stop_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "last_visit_summary": {
+          "name": "last_visit_summary",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "pitch_content": {
+          "name": "pitch_content",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "unlocked_at": {
+          "name": "unlocked_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "ai_pitches_stop_idx": {
+          "name": "ai_pitches_stop_idx",
+          "columns": [
+            {
+              "expression": "route_plan_stop_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "ai_pitches_mr_idx": {
+          "name": "ai_pitches_mr_idx",
+          "columns": [
+            {
+              "expression": "mr_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "ai_pitches_doctor_id_doctors_id_fk": {
+          "name": "ai_pitches_doctor_id_doctors_id_fk",
+          "tableFrom": "ai_pitches",
+          "tableTo": "doctors",
+          "columnsFrom": [
+            "doctor_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "ai_pitches_chemist_id_chemists_id_fk": {
+          "name": "ai_pitches_chemist_id_chemists_id_fk",
+          "tableFrom": "ai_pitches",
+          "tableTo": "chemists",
+          "columnsFrom": [
+            "chemist_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "ai_pitches_mr_user_id_users_id_fk": {
+          "name": "ai_pitches_mr_user_id_users_id_fk",
+          "tableFrom": "ai_pitches",
+          "tableTo": "users",
+          "columnsFrom": [
+            "mr_user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "ai_pitches_route_plan_stop_id_route_plan_stops_id_fk": {
+          "name": "ai_pitches_route_plan_stop_id_route_plan_stops_id_fk",
+          "tableFrom": "ai_pitches",
+          "tableTo": "route_plan_stops",
+          "columnsFrom": [
+            "route_plan_stop_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "ai_pitches_exactly_one_target": {
+          "name": "ai_pitches_exactly_one_target",
+          "value": "(target_type = 'DOCTOR' AND doctor_id IS NOT NULL AND chemist_id IS NULL)\n      OR (target_type = 'CHEMIST' AND chemist_id IS NOT NULL AND doctor_id IS NULL)"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "public.chemists": {
+      "name": "chemists",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "owner_name": {
+          "name": "owner_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "phone": {
+          "name": "phone",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "linked_doctor_id": {
+          "name": "linked_doctor_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "micro_area_id": {
+          "name": "micro_area_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "sub_locality_id": {
+          "name": "sub_locality_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "address": {
+          "name": "address",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "latitude": {
+          "name": "latitude",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "longitude": {
+          "name": "longitude",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "pin_accuracy_meters": {
+          "name": "pin_accuracy_meters",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "pin_captured_at": {
+          "name": "pin_captured_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "location": {
+          "name": "location",
+          "type": "extensions.geography(Point, 4326)",
+          "primaryKey": false,
+          "notNull": true,
+          "generated": {
+            "as": "extensions.st_setsrid(extensions.st_makepoint(longitude, latitude), 4326)::extensions.geography",
+            "type": "stored"
+          }
+        },
+        "status": {
+          "name": "status",
+          "type": "entity_status",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'PENDING_APPROVAL'"
+        },
+        "created_by": {
+          "name": "created_by",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "approved_by": {
+          "name": "approved_by",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "approved_at": {
+          "name": "approved_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "rejection_reason": {
+          "name": "rejection_reason",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "total_visit_count": {
+          "name": "total_visit_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "chemists_location_gist": {
+          "name": "chemists_location_gist",
+          "columns": [
+            {
+              "expression": "location",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "gist",
+          "with": {}
+        },
+        "chemists_micro_area_status_idx": {
+          "name": "chemists_micro_area_status_idx",
+          "columns": [
+            {
+              "expression": "micro_area_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "status",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "chemists_created_by_idx": {
+          "name": "chemists_created_by_idx",
+          "columns": [
+            {
+              "expression": "created_by",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "chemists_linked_doctor_idx": {
+          "name": "chemists_linked_doctor_idx",
+          "columns": [
+            {
+              "expression": "linked_doctor_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "chemists_linked_doctor_id_doctors_id_fk": {
+          "name": "chemists_linked_doctor_id_doctors_id_fk",
+          "tableFrom": "chemists",
+          "tableTo": "doctors",
+          "columnsFrom": [
+            "linked_doctor_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        },
+        "chemists_micro_area_id_micro_areas_id_fk": {
+          "name": "chemists_micro_area_id_micro_areas_id_fk",
+          "tableFrom": "chemists",
+          "tableTo": "micro_areas",
+          "columnsFrom": [
+            "micro_area_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "chemists_sub_locality_id_sub_localities_id_fk": {
+          "name": "chemists_sub_locality_id_sub_localities_id_fk",
+          "tableFrom": "chemists",
+          "tableTo": "sub_localities",
+          "columnsFrom": [
+            "sub_locality_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        },
+        "chemists_created_by_users_id_fk": {
+          "name": "chemists_created_by_users_id_fk",
+          "tableFrom": "chemists",
+          "tableTo": "users",
+          "columnsFrom": [
+            "created_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "chemists_approved_by_users_id_fk": {
+          "name": "chemists_approved_by_users_id_fk",
+          "tableFrom": "chemists",
+          "tableTo": "users",
+          "columnsFrom": [
+            "approved_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "chemists_latitude_range": {
+          "name": "chemists_latitude_range",
+          "value": "latitude BETWEEN -90 AND 90"
+        },
+        "chemists_longitude_range": {
+          "name": "chemists_longitude_range",
+          "value": "longitude BETWEEN -180 AND 180"
+        },
+        "chemists_pin_accuracy_non_negative": {
+          "name": "chemists_pin_accuracy_non_negative",
+          "value": "pin_accuracy_meters >= 0"
+        },
+        "chemists_total_visit_count_non_negative": {
+          "name": "chemists_total_visit_count_non_negative",
+          "value": "total_visit_count >= 0"
+        },
+        "chemists_active_is_approved": {
+          "name": "chemists_active_is_approved",
+          "value": "status <> 'ACTIVE' OR (approved_by IS NOT NULL AND approved_at IS NOT NULL)"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "public.cities": {
+      "name": "cities",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "state_id": {
+          "name": "state_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "code": {
+          "name": "code",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "rbm_user_id": {
+          "name": "rbm_user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "cities_rbm_idx": {
+          "name": "cities_rbm_idx",
+          "columns": [
+            {
+              "expression": "rbm_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "cities_state_id_states_id_fk": {
+          "name": "cities_state_id_states_id_fk",
+          "tableFrom": "cities",
+          "tableTo": "states",
+          "columnsFrom": [
+            "state_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "cities_rbm_user_id_users_id_fk": {
+          "name": "cities_rbm_user_id_users_id_fk",
+          "tableFrom": "cities",
+          "tableTo": "users",
+          "columnsFrom": [
+            "rbm_user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "cities_code_unique": {
+          "name": "cities_code_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "code"
+          ]
+        },
+        "cities_state_name_key": {
+          "name": "cities_state_name_key",
+          "nullsNotDistinct": false,
+          "columns": [
+            "state_id",
+            "name"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "cities_code_format": {
+          "name": "cities_code_format",
+          "value": "code ~ '^[A-Z]{2,4}$'"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "public.consent_records": {
+      "name": "consent_records",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "client_uuid": {
+          "name": "client_uuid",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "target_type": {
+          "name": "target_type",
+          "type": "target_type",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "doctor_id": {
+          "name": "doctor_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "chemist_id": {
+          "name": "chemist_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "consent_type": {
+          "name": "consent_type",
+          "type": "consent_type",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "granted": {
+          "name": "granted",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "notice_version": {
+          "name": "notice_version",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "captured_by": {
+          "name": "captured_by",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "occurred_at": {
+          "name": "occurred_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "recorded_at": {
+          "name": "recorded_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "evidence": {
+          "name": "evidence",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::jsonb"
+        }
+      },
+      "indexes": {
+        "consent_records_doctor_idx": {
+          "name": "consent_records_doctor_idx",
+          "columns": [
+            {
+              "expression": "doctor_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "consent_type",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "occurred_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "consent_records_chemist_idx": {
+          "name": "consent_records_chemist_idx",
+          "columns": [
+            {
+              "expression": "chemist_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "consent_type",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "occurred_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "consent_records_doctor_id_doctors_id_fk": {
+          "name": "consent_records_doctor_id_doctors_id_fk",
+          "tableFrom": "consent_records",
+          "tableTo": "doctors",
+          "columnsFrom": [
+            "doctor_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "consent_records_chemist_id_chemists_id_fk": {
+          "name": "consent_records_chemist_id_chemists_id_fk",
+          "tableFrom": "consent_records",
+          "tableTo": "chemists",
+          "columnsFrom": [
+            "chemist_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "consent_records_captured_by_users_id_fk": {
+          "name": "consent_records_captured_by_users_id_fk",
+          "tableFrom": "consent_records",
+          "tableTo": "users",
+          "columnsFrom": [
+            "captured_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "consent_records_client_uuid_unique": {
+          "name": "consent_records_client_uuid_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "client_uuid"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "consent_records_exactly_one_target": {
+          "name": "consent_records_exactly_one_target",
+          "value": "(target_type = 'DOCTOR' AND doctor_id IS NOT NULL AND chemist_id IS NULL)\n      OR (target_type = 'CHEMIST' AND chemist_id IS NOT NULL AND doctor_id IS NULL)"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "public.doctors": {
+      "name": "doctors",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "full_name": {
+          "name": "full_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "phone": {
+          "name": "phone",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "specialty": {
+          "name": "specialty",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "category": {
+          "name": "category",
+          "type": "doctor_category",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "facility_type": {
+          "name": "facility_type",
+          "type": "facility_type",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "shared_pin_doctor_id": {
+          "name": "shared_pin_doctor_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "micro_area_id": {
+          "name": "micro_area_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "sub_locality_id": {
+          "name": "sub_locality_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "address": {
+          "name": "address",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "latitude": {
+          "name": "latitude",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "longitude": {
+          "name": "longitude",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "pin_accuracy_meters": {
+          "name": "pin_accuracy_meters",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "pin_captured_at": {
+          "name": "pin_captured_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "location": {
+          "name": "location",
+          "type": "extensions.geography(Point, 4326)",
+          "primaryKey": false,
+          "notNull": true,
+          "generated": {
+            "as": "extensions.st_setsrid(extensions.st_makepoint(longitude, latitude), 4326)::extensions.geography",
+            "type": "stored"
+          }
+        },
+        "status": {
+          "name": "status",
+          "type": "entity_status",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'PENDING_APPROVAL'"
+        },
+        "created_by": {
+          "name": "created_by",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "approved_by": {
+          "name": "approved_by",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "approved_at": {
+          "name": "approved_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "rejection_reason": {
+          "name": "rejection_reason",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "total_visit_count": {
+          "name": "total_visit_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "doctors_location_gist": {
+          "name": "doctors_location_gist",
+          "columns": [
+            {
+              "expression": "location",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "gist",
+          "with": {}
+        },
+        "doctors_micro_area_status_idx": {
+          "name": "doctors_micro_area_status_idx",
+          "columns": [
+            {
+              "expression": "micro_area_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "status",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "doctors_created_by_idx": {
+          "name": "doctors_created_by_idx",
+          "columns": [
+            {
+              "expression": "created_by",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "doctors_shared_pin_idx": {
+          "name": "doctors_shared_pin_idx",
+          "columns": [
+            {
+              "expression": "shared_pin_doctor_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "doctors_shared_pin_doctor_id_doctors_id_fk": {
+          "name": "doctors_shared_pin_doctor_id_doctors_id_fk",
+          "tableFrom": "doctors",
+          "tableTo": "doctors",
+          "columnsFrom": [
+            "shared_pin_doctor_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        },
+        "doctors_micro_area_id_micro_areas_id_fk": {
+          "name": "doctors_micro_area_id_micro_areas_id_fk",
+          "tableFrom": "doctors",
+          "tableTo": "micro_areas",
+          "columnsFrom": [
+            "micro_area_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "doctors_sub_locality_id_sub_localities_id_fk": {
+          "name": "doctors_sub_locality_id_sub_localities_id_fk",
+          "tableFrom": "doctors",
+          "tableTo": "sub_localities",
+          "columnsFrom": [
+            "sub_locality_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        },
+        "doctors_created_by_users_id_fk": {
+          "name": "doctors_created_by_users_id_fk",
+          "tableFrom": "doctors",
+          "tableTo": "users",
+          "columnsFrom": [
+            "created_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "doctors_approved_by_users_id_fk": {
+          "name": "doctors_approved_by_users_id_fk",
+          "tableFrom": "doctors",
+          "tableTo": "users",
+          "columnsFrom": [
+            "approved_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "doctors_latitude_range": {
+          "name": "doctors_latitude_range",
+          "value": "latitude BETWEEN -90 AND 90"
+        },
+        "doctors_longitude_range": {
+          "name": "doctors_longitude_range",
+          "value": "longitude BETWEEN -180 AND 180"
+        },
+        "doctors_pin_accuracy_non_negative": {
+          "name": "doctors_pin_accuracy_non_negative",
+          "value": "pin_accuracy_meters >= 0"
+        },
+        "doctors_total_visit_count_non_negative": {
+          "name": "doctors_total_visit_count_non_negative",
+          "value": "total_visit_count >= 0"
+        },
+        "doctors_shared_pin_is_main_gate": {
+          "name": "doctors_shared_pin_is_main_gate",
+          "value": "shared_pin_doctor_id IS NULL OR (facility_type = 'MAIN_GATE' AND shared_pin_doctor_id <> id)"
+        },
+        "doctors_active_is_approved": {
+          "name": "doctors_active_is_approved",
+          "value": "status <> 'ACTIVE' OR (approved_by IS NOT NULL AND approved_at IS NOT NULL)"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "public.entity_approval_logs": {
+      "name": "entity_approval_logs",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "target_type": {
+          "name": "target_type",
+          "type": "target_type",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "doctor_id": {
+          "name": "doctor_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "chemist_id": {
+          "name": "chemist_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "action": {
+          "name": "action",
+          "type": "entity_approval_action",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "actor_user_id": {
+          "name": "actor_user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "previous_values": {
+          "name": "previous_values",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "new_values": {
+          "name": "new_values",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "reason": {
+          "name": "reason",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "entity_approval_logs_doctor_idx": {
+          "name": "entity_approval_logs_doctor_idx",
+          "columns": [
+            {
+              "expression": "doctor_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "entity_approval_logs_chemist_idx": {
+          "name": "entity_approval_logs_chemist_idx",
+          "columns": [
+            {
+              "expression": "chemist_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "entity_approval_logs_doctor_id_doctors_id_fk": {
+          "name": "entity_approval_logs_doctor_id_doctors_id_fk",
+          "tableFrom": "entity_approval_logs",
+          "tableTo": "doctors",
+          "columnsFrom": [
+            "doctor_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "entity_approval_logs_chemist_id_chemists_id_fk": {
+          "name": "entity_approval_logs_chemist_id_chemists_id_fk",
+          "tableFrom": "entity_approval_logs",
+          "tableTo": "chemists",
+          "columnsFrom": [
+            "chemist_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "entity_approval_logs_actor_user_id_users_id_fk": {
+          "name": "entity_approval_logs_actor_user_id_users_id_fk",
+          "tableFrom": "entity_approval_logs",
+          "tableTo": "users",
+          "columnsFrom": [
+            "actor_user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "entity_approval_logs_exactly_one_target": {
+          "name": "entity_approval_logs_exactly_one_target",
+          "value": "(target_type = 'DOCTOR' AND doctor_id IS NOT NULL AND chemist_id IS NULL)\n      OR (target_type = 'CHEMIST' AND chemist_id IS NOT NULL AND doctor_id IS NULL)"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "public.exec_query_log": {
+      "name": "exec_query_log",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "question": {
+          "name": "question",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "generated_sql": {
+          "name": "generated_sql",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "status": {
+          "name": "status",
+          "type": "exec_query_status",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "rejection_reason": {
+          "name": "rejection_reason",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "row_count": {
+          "name": "row_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "duration_ms": {
+          "name": "duration_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "model": {
+          "name": "model",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "exec_query_log_user_idx": {
+          "name": "exec_query_log_user_idx",
+          "columns": [
+            {
+              "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "exec_query_log_user_id_users_id_fk": {
+          "name": "exec_query_log_user_id_users_id_fk",
+          "tableFrom": "exec_query_log",
+          "tableTo": "users",
+          "columnsFrom": [
+            "user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": true
+    },
+    "public.field_alerts": {
+      "name": "field_alerts",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "client_uuid": {
+          "name": "client_uuid",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "alert_type": {
+          "name": "alert_type",
+          "type": "field_alert_type",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "subject_user_id": {
+          "name": "subject_user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "route_plan_stop_id": {
+          "name": "route_plan_stop_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "route_stop_target_id": {
+          "name": "route_stop_target_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "doctor_id": {
+          "name": "doctor_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "chemist_id": {
+          "name": "chemist_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "distance_meters": {
+          "name": "distance_meters",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "details": {
+          "name": "details",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::jsonb"
+        },
+        "occurred_at": {
+          "name": "occurred_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "recorded_at": {
+          "name": "recorded_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "field_alerts_subject_occurred_idx": {
+          "name": "field_alerts_subject_occurred_idx",
+          "columns": [
+            {
+              "expression": "subject_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "occurred_at",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "field_alerts_type_occurred_idx": {
+          "name": "field_alerts_type_occurred_idx",
+          "columns": [
+            {
+              "expression": "alert_type",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "occurred_at",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "field_alerts_subject_user_id_users_id_fk": {
+          "name": "field_alerts_subject_user_id_users_id_fk",
+          "tableFrom": "field_alerts",
+          "tableTo": "users",
+          "columnsFrom": [
+            "subject_user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "field_alerts_route_plan_stop_id_route_plan_stops_id_fk": {
+          "name": "field_alerts_route_plan_stop_id_route_plan_stops_id_fk",
+          "tableFrom": "field_alerts",
+          "tableTo": "route_plan_stops",
+          "columnsFrom": [
+            "route_plan_stop_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "field_alerts_route_stop_target_id_route_stop_targets_id_fk": {
+          "name": "field_alerts_route_stop_target_id_route_stop_targets_id_fk",
+          "tableFrom": "field_alerts",
+          "tableTo": "route_stop_targets",
+          "columnsFrom": [
+            "route_stop_target_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "field_alerts_doctor_id_doctors_id_fk": {
+          "name": "field_alerts_doctor_id_doctors_id_fk",
+          "tableFrom": "field_alerts",
+          "tableTo": "doctors",
+          "columnsFrom": [
+            "doctor_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        },
+        "field_alerts_chemist_id_chemists_id_fk": {
+          "name": "field_alerts_chemist_id_chemists_id_fk",
+          "tableFrom": "field_alerts",
+          "tableTo": "chemists",
+          "columnsFrom": [
+            "chemist_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "field_alerts_client_uuid_unique": {
+          "name": "field_alerts_client_uuid_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "client_uuid"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "field_alerts_visit_alert_has_target": {
+          "name": "field_alerts_visit_alert_has_target",
+          "value": "alert_type = 'DLP_INCIDENT' OR route_stop_target_id IS NOT NULL"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "public.joint_visit_cards": {
+      "name": "joint_visit_cards",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "route_plan_id": {
+          "name": "route_plan_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "route_plan_stop_id": {
+          "name": "route_plan_stop_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "mr_user_id": {
+          "name": "mr_user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "asm_user_id": {
+          "name": "asm_user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "target_type": {
+          "name": "target_type",
+          "type": "target_type",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "doctor_id": {
+          "name": "doctor_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "chemist_id": {
+          "name": "chemist_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "pin_latitude": {
+          "name": "pin_latitude",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "pin_longitude": {
+          "name": "pin_longitude",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "window_started_at": {
+          "name": "window_started_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "window_expires_at": {
+          "name": "window_expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "status": {
+          "name": "status",
+          "type": "joint_visit_status",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'PENDING'"
+        },
+        "answer_client_uuid": {
+          "name": "answer_client_uuid",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "asm_latitude": {
+          "name": "asm_latitude",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "asm_longitude": {
+          "name": "asm_longitude",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "asm_accuracy_meters": {
+          "name": "asm_accuracy_meters",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "asm_distance_meters": {
+          "name": "asm_distance_meters",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "asm_captured_at": {
+          "name": "asm_captured_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "coaching_note": {
+          "name": "coaching_note",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "answered_at": {
+          "name": "answered_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "joint_visit_cards_asm_status_idx": {
+          "name": "joint_visit_cards_asm_status_idx",
+          "columns": [
+            {
+              "expression": "asm_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "status",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "joint_visit_cards_mr_idx": {
+          "name": "joint_visit_cards_mr_idx",
+          "columns": [
+            {
+              "expression": "mr_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "joint_visit_cards_route_plan_id_route_plans_id_fk": {
+          "name": "joint_visit_cards_route_plan_id_route_plans_id_fk",
+          "tableFrom": "joint_visit_cards",
+          "tableTo": "route_plans",
+          "columnsFrom": [
+            "route_plan_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "joint_visit_cards_route_plan_stop_id_route_plan_stops_id_fk": {
+          "name": "joint_visit_cards_route_plan_stop_id_route_plan_stops_id_fk",
+          "tableFrom": "joint_visit_cards",
+          "tableTo": "route_plan_stops",
+          "columnsFrom": [
+            "route_plan_stop_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "joint_visit_cards_mr_user_id_users_id_fk": {
+          "name": "joint_visit_cards_mr_user_id_users_id_fk",
+          "tableFrom": "joint_visit_cards",
+          "tableTo": "users",
+          "columnsFrom": [
+            "mr_user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "joint_visit_cards_asm_user_id_users_id_fk": {
+          "name": "joint_visit_cards_asm_user_id_users_id_fk",
+          "tableFrom": "joint_visit_cards",
+          "tableTo": "users",
+          "columnsFrom": [
+            "asm_user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "joint_visit_cards_doctor_id_doctors_id_fk": {
+          "name": "joint_visit_cards_doctor_id_doctors_id_fk",
+          "tableFrom": "joint_visit_cards",
+          "tableTo": "doctors",
+          "columnsFrom": [
+            "doctor_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "joint_visit_cards_chemist_id_chemists_id_fk": {
+          "name": "joint_visit_cards_chemist_id_chemists_id_fk",
+          "tableFrom": "joint_visit_cards",
+          "tableTo": "chemists",
+          "columnsFrom": [
+            "chemist_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "joint_visit_cards_answer_client_uuid_unique": {
+          "name": "joint_visit_cards_answer_client_uuid_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "answer_client_uuid"
+          ]
+        },
+        "joint_visit_cards_stop_pin_key": {
+          "name": "joint_visit_cards_stop_pin_key",
+          "nullsNotDistinct": true,
+          "columns": [
+            "route_plan_stop_id",
+            "doctor_id",
+            "chemist_id"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "joint_visit_cards_exactly_one_target": {
+          "name": "joint_visit_cards_exactly_one_target",
+          "value": "(target_type = 'DOCTOR' AND doctor_id IS NOT NULL AND chemist_id IS NULL)\n      OR (target_type = 'CHEMIST' AND chemist_id IS NOT NULL AND doctor_id IS NULL)"
+        },
+        "joint_visit_cards_window_order": {
+          "name": "joint_visit_cards_window_order",
+          "value": "window_expires_at > window_started_at"
+        },
+        "joint_visit_cards_pending_is_unanswered": {
+          "name": "joint_visit_cards_pending_is_unanswered",
+          "value": "status <> 'PENDING' OR (answered_at IS NULL AND coaching_note IS NULL AND asm_captured_at IS NULL)"
+        },
+        "joint_visit_cards_no_is_answered": {
+          "name": "joint_visit_cards_no_is_answered",
+          "value": "status <> 'NO' OR answered_at IS NOT NULL"
+        },
+        "joint_visit_cards_stamp_is_complete": {
+          "name": "joint_visit_cards_stamp_is_complete",
+          "value": "status <> 'JOINT_VISIT' OR (\n        answered_at IS NOT NULL AND coaching_note IS NOT NULL AND asm_captured_at IS NOT NULL\n        AND asm_latitude IS NOT NULL AND asm_longitude IS NOT NULL\n        AND asm_accuracy_meters IS NOT NULL AND asm_distance_meters IS NOT NULL\n        AND asm_captured_at >= window_started_at AND asm_captured_at <= window_expires_at\n      )"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "public.location_pings": {
+      "name": "location_pings",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "client_uuid": {
+          "name": "client_uuid",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "mr_user_id": {
+          "name": "mr_user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "route_plan_id": {
+          "name": "route_plan_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "ping_kind": {
+          "name": "ping_kind",
+          "type": "ping_kind",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "latitude": {
+          "name": "latitude",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "longitude": {
+          "name": "longitude",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "accuracy_meters": {
+          "name": "accuracy_meters",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "battery_percent": {
+          "name": "battery_percent",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "network_status": {
+          "name": "network_status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "platform": {
+          "name": "platform",
+          "type": "device_platform",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "occurred_at": {
+          "name": "occurred_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "recorded_at": {
+          "name": "recorded_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "sync_lag_seconds": {
+          "name": "sync_lag_seconds",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "is_latest": {
+          "name": "is_latest",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        }
+      },
+      "indexes": {
+        "location_pings_latest_per_mr": {
+          "name": "location_pings_latest_per_mr",
+          "columns": [
+            {
+              "expression": "mr_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "is_latest = true",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "location_pings_mr_trail_idx": {
+          "name": "location_pings_mr_trail_idx",
+          "columns": [
+            {
+              "expression": "mr_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "occurred_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "location_pings_mr_user_id_users_id_fk": {
+          "name": "location_pings_mr_user_id_users_id_fk",
+          "tableFrom": "location_pings",
+          "tableTo": "users",
+          "columnsFrom": [
+            "mr_user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "location_pings_route_plan_id_route_plans_id_fk": {
+          "name": "location_pings_route_plan_id_route_plans_id_fk",
+          "tableFrom": "location_pings",
+          "tableTo": "route_plans",
+          "columnsFrom": [
+            "route_plan_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "location_pings_client_uuid_unique": {
+          "name": "location_pings_client_uuid_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "client_uuid"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "location_pings_latitude_range": {
+          "name": "location_pings_latitude_range",
+          "value": "latitude BETWEEN -90 AND 90"
+        },
+        "location_pings_longitude_range": {
+          "name": "location_pings_longitude_range",
+          "value": "longitude BETWEEN -180 AND 180"
+        },
+        "location_pings_accuracy_non_negative": {
+          "name": "location_pings_accuracy_non_negative",
+          "value": "accuracy_meters >= 0"
+        },
+        "location_pings_battery_range": {
+          "name": "location_pings_battery_range",
+          "value": "battery_percent IS NULL OR battery_percent BETWEEN 0 AND 100"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "public.micro_area_assignments": {
+      "name": "micro_area_assignments",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "micro_area_id": {
+          "name": "micro_area_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "mr_user_id": {
+          "name": "mr_user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "assigned_by": {
+          "name": "assigned_by",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "assigned_at": {
+          "name": "assigned_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "unassigned_at": {
+          "name": "unassigned_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "unassigned_by": {
+          "name": "unassigned_by",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "micro_area_assignments_one_active_mr": {
+          "name": "micro_area_assignments_one_active_mr",
+          "columns": [
+            {
+              "expression": "micro_area_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "unassigned_at IS NULL",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "micro_area_assignments_active_mr_idx": {
+          "name": "micro_area_assignments_active_mr_idx",
+          "columns": [
+            {
+              "expression": "mr_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "unassigned_at IS NULL",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "micro_area_assignments_micro_area_id_micro_areas_id_fk": {
+          "name": "micro_area_assignments_micro_area_id_micro_areas_id_fk",
+          "tableFrom": "micro_area_assignments",
+          "tableTo": "micro_areas",
+          "columnsFrom": [
+            "micro_area_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "micro_area_assignments_mr_user_id_users_id_fk": {
+          "name": "micro_area_assignments_mr_user_id_users_id_fk",
+          "tableFrom": "micro_area_assignments",
+          "tableTo": "users",
+          "columnsFrom": [
+            "mr_user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "micro_area_assignments_assigned_by_users_id_fk": {
+          "name": "micro_area_assignments_assigned_by_users_id_fk",
+          "tableFrom": "micro_area_assignments",
+          "tableTo": "users",
+          "columnsFrom": [
+            "assigned_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "micro_area_assignments_unassigned_by_users_id_fk": {
+          "name": "micro_area_assignments_unassigned_by_users_id_fk",
+          "tableFrom": "micro_area_assignments",
+          "tableTo": "users",
+          "columnsFrom": [
+            "unassigned_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "micro_area_assignments_unassign_consistency": {
+          "name": "micro_area_assignments_unassign_consistency",
+          "value": "(unassigned_at IS NULL) = (unassigned_by IS NULL) AND (unassigned_at IS NULL OR unassigned_at >= assigned_at)"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "public.micro_areas": {
+      "name": "micro_areas",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "zone_id": {
+          "name": "zone_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "code": {
+          "name": "code",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "area_code": {
+          "name": "area_code",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "sequence_number": {
+          "name": "sequence_number",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "split_suffix": {
+          "name": "split_suffix",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_by": {
+          "name": "created_by",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "micro_areas_zone_idx": {
+          "name": "micro_areas_zone_idx",
+          "columns": [
+            {
+              "expression": "zone_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "micro_areas_zone_id_zones_id_fk": {
+          "name": "micro_areas_zone_id_zones_id_fk",
+          "tableFrom": "micro_areas",
+          "tableTo": "zones",
+          "columnsFrom": [
+            "zone_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "micro_areas_created_by_users_id_fk": {
+          "name": "micro_areas_created_by_users_id_fk",
+          "tableFrom": "micro_areas",
+          "tableTo": "users",
+          "columnsFrom": [
+            "created_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "micro_areas_code_unique": {
+          "name": "micro_areas_code_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "code"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "micro_areas_code_format": {
+          "name": "micro_areas_code_format",
+          "value": "code ~ '^[A-Z]{2,4}-[A-Z]{2,4}-[0-9]{2}[A-Z]?$'"
+        },
+        "micro_areas_area_code_format": {
+          "name": "micro_areas_area_code_format",
+          "value": "area_code ~ '^[A-Z]{2,4}$'"
+        },
+        "micro_areas_sequence_range": {
+          "name": "micro_areas_sequence_range",
+          "value": "sequence_number BETWEEN 1 AND 99"
+        },
+        "micro_areas_split_suffix_format": {
+          "name": "micro_areas_split_suffix_format",
+          "value": "split_suffix IS NULL OR split_suffix ~ '^[A-Z]$'"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "public.notification_log": {
+      "name": "notification_log",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "recipient_user_id": {
+          "name": "recipient_user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "channel": {
+          "name": "channel",
+          "type": "notification_channel",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "notification_type": {
+          "name": "notification_type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "title": {
+          "name": "title",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "body": {
+          "name": "body",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "payload": {
+          "name": "payload",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::jsonb"
+        },
+        "status": {
+          "name": "status",
+          "type": "notification_status",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'QUEUED'"
+        },
+        "expo_ticket_id": {
+          "name": "expo_ticket_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "error_message": {
+          "name": "error_message",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "attempt_count": {
+          "name": "attempt_count",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "sent_at": {
+          "name": "sent_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "receipt_checked_at": {
+          "name": "receipt_checked_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "notification_log_recipient_idx": {
+          "name": "notification_log_recipient_idx",
+          "columns": [
+            {
+              "expression": "recipient_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "notification_log_pending_receipts_idx": {
+          "name": "notification_log_pending_receipts_idx",
+          "columns": [
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "status IN ('QUEUED', 'SENT')",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "notification_log_recipient_user_id_users_id_fk": {
+          "name": "notification_log_recipient_user_id_users_id_fk",
+          "tableFrom": "notification_log",
+          "tableTo": "users",
+          "columnsFrom": [
+            "recipient_user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "notification_log_attempts_non_negative": {
+          "name": "notification_log_attempts_non_negative",
+          "value": "attempt_count >= 0"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "public.pii_access_audit": {
+      "name": "pii_access_audit",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "actor_user_id": {
+          "name": "actor_user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "actor_role": {
+          "name": "actor_role",
+          "type": "user_role",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "action": {
+          "name": "action",
+          "type": "pii_access_action",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "resource_type": {
+          "name": "resource_type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "resource_id": {
+          "name": "resource_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "row_count": {
+          "name": "row_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "request_filters": {
+          "name": "request_filters",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::jsonb"
+        },
+        "request_id": {
+          "name": "request_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "pii_access_audit_actor_idx": {
+          "name": "pii_access_audit_actor_idx",
+          "columns": [
+            {
+              "expression": "actor_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "pii_access_audit_actor_user_id_users_id_fk": {
+          "name": "pii_access_audit_actor_user_id_users_id_fk",
+          "tableFrom": "pii_access_audit",
+          "tableTo": "users",
+          "columnsFrom": [
+            "actor_user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "pii_access_audit_id_created_at_pk": {
+          "name": "pii_access_audit_id_created_at_pk",
+          "columns": [
+            "id",
+            "created_at"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": true
+    },
+    "public.question_bank": {
+      "name": "question_bank",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "target_type": {
+          "name": "target_type",
+          "type": "target_type",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "layer": {
+          "name": "layer",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 1
+        },
+        "visit_number": {
+          "name": "visit_number",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "question_key": {
+          "name": "question_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "question_text": {
+          "name": "question_text",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "question_type": {
+          "name": "question_type",
+          "type": "question_type",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "options": {
+          "name": "options",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'[]'::jsonb"
+        },
+        "allow_other": {
+          "name": "allow_other",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": true
+        },
+        "is_required": {
+          "name": "is_required",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": true
+        },
+        "sort_order": {
+          "name": "sort_order",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "is_active": {
+          "name": "is_active",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "question_bank_prefetch_idx": {
+          "name": "question_bank_prefetch_idx",
+          "columns": [
+            {
+              "expression": "target_type",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "layer",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "visit_number",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "is_active",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "sort_order",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "question_bank_target_key": {
+          "name": "question_bank_target_key",
+          "nullsNotDistinct": false,
+          "columns": [
+            "target_type",
+            "question_key"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "question_bank_layer_range": {
+          "name": "question_bank_layer_range",
+          "value": "layer BETWEEN 1 AND 3"
+        },
+        "question_bank_visit_number_range": {
+          "name": "question_bank_visit_number_range",
+          "value": "visit_number BETWEEN 1 AND 9"
+        },
+        "question_bank_options_is_array": {
+          "name": "question_bank_options_is_array",
+          "value": "jsonb_typeof(options) = 'array'"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "public.questionnaire_instances": {
+      "name": "questionnaire_instances",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "target_type": {
+          "name": "target_type",
+          "type": "target_type",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "doctor_id": {
+          "name": "doctor_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "chemist_id": {
+          "name": "chemist_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "mr_user_id": {
+          "name": "mr_user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "route_plan_stop_id": {
+          "name": "route_plan_stop_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "visit_id": {
+          "name": "visit_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "visit_number": {
+          "name": "visit_number",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "source_type": {
+          "name": "source_type",
+          "type": "questionnaire_source_type",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "questions_snapshot": {
+          "name": "questions_snapshot",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "ai_pitch_id": {
+          "name": "ai_pitch_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "general_note": {
+          "name": "general_note",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "status": {
+          "name": "status",
+          "type": "questionnaire_status",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'PENDING'"
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "submitted_at": {
+          "name": "submitted_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "questionnaire_instances_doctor_idx": {
+          "name": "questionnaire_instances_doctor_idx",
+          "columns": [
+            {
+              "expression": "doctor_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "status",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "questionnaire_instances_chemist_idx": {
+          "name": "questionnaire_instances_chemist_idx",
+          "columns": [
+            {
+              "expression": "chemist_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "status",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "questionnaire_instances_mr_idx": {
+          "name": "questionnaire_instances_mr_idx",
+          "columns": [
+            {
+              "expression": "mr_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "questionnaire_instances_doctor_id_doctors_id_fk": {
+          "name": "questionnaire_instances_doctor_id_doctors_id_fk",
+          "tableFrom": "questionnaire_instances",
+          "tableTo": "doctors",
+          "columnsFrom": [
+            "doctor_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "questionnaire_instances_chemist_id_chemists_id_fk": {
+          "name": "questionnaire_instances_chemist_id_chemists_id_fk",
+          "tableFrom": "questionnaire_instances",
+          "tableTo": "chemists",
+          "columnsFrom": [
+            "chemist_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "questionnaire_instances_mr_user_id_users_id_fk": {
+          "name": "questionnaire_instances_mr_user_id_users_id_fk",
+          "tableFrom": "questionnaire_instances",
+          "tableTo": "users",
+          "columnsFrom": [
+            "mr_user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "questionnaire_instances_route_plan_stop_id_route_plan_stops_id_fk": {
+          "name": "questionnaire_instances_route_plan_stop_id_route_plan_stops_id_fk",
+          "tableFrom": "questionnaire_instances",
+          "tableTo": "route_plan_stops",
+          "columnsFrom": [
+            "route_plan_stop_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "questionnaire_instances_visit_id_visits_id_fk": {
+          "name": "questionnaire_instances_visit_id_visits_id_fk",
+          "tableFrom": "questionnaire_instances",
+          "tableTo": "visits",
+          "columnsFrom": [
+            "visit_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        },
+        "questionnaire_instances_ai_pitch_id_ai_pitches_id_fk": {
+          "name": "questionnaire_instances_ai_pitch_id_ai_pitches_id_fk",
+          "tableFrom": "questionnaire_instances",
+          "tableTo": "ai_pitches",
+          "columnsFrom": [
+            "ai_pitch_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "questionnaire_instances_visit_id_unique": {
+          "name": "questionnaire_instances_visit_id_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "visit_id"
+          ]
+        },
+        "questionnaire_instances_stop_target_key": {
+          "name": "questionnaire_instances_stop_target_key",
+          "nullsNotDistinct": true,
+          "columns": [
+            "route_plan_stop_id",
+            "doctor_id",
+            "chemist_id"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "questionnaire_instances_exactly_one_target": {
+          "name": "questionnaire_instances_exactly_one_target",
+          "value": "(target_type = 'DOCTOR' AND doctor_id IS NOT NULL AND chemist_id IS NULL)\n      OR (target_type = 'CHEMIST' AND chemist_id IS NOT NULL AND doctor_id IS NULL)"
+        },
+        "questionnaire_instances_visit_number_positive": {
+          "name": "questionnaire_instances_visit_number_positive",
+          "value": "visit_number >= 1"
+        },
+        "questionnaire_instances_static_bank_range": {
+          "name": "questionnaire_instances_static_bank_range",
+          "value": "source_type <> 'STATIC_BANK' OR visit_number BETWEEN 1 AND 9"
+        },
+        "questionnaire_instances_snapshot_is_array": {
+          "name": "questionnaire_instances_snapshot_is_array",
+          "value": "jsonb_typeof(questions_snapshot) = 'array'"
+        },
+        "questionnaire_instances_submitted_consistency": {
+          "name": "questionnaire_instances_submitted_consistency",
+          "value": "status <> 'SUBMITTED' OR submitted_at IS NOT NULL"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "public.questionnaire_response_items": {
+      "name": "questionnaire_response_items",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "instance_id": {
+          "name": "instance_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "question_bank_id": {
+          "name": "question_bank_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "snapshot_question_key": {
+          "name": "snapshot_question_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "selected_value": {
+          "name": "selected_value",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'[]'::jsonb"
+        },
+        "value_text": {
+          "name": "value_text",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "answered_at": {
+          "name": "answered_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "questionnaire_response_items_instance_id_questionnaire_instances_id_fk": {
+          "name": "questionnaire_response_items_instance_id_questionnaire_instances_id_fk",
+          "tableFrom": "questionnaire_response_items",
+          "tableTo": "questionnaire_instances",
+          "columnsFrom": [
+            "instance_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "questionnaire_response_items_question_bank_id_question_bank_id_fk": {
+          "name": "questionnaire_response_items_question_bank_id_question_bank_id_fk",
+          "tableFrom": "questionnaire_response_items",
+          "tableTo": "question_bank",
+          "columnsFrom": [
+            "question_bank_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "questionnaire_response_items_instance_key": {
+          "name": "questionnaire_response_items_instance_key",
+          "nullsNotDistinct": false,
+          "columns": [
+            "instance_id",
+            "snapshot_question_key"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "questionnaire_response_items_selected_is_array": {
+          "name": "questionnaire_response_items_selected_is_array",
+          "value": "jsonb_typeof(selected_value) = 'array'"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "public.route_plan_stops": {
+      "name": "route_plan_stops",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "route_plan_id": {
+          "name": "route_plan_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "sequence": {
+          "name": "sequence",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "origin": {
+          "name": "origin",
+          "type": "stop_origin",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'ASM_PLANNED'"
+        },
+        "status": {
+          "name": "status",
+          "type": "visit_status",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'PLANNED'"
+        },
+        "deviation_status": {
+          "name": "deviation_status",
+          "type": "deviation_status",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "added_by": {
+          "name": "added_by",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "client_uuid": {
+          "name": "client_uuid",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "arrived_at": {
+          "name": "arrived_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "completed_at": {
+          "name": "completed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "divert_reason": {
+          "name": "divert_reason",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "route_plan_stops_unapproved_idx": {
+          "name": "route_plan_stops_unapproved_idx",
+          "columns": [
+            {
+              "expression": "route_plan_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "deviation_status = 'UNAPPROVED_DEVIATION'",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "route_plan_stops_route_plan_id_route_plans_id_fk": {
+          "name": "route_plan_stops_route_plan_id_route_plans_id_fk",
+          "tableFrom": "route_plan_stops",
+          "tableTo": "route_plans",
+          "columnsFrom": [
+            "route_plan_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "route_plan_stops_added_by_users_id_fk": {
+          "name": "route_plan_stops_added_by_users_id_fk",
+          "tableFrom": "route_plan_stops",
+          "tableTo": "users",
+          "columnsFrom": [
+            "added_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "route_plan_stops_client_uuid_unique": {
+          "name": "route_plan_stops_client_uuid_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "client_uuid"
+          ]
+        },
+        "route_plan_stops_plan_sequence_key": {
+          "name": "route_plan_stops_plan_sequence_key",
+          "nullsNotDistinct": false,
+          "columns": [
+            "route_plan_id",
+            "sequence"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "route_plan_stops_status_domain": {
+          "name": "route_plan_stops_status_domain",
+          "value": "status IN ('PLANNED', 'ARRIVED', 'COMPLETED', 'MR_DIVERTED', 'EOD_AUTO_DIVERT')"
+        },
+        "route_plan_stops_deviation_only_for_ad_hoc": {
+          "name": "route_plan_stops_deviation_only_for_ad_hoc",
+          "value": "(origin = 'MR_AD_HOC') = (deviation_status IS NOT NULL)"
+        },
+        "route_plan_stops_sequence_positive": {
+          "name": "route_plan_stops_sequence_positive",
+          "value": "sequence >= 1"
+        },
+        "route_plan_stops_divert_has_reason": {
+          "name": "route_plan_stops_divert_has_reason",
+          "value": "status <> 'MR_DIVERTED' OR divert_reason IS NOT NULL"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "public.route_plans": {
+      "name": "route_plans",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "mr_user_id": {
+          "name": "mr_user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "planned_by": {
+          "name": "planned_by",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "plan_date": {
+          "name": "plan_date",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "week_start_date": {
+          "name": "week_start_date",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "day_type": {
+          "name": "day_type",
+          "type": "route_day_type",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'WORKDAY'"
+        },
+        "status": {
+          "name": "status",
+          "type": "route_plan_status",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'DRAFT'"
+        },
+        "is_joint_visit_day": {
+          "name": "is_joint_visit_day",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "joint_visit_asm_user_id": {
+          "name": "joint_visit_asm_user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "published_at": {
+          "name": "published_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "route_started_at": {
+          "name": "route_started_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "navigation_started_at": {
+          "name": "navigation_started_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "route_ended_at": {
+          "name": "route_ended_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "route_plans_planner_week_idx": {
+          "name": "route_plans_planner_week_idx",
+          "columns": [
+            {
+              "expression": "planned_by",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "week_start_date",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "route_plans_mr_user_id_users_id_fk": {
+          "name": "route_plans_mr_user_id_users_id_fk",
+          "tableFrom": "route_plans",
+          "tableTo": "users",
+          "columnsFrom": [
+            "mr_user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "route_plans_planned_by_users_id_fk": {
+          "name": "route_plans_planned_by_users_id_fk",
+          "tableFrom": "route_plans",
+          "tableTo": "users",
+          "columnsFrom": [
+            "planned_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "route_plans_joint_visit_asm_user_id_users_id_fk": {
+          "name": "route_plans_joint_visit_asm_user_id_users_id_fk",
+          "tableFrom": "route_plans",
+          "tableTo": "users",
+          "columnsFrom": [
+            "joint_visit_asm_user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "route_plans_mr_date_key": {
+          "name": "route_plans_mr_date_key",
+          "nullsNotDistinct": false,
+          "columns": [
+            "mr_user_id",
+            "plan_date"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "route_plans_week_starts_monday": {
+          "name": "route_plans_week_starts_monday",
+          "value": "extract(isodow FROM week_start_date) = 1"
+        },
+        "route_plans_date_in_week": {
+          "name": "route_plans_date_in_week",
+          "value": "plan_date >= week_start_date AND plan_date < week_start_date + 7"
+        },
+        "route_plans_joint_visit_consistency": {
+          "name": "route_plans_joint_visit_consistency",
+          "value": "(is_joint_visit_day = (joint_visit_asm_user_id IS NOT NULL)) AND (NOT is_joint_visit_day OR day_type = 'WORKDAY')"
+        },
+        "route_plans_leave_never_starts": {
+          "name": "route_plans_leave_never_starts",
+          "value": "day_type = 'WORKDAY' OR (route_started_at IS NULL AND navigation_started_at IS NULL)"
+        },
+        "route_plans_published_consistency": {
+          "name": "route_plans_published_consistency",
+          "value": "(status = 'PUBLISHED') = (published_at IS NOT NULL)"
+        },
+        "route_plans_lifecycle_order": {
+          "name": "route_plans_lifecycle_order",
+          "value": "(navigation_started_at IS NULL OR route_started_at IS NOT NULL)\n        AND (route_ended_at IS NULL OR (route_started_at IS NOT NULL AND route_ended_at >= route_started_at))"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "public.route_stop_targets": {
+      "name": "route_stop_targets",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "route_plan_stop_id": {
+          "name": "route_plan_stop_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "target_type": {
+          "name": "target_type",
+          "type": "target_type",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "doctor_id": {
+          "name": "doctor_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "chemist_id": {
+          "name": "chemist_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "is_linked_chemist": {
+          "name": "is_linked_chemist",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "status": {
+          "name": "status",
+          "type": "visit_status",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'PLANNED'"
+        },
+        "finished_at": {
+          "name": "finished_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "route_stop_targets_doctor_idx": {
+          "name": "route_stop_targets_doctor_idx",
+          "columns": [
+            {
+              "expression": "doctor_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "route_stop_targets_chemist_idx": {
+          "name": "route_stop_targets_chemist_idx",
+          "columns": [
+            {
+              "expression": "chemist_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "route_stop_targets_route_plan_stop_id_route_plan_stops_id_fk": {
+          "name": "route_stop_targets_route_plan_stop_id_route_plan_stops_id_fk",
+          "tableFrom": "route_stop_targets",
+          "tableTo": "route_plan_stops",
+          "columnsFrom": [
+            "route_plan_stop_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "route_stop_targets_doctor_id_doctors_id_fk": {
+          "name": "route_stop_targets_doctor_id_doctors_id_fk",
+          "tableFrom": "route_stop_targets",
+          "tableTo": "doctors",
+          "columnsFrom": [
+            "doctor_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "route_stop_targets_chemist_id_chemists_id_fk": {
+          "name": "route_stop_targets_chemist_id_chemists_id_fk",
+          "tableFrom": "route_stop_targets",
+          "tableTo": "chemists",
+          "columnsFrom": [
+            "chemist_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "route_stop_targets_stop_doctor_key": {
+          "name": "route_stop_targets_stop_doctor_key",
+          "nullsNotDistinct": false,
+          "columns": [
+            "route_plan_stop_id",
+            "doctor_id"
+          ]
+        },
+        "route_stop_targets_stop_chemist_key": {
+          "name": "route_stop_targets_stop_chemist_key",
+          "nullsNotDistinct": false,
+          "columns": [
+            "route_plan_stop_id",
+            "chemist_id"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "route_stop_targets_exactly_one_target": {
+          "name": "route_stop_targets_exactly_one_target",
+          "value": "(target_type = 'DOCTOR' AND doctor_id IS NOT NULL AND chemist_id IS NULL)\n      OR (target_type = 'CHEMIST' AND chemist_id IS NOT NULL AND doctor_id IS NULL)"
+        },
+        "route_stop_targets_status_domain": {
+          "name": "route_stop_targets_status_domain",
+          "value": "status IN ('PLANNED', 'ON_SITE', 'SUBMITTED_VIA_WATERMARK', 'DID_NOT_MEET', 'MR_DIVERTED', 'LEFT_WITHOUT_SUBMIT', 'EOD_AUTO_DIVERT')"
+        },
+        "route_stop_targets_linked_chemist_type": {
+          "name": "route_stop_targets_linked_chemist_type",
+          "value": "NOT is_linked_chemist OR target_type = 'CHEMIST'"
+        },
+        "route_stop_targets_finished_consistency": {
+          "name": "route_stop_targets_finished_consistency",
+          "value": "(status = 'PLANNED') = (finished_at IS NULL)"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "public.states": {
+      "name": "states",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "code": {
+          "name": "code",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "senior_manager_user_id": {
+          "name": "senior_manager_user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "states_senior_manager_idx": {
+          "name": "states_senior_manager_idx",
+          "columns": [
+            {
+              "expression": "senior_manager_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "states_senior_manager_user_id_users_id_fk": {
+          "name": "states_senior_manager_user_id_users_id_fk",
+          "tableFrom": "states",
+          "tableTo": "users",
+          "columnsFrom": [
+            "senior_manager_user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "states_code_unique": {
+          "name": "states_code_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "code"
+          ]
+        },
+        "states_name_unique": {
+          "name": "states_name_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "name"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "states_code_format": {
+          "name": "states_code_format",
+          "value": "code ~ '^[A-Z]{2,3}$'"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "public.stockist_sales_lines": {
+      "name": "stockist_sales_lines",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "upload_id": {
+          "name": "upload_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "line_number": {
+          "name": "line_number",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "raw_row": {
+          "name": "raw_row",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "raw_party_name": {
+          "name": "raw_party_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "raw_product_name": {
+          "name": "raw_product_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "quantity": {
+          "name": "quantity",
+          "type": "numeric(14, 3)",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "amount": {
+          "name": "amount",
+          "type": "numeric(14, 2)",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "matched_doctor_id": {
+          "name": "matched_doctor_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "matched_chemist_id": {
+          "name": "matched_chemist_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "matched_mr_user_id": {
+          "name": "matched_mr_user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "match_status": {
+          "name": "match_status",
+          "type": "sales_match_status",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'UNMATCHED'"
+        },
+        "match_confidence": {
+          "name": "match_confidence",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "approval_status": {
+          "name": "approval_status",
+          "type": "approval_decision",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'PENDING'"
+        },
+        "approved_by": {
+          "name": "approved_by",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "approved_at": {
+          "name": "approved_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "escalated_at": {
+          "name": "escalated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "stockist_sales_lines_approval_idx": {
+          "name": "stockist_sales_lines_approval_idx",
+          "columns": [
+            {
+              "expression": "approval_status",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "stockist_sales_lines_matched_mr_idx": {
+          "name": "stockist_sales_lines_matched_mr_idx",
+          "columns": [
+            {
+              "expression": "matched_mr_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "stockist_sales_lines_upload_id_stockist_uploads_id_fk": {
+          "name": "stockist_sales_lines_upload_id_stockist_uploads_id_fk",
+          "tableFrom": "stockist_sales_lines",
+          "tableTo": "stockist_uploads",
+          "columnsFrom": [
+            "upload_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "stockist_sales_lines_matched_doctor_id_doctors_id_fk": {
+          "name": "stockist_sales_lines_matched_doctor_id_doctors_id_fk",
+          "tableFrom": "stockist_sales_lines",
+          "tableTo": "doctors",
+          "columnsFrom": [
+            "matched_doctor_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        },
+        "stockist_sales_lines_matched_chemist_id_chemists_id_fk": {
+          "name": "stockist_sales_lines_matched_chemist_id_chemists_id_fk",
+          "tableFrom": "stockist_sales_lines",
+          "tableTo": "chemists",
+          "columnsFrom": [
+            "matched_chemist_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        },
+        "stockist_sales_lines_matched_mr_user_id_users_id_fk": {
+          "name": "stockist_sales_lines_matched_mr_user_id_users_id_fk",
+          "tableFrom": "stockist_sales_lines",
+          "tableTo": "users",
+          "columnsFrom": [
+            "matched_mr_user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "stockist_sales_lines_approved_by_users_id_fk": {
+          "name": "stockist_sales_lines_approved_by_users_id_fk",
+          "tableFrom": "stockist_sales_lines",
+          "tableTo": "users",
+          "columnsFrom": [
+            "approved_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "stockist_sales_lines_upload_line_key": {
+          "name": "stockist_sales_lines_upload_line_key",
+          "nullsNotDistinct": false,
+          "columns": [
+            "upload_id",
+            "line_number"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "stockist_sales_lines_single_party_match": {
+          "name": "stockist_sales_lines_single_party_match",
+          "value": "matched_doctor_id IS NULL OR matched_chemist_id IS NULL"
+        },
+        "stockist_sales_lines_confidence_range": {
+          "name": "stockist_sales_lines_confidence_range",
+          "value": "match_confidence IS NULL OR match_confidence BETWEEN 0 AND 1"
+        },
+        "stockist_sales_lines_approval_consistency": {
+          "name": "stockist_sales_lines_approval_consistency",
+          "value": "(approval_status = 'PENDING') = (approved_by IS NULL AND approved_at IS NULL)"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "public.stockist_uploads": {
+      "name": "stockist_uploads",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "uploaded_by": {
+          "name": "uploaded_by",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "storage_object_path": {
+          "name": "storage_object_path",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "original_filename": {
+          "name": "original_filename",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "file_size_bytes": {
+          "name": "file_size_bytes",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "file_hash": {
+          "name": "file_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "stockist_name": {
+          "name": "stockist_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "period_start": {
+          "name": "period_start",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "period_end": {
+          "name": "period_end",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "status": {
+          "name": "status",
+          "type": "stockist_upload_status",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'UPLOADED'"
+        },
+        "extraction_error": {
+          "name": "extraction_error",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "extracted_row_count": {
+          "name": "extracted_row_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "extracted_at": {
+          "name": "extracted_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "purged_at": {
+          "name": "purged_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "stockist_uploads_uploader_idx": {
+          "name": "stockist_uploads_uploader_idx",
+          "columns": [
+            {
+              "expression": "uploaded_by",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "stockist_uploads_purge_idx": {
+          "name": "stockist_uploads_purge_idx",
+          "columns": [
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "purged_at IS NULL",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "stockist_uploads_uploaded_by_users_id_fk": {
+          "name": "stockist_uploads_uploaded_by_users_id_fk",
+          "tableFrom": "stockist_uploads",
+          "tableTo": "users",
+          "columnsFrom": [
+            "uploaded_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "stockist_uploads_storage_object_path_unique": {
+          "name": "stockist_uploads_storage_object_path_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "storage_object_path"
+          ]
+        },
+        "stockist_uploads_file_hash_unique": {
+          "name": "stockist_uploads_file_hash_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "file_hash"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "stockist_uploads_max_10mb": {
+          "name": "stockist_uploads_max_10mb",
+          "value": "file_size_bytes BETWEEN 1 AND 10485760"
+        },
+        "stockist_uploads_sha256_hex": {
+          "name": "stockist_uploads_sha256_hex",
+          "value": "file_hash ~ '^[0-9a-f]{64}$'"
+        },
+        "stockist_uploads_period_order": {
+          "name": "stockist_uploads_period_order",
+          "value": "period_start IS NULL OR period_end IS NULL OR period_end >= period_start"
+        },
+        "stockist_uploads_purged_consistency": {
+          "name": "stockist_uploads_purged_consistency",
+          "value": "(status = 'PURGED') = (purged_at IS NOT NULL)"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "public.sub_localities": {
+      "name": "sub_localities",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "micro_area_id": {
+          "name": "micro_area_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_by": {
+          "name": "created_by",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "sub_localities_micro_area_id_micro_areas_id_fk": {
+          "name": "sub_localities_micro_area_id_micro_areas_id_fk",
+          "tableFrom": "sub_localities",
+          "tableTo": "micro_areas",
+          "columnsFrom": [
+            "micro_area_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "sub_localities_created_by_users_id_fk": {
+          "name": "sub_localities_created_by_users_id_fk",
+          "tableFrom": "sub_localities",
+          "tableTo": "users",
+          "columnsFrom": [
+            "created_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "sub_localities_micro_area_name_key": {
+          "name": "sub_localities_micro_area_name_key",
+          "nullsNotDistinct": false,
+          "columns": [
+            "micro_area_id",
+            "name"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": true
+    },
+    "public.system_settings": {
+      "name": "system_settings",
+      "schema": "",
+      "columns": {
+        "key": {
+          "name": "key",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "value": {
+          "name": "value",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "description": {
+          "name": "description",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "updated_by": {
+          "name": "updated_by",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "system_settings_updated_by_users_id_fk": {
+          "name": "system_settings_updated_by_users_id_fk",
+          "tableFrom": "system_settings",
+          "tableTo": "users",
+          "columnsFrom": [
+            "updated_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "system_settings_key_format": {
+          "name": "system_settings_key_format",
+          "value": "key ~ '^[a-z][a-z0-9_.]*$'"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "public.territory_split_requests": {
+      "name": "territory_split_requests",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "source_micro_area_id": {
+          "name": "source_micro_area_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "requested_by": {
+          "name": "requested_by",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "sub_locality_ids": {
+          "name": "sub_locality_ids",
+          "type": "uuid[]",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "proposed_source_code": {
+          "name": "proposed_source_code",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "proposed_new_code": {
+          "name": "proposed_new_code",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "new_micro_area_name": {
+          "name": "new_micro_area_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "status": {
+          "name": "status",
+          "type": "approval_decision",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'PENDING'"
+        },
+        "reviewed_by": {
+          "name": "reviewed_by",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "reviewed_at": {
+          "name": "reviewed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "rejection_reason": {
+          "name": "rejection_reason",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "new_micro_area_id": {
+          "name": "new_micro_area_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "territory_split_requests_one_pending": {
+          "name": "territory_split_requests_one_pending",
+          "columns": [
+            {
+              "expression": "source_micro_area_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "status = 'PENDING'",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "territory_split_requests_source_micro_area_id_micro_areas_id_fk": {
+          "name": "territory_split_requests_source_micro_area_id_micro_areas_id_fk",
+          "tableFrom": "territory_split_requests",
+          "tableTo": "micro_areas",
+          "columnsFrom": [
+            "source_micro_area_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "territory_split_requests_requested_by_users_id_fk": {
+          "name": "territory_split_requests_requested_by_users_id_fk",
+          "tableFrom": "territory_split_requests",
+          "tableTo": "users",
+          "columnsFrom": [
+            "requested_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "territory_split_requests_reviewed_by_users_id_fk": {
+          "name": "territory_split_requests_reviewed_by_users_id_fk",
+          "tableFrom": "territory_split_requests",
+          "tableTo": "users",
+          "columnsFrom": [
+            "reviewed_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "territory_split_requests_new_micro_area_id_micro_areas_id_fk": {
+          "name": "territory_split_requests_new_micro_area_id_micro_areas_id_fk",
+          "tableFrom": "territory_split_requests",
+          "tableTo": "micro_areas",
+          "columnsFrom": [
+            "new_micro_area_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "territory_split_requests_has_sub_localities": {
+          "name": "territory_split_requests_has_sub_localities",
+          "value": "cardinality(sub_locality_ids) >= 1"
+        },
+        "territory_split_requests_review_consistency": {
+          "name": "territory_split_requests_review_consistency",
+          "value": "(status = 'PENDING') = (reviewed_at IS NULL) AND (reviewed_at IS NULL) = (reviewed_by IS NULL)"
+        },
+        "territory_split_requests_approved_has_target": {
+          "name": "territory_split_requests_approved_has_target",
+          "value": "status <> 'APPROVED' OR new_micro_area_id IS NOT NULL"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "public.user_calendar_events": {
+      "name": "user_calendar_events",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "title": {
+          "name": "title",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "notes": {
+          "name": "notes",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "starts_at": {
+          "name": "starts_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "ends_at": {
+          "name": "ends_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "is_all_day": {
+          "name": "is_all_day",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "user_calendar_events_user_starts_idx": {
+          "name": "user_calendar_events_user_starts_idx",
+          "columns": [
+            {
+              "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "starts_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "user_calendar_events_user_id_users_id_fk": {
+          "name": "user_calendar_events_user_id_users_id_fk",
+          "tableFrom": "user_calendar_events",
+          "tableTo": "users",
+          "columnsFrom": [
+            "user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "user_calendar_events_range": {
+          "name": "user_calendar_events_range",
+          "value": "ends_at >= starts_at"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "public.user_hierarchy_closure": {
+      "name": "user_hierarchy_closure",
+      "schema": "",
+      "columns": {
+        "ancestor_id": {
+          "name": "ancestor_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "descendant_id": {
+          "name": "descendant_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "depth": {
+          "name": "depth",
+          "type": "smallint",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "user_hierarchy_closure_descendant_idx": {
+          "name": "user_hierarchy_closure_descendant_idx",
+          "columns": [
+            {
+              "expression": "descendant_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "ancestor_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "user_hierarchy_closure_ancestor_id_users_id_fk": {
+          "name": "user_hierarchy_closure_ancestor_id_users_id_fk",
+          "tableFrom": "user_hierarchy_closure",
+          "tableTo": "users",
+          "columnsFrom": [
+            "ancestor_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "user_hierarchy_closure_descendant_id_users_id_fk": {
+          "name": "user_hierarchy_closure_descendant_id_users_id_fk",
+          "tableFrom": "user_hierarchy_closure",
+          "tableTo": "users",
+          "columnsFrom": [
+            "descendant_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "user_hierarchy_closure_ancestor_id_descendant_id_pk": {
+          "name": "user_hierarchy_closure_ancestor_id_descendant_id_pk",
+          "columns": [
+            "ancestor_id",
+            "descendant_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "user_hierarchy_closure_depth_non_negative": {
+          "name": "user_hierarchy_closure_depth_non_negative",
+          "value": "depth >= 0"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "public.users": {
+      "name": "users",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "employee_code": {
+          "name": "employee_code",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "full_name": {
+          "name": "full_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "email": {
+          "name": "email",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "phone": {
+          "name": "phone",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "role": {
+          "name": "role",
+          "type": "user_role",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "status": {
+          "name": "status",
+          "type": "user_status",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'ACTIVE'"
+        },
+        "manager_id": {
+          "name": "manager_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "device_platform": {
+          "name": "device_platform",
+          "type": "device_platform",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "push_token": {
+          "name": "push_token",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "status_changed_at": {
+          "name": "status_changed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "users_email_lower_key": {
+          "name": "users_email_lower_key",
+          "columns": [
+            {
+              "expression": "lower(email)",
+              "asc": true,
+              "isExpression": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "users_manager_id_idx": {
+          "name": "users_manager_id_idx",
+          "columns": [
+            {
+              "expression": "manager_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "users_manager_id_users_id_fk": {
+          "name": "users_manager_id_users_id_fk",
+          "tableFrom": "users",
+          "tableTo": "users",
+          "columnsFrom": [
+            "manager_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "users_employee_code_unique": {
+          "name": "users_employee_code_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "employee_code"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "users_manager_not_self": {
+          "name": "users_manager_not_self",
+          "value": "manager_id IS DISTINCT FROM id"
+        },
+        "users_only_ceo_has_no_manager": {
+          "name": "users_only_ceo_has_no_manager",
+          "value": "(role = 'CEO') = (manager_id IS NULL)"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "public.visits": {
+      "name": "visits",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "client_uuid": {
+          "name": "client_uuid",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "mr_user_id": {
+          "name": "mr_user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "route_plan_id": {
+          "name": "route_plan_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "route_plan_stop_id": {
+          "name": "route_plan_stop_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "route_stop_target_id": {
+          "name": "route_stop_target_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "target_type": {
+          "name": "target_type",
+          "type": "target_type",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "doctor_id": {
+          "name": "doctor_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "chemist_id": {
+          "name": "chemist_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "status": {
+          "name": "status",
+          "type": "visit_status",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "met": {
+          "name": "met",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "did_not_meet_reason": {
+          "name": "did_not_meet_reason",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "divert_reason": {
+          "name": "divert_reason",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "arrived_at": {
+          "name": "arrived_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "dwell_completed_at": {
+          "name": "dwell_completed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "occurred_at": {
+          "name": "occurred_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "recorded_at": {
+          "name": "recorded_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "sync_lag_seconds": {
+          "name": "sync_lag_seconds",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "time_on_site_seconds": {
+          "name": "time_on_site_seconds",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "sniper_latitude": {
+          "name": "sniper_latitude",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "sniper_longitude": {
+          "name": "sniper_longitude",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "sniper_accuracy_meters": {
+          "name": "sniper_accuracy_meters",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "sniper_distance_meters": {
+          "name": "sniper_distance_meters",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "watermark_latitude": {
+          "name": "watermark_latitude",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "watermark_longitude": {
+          "name": "watermark_longitude",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "watermark_accuracy_meters": {
+          "name": "watermark_accuracy_meters",
+          "type": "real",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "watermark_captured_at": {
+          "name": "watermark_captured_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "pob_lines": {
+          "name": "pob_lines",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "deviation_status": {
+          "name": "deviation_status",
+          "type": "deviation_status",
+          "typeSchema": "public",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "counts_toward_kpi": {
+          "name": "counts_toward_kpi",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": true
+        },
+        "approved_by": {
+          "name": "approved_by",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "approved_at": {
+          "name": "approved_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "invalidated_at": {
+          "name": "invalidated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "visits_mr_occurred_idx": {
+          "name": "visits_mr_occurred_idx",
+          "columns": [
+            {
+              "expression": "mr_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "occurred_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "visits_stop_idx": {
+          "name": "visits_stop_idx",
+          "columns": [
+            {
+              "expression": "route_plan_stop_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "visits_doctor_idx": {
+          "name": "visits_doctor_idx",
+          "columns": [
+            {
+              "expression": "doctor_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "occurred_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "visits_chemist_idx": {
+          "name": "visits_chemist_idx",
+          "columns": [
+            {
+              "expression": "chemist_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "occurred_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "visits_unapproved_idx": {
+          "name": "visits_unapproved_idx",
+          "columns": [
+            {
+              "expression": "route_plan_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "deviation_status = 'UNAPPROVED_DEVIATION'",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "visits_mr_user_id_users_id_fk": {
+          "name": "visits_mr_user_id_users_id_fk",
+          "tableFrom": "visits",
+          "tableTo": "users",
+          "columnsFrom": [
+            "mr_user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "visits_route_plan_id_route_plans_id_fk": {
+          "name": "visits_route_plan_id_route_plans_id_fk",
+          "tableFrom": "visits",
+          "tableTo": "route_plans",
+          "columnsFrom": [
+            "route_plan_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "visits_route_plan_stop_id_route_plan_stops_id_fk": {
+          "name": "visits_route_plan_stop_id_route_plan_stops_id_fk",
+          "tableFrom": "visits",
+          "tableTo": "route_plan_stops",
+          "columnsFrom": [
+            "route_plan_stop_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "visits_route_stop_target_id_route_stop_targets_id_fk": {
+          "name": "visits_route_stop_target_id_route_stop_targets_id_fk",
+          "tableFrom": "visits",
+          "tableTo": "route_stop_targets",
+          "columnsFrom": [
+            "route_stop_target_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "visits_doctor_id_doctors_id_fk": {
+          "name": "visits_doctor_id_doctors_id_fk",
+          "tableFrom": "visits",
+          "tableTo": "doctors",
+          "columnsFrom": [
+            "doctor_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "visits_chemist_id_chemists_id_fk": {
+          "name": "visits_chemist_id_chemists_id_fk",
+          "tableFrom": "visits",
+          "tableTo": "chemists",
+          "columnsFrom": [
+            "chemist_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "visits_approved_by_users_id_fk": {
+          "name": "visits_approved_by_users_id_fk",
+          "tableFrom": "visits",
+          "tableTo": "users",
+          "columnsFrom": [
+            "approved_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "visits_client_uuid_unique": {
+          "name": "visits_client_uuid_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "client_uuid"
+          ]
+        },
+        "visits_route_stop_target_id_unique": {
+          "name": "visits_route_stop_target_id_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "route_stop_target_id"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "visits_exactly_one_target": {
+          "name": "visits_exactly_one_target",
+          "value": "(target_type = 'DOCTOR' AND doctor_id IS NOT NULL AND chemist_id IS NULL)\n      OR (target_type = 'CHEMIST' AND chemist_id IS NOT NULL AND doctor_id IS NULL)"
+        },
+        "visits_status_domain": {
+          "name": "visits_status_domain",
+          "value": "status IN ('ON_SITE', 'SUBMITTED_VIA_WATERMARK', 'DID_NOT_MEET', 'MR_DIVERTED', 'LEFT_WITHOUT_SUBMIT', 'EOD_AUTO_DIVERT')"
+        },
+        "visits_submitted_means_met": {
+          "name": "visits_submitted_means_met",
+          "value": "status NOT IN ('ON_SITE', 'SUBMITTED_VIA_WATERMARK') OR met IS TRUE"
+        },
+        "visits_did_not_meet_has_reason": {
+          "name": "visits_did_not_meet_has_reason",
+          "value": "status <> 'DID_NOT_MEET' OR (met IS FALSE AND did_not_meet_reason IS NOT NULL)"
+        },
+        "visits_divert_has_reason": {
+          "name": "visits_divert_has_reason",
+          "value": "status <> 'MR_DIVERTED' OR divert_reason IS NOT NULL"
+        },
+        "visits_on_site_has_sniper_fix": {
+          "name": "visits_on_site_has_sniper_fix",
+          "value": "status <> 'ON_SITE' OR (sniper_latitude IS NOT NULL AND sniper_longitude IS NOT NULL AND sniper_accuracy_meters IS NOT NULL)"
+        },
+        "visits_watermark_submit_has_watermark": {
+          "name": "visits_watermark_submit_has_watermark",
+          "value": "status <> 'SUBMITTED_VIA_WATERMARK' OR (watermark_latitude IS NOT NULL AND watermark_longitude IS NOT NULL AND watermark_accuracy_meters IS NOT NULL AND watermark_captured_at IS NOT NULL)"
+        },
+        "visits_did_not_meet_has_gps_proof": {
+          "name": "visits_did_not_meet_has_gps_proof",
+          "value": "status <> 'DID_NOT_MEET' OR sniper_latitude IS NOT NULL OR watermark_latitude IS NOT NULL"
+        },
+        "visits_approval_consistency": {
+          "name": "visits_approval_consistency",
+          "value": "COALESCE(deviation_status IN ('APPROVED', 'REJECTED'), false) = (approved_by IS NOT NULL AND approved_at IS NOT NULL)"
+        },
+        "visits_invalidated_consistency": {
+          "name": "visits_invalidated_consistency",
+          "value": "COALESCE(deviation_status = 'INVALIDATED', false) = (invalidated_at IS NOT NULL)"
+        }
+      },
+      "isRLSEnabled": true
+    },
+    "public.zones": {
+      "name": "zones",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "city_id": {
+          "name": "city_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "asm_user_id": {
+          "name": "asm_user_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "zones_asm_idx": {
+          "name": "zones_asm_idx",
+          "columns": [
+            {
+              "expression": "asm_user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "zones_city_id_cities_id_fk": {
+          "name": "zones_city_id_cities_id_fk",
+          "tableFrom": "zones",
+          "tableTo": "cities",
+          "columnsFrom": [
+            "city_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "zones_asm_user_id_users_id_fk": {
+          "name": "zones_asm_user_id_users_id_fk",
+          "tableFrom": "zones",
+          "tableTo": "users",
+          "columnsFrom": [
+            "asm_user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "zones_city_name_key": {
+          "name": "zones_city_name_key",
+          "nullsNotDistinct": false,
+          "columns": [
+            "city_id",
+            "name"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": true
+    }
+  },
+  "enums": {
+    "public.approval_decision": {
+      "name": "approval_decision",
+      "schema": "public",
+      "values": [
+        "PENDING",
+        "APPROVED",
+        "REJECTED"
+      ]
+    },
+    "public.consent_type": {
+      "name": "consent_type",
+      "schema": "public",
+      "values": [
+        "DATA_PROCESSING",
+        "WHATSAPP_MEDICAL_UPDATES"
+      ]
+    },
+    "public.deviation_status": {
+      "name": "deviation_status",
+      "schema": "public",
+      "values": [
+        "UNAPPROVED_DEVIATION",
+        "APPROVED",
+        "REJECTED",
+        "INVALIDATED"
+      ]
+    },
+    "public.device_platform": {
+      "name": "device_platform",
+      "schema": "public",
+      "values": [
+        "ANDROID",
+        "IOS"
+      ]
+    },
+    "public.doctor_category": {
+      "name": "doctor_category",
+      "schema": "public",
+      "values": [
+        "A",
+        "B",
+        "C"
+      ]
+    },
+    "public.entity_approval_action": {
+      "name": "entity_approval_action",
+      "schema": "public",
+      "values": [
+        "CREATED",
+        "EDITED",
+        "PIN_REDROPPED",
+        "FACILITY_CONVERTED",
+        "CHEMIST_RELINKED",
+        "APPROVED",
+        "REJECTED"
+      ]
+    },
+    "public.entity_status": {
+      "name": "entity_status",
+      "schema": "public",
+      "values": [
+        "PENDING_APPROVAL",
+        "ACTIVE",
+        "REJECTED"
+      ]
+    },
+    "public.exec_query_status": {
+      "name": "exec_query_status",
+      "schema": "public",
+      "values": [
+        "EXECUTED",
+        "REJECTED",
+        "FAILED",
+        "TIMED_OUT"
+      ]
+    },
+    "public.facility_type": {
+      "name": "facility_type",
+      "schema": "public",
+      "values": [
+        "FRONT_DOOR",
+        "MAIN_GATE"
+      ]
+    },
+    "public.field_alert_type": {
+      "name": "field_alert_type",
+      "schema": "public",
+      "values": [
+        "RED_ALERT",
+        "YELLOW_ALERT",
+        "DLP_INCIDENT"
+      ]
+    },
+    "public.joint_visit_status": {
+      "name": "joint_visit_status",
+      "schema": "public",
+      "values": [
+        "PENDING",
+        "NO",
+        "EXPIRED",
+        "JOINT_VISIT"
+      ]
+    },
+    "public.notification_channel": {
+      "name": "notification_channel",
+      "schema": "public",
+      "values": [
+        "EXPO_PUSH",
+        "WEBSOCKET"
+      ]
+    },
+    "public.notification_status": {
+      "name": "notification_status",
+      "schema": "public",
+      "values": [
+        "QUEUED",
+        "SENT",
+        "DELIVERED",
+        "FAILED"
+      ]
+    },
+    "public.pii_access_action": {
+      "name": "pii_access_action",
+      "schema": "public",
+      "values": [
+        "BULK_EXPORT",
+        "PII_DOWNLOAD",
+        "SIGNED_URL_ISSUED",
+        "ERASURE_EXECUTED"
+      ]
+    },
+    "public.ping_kind": {
+      "name": "ping_kind",
+      "schema": "public",
+      "values": [
+        "LOCATION_PING",
+        "LOCATION_HEARTBEAT"
+      ]
+    },
+    "public.question_type": {
+      "name": "question_type",
+      "schema": "public",
+      "values": [
+        "DROPDOWN",
+        "RADIO",
+        "MULTI_SELECT",
+        "TEXT"
+      ]
+    },
+    "public.questionnaire_source_type": {
+      "name": "questionnaire_source_type",
+      "schema": "public",
+      "values": [
+        "STATIC_BANK",
+        "AI_GENERATED",
+        "OFFLINE_FALLBACK"
+      ]
+    },
+    "public.questionnaire_status": {
+      "name": "questionnaire_status",
+      "schema": "public",
+      "values": [
+        "PENDING",
+        "SUBMITTED",
+        "INVALIDATED"
+      ]
+    },
+    "public.route_day_type": {
+      "name": "route_day_type",
+      "schema": "public",
+      "values": [
+        "WORKDAY",
+        "LEAVE"
+      ]
+    },
+    "public.route_plan_status": {
+      "name": "route_plan_status",
+      "schema": "public",
+      "values": [
+        "DRAFT",
+        "PUBLISHED"
+      ]
+    },
+    "public.sales_match_status": {
+      "name": "sales_match_status",
+      "schema": "public",
+      "values": [
+        "UNMATCHED",
+        "AUTO_MATCHED",
+        "MANUALLY_MATCHED",
+        "NO_MATCH"
+      ]
+    },
+    "public.stockist_upload_status": {
+      "name": "stockist_upload_status",
+      "schema": "public",
+      "values": [
+        "UPLOADED",
+        "EXTRACTING",
+        "EXTRACTED",
+        "MATCHED",
+        "FAILED",
+        "PURGED"
+      ]
+    },
+    "public.stop_origin": {
+      "name": "stop_origin",
+      "schema": "public",
+      "values": [
+        "ASM_PLANNED",
+        "ASM_MID_DAY",
+        "MR_AD_HOC"
+      ]
+    },
+    "public.target_type": {
+      "name": "target_type",
+      "schema": "public",
+      "values": [
+        "DOCTOR",
+        "CHEMIST"
+      ]
+    },
+    "public.user_role": {
+      "name": "user_role",
+      "schema": "public",
+      "values": [
+        "MR",
+        "ASM",
+        "RBM",
+        "SENIOR_MANAGER",
+        "CEO"
+      ]
+    },
+    "public.user_status": {
+      "name": "user_status",
+      "schema": "public",
+      "values": [
+        "ACTIVE",
+        "SUSPENDED",
+        "EXITED"
+      ]
+    },
+    "public.visit_status": {
+      "name": "visit_status",
+      "schema": "public",
+      "values": [
+        "PLANNED",
+        "ARRIVED",
+        "COMPLETED",
+        "ON_SITE",
+        "SUBMITTED_VIA_WATERMARK",
+        "DID_NOT_MEET",
+        "MR_DIVERTED",
+        "LEFT_WITHOUT_SUBMIT",
+        "EOD_AUTO_DIVERT",
+        "UNAPPROVED_DEVIATION",
+        "INVALIDATED"
+      ]
+    }
+  },
+  "schemas": {},
+  "sequences": {},
+  "roles": {},
+  "policies": {},
+  "views": {},
+  "_meta": {
+    "columns": {},
+    "schemas": {},
+    "tables": {}
+  }
+}
