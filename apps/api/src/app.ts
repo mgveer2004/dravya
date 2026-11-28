@@ -10,9 +10,15 @@ import { HttpError } from "./http/errors.ts";
 import { assertAllRoutesRegistered, registerRoutes } from "./http/routes.ts";
 import { logger } from "./logger.ts";
 import { DEFAULT_RATE_LIMITS, type RateLimitConfig } from "./middleware/rate-limit.ts";
+import { areaRoutes } from "./routes/areas.ts";
 import { authRoutes } from "./routes/auth.ts";
+import { geographyRoutes } from "./routes/geography.ts";
 import { healthRoutes, type Readiness } from "./routes/health.ts";
+import { microAreaRoutes } from "./routes/micro-areas.ts";
+import { mrAssignmentRoutes } from "./routes/mr-assignments.ts";
+import { territorySplitRoutes } from "./routes/territory-splits.ts";
 import { userRoutes } from "./routes/users.ts";
+import { zoneRoutes } from "./routes/zones.ts";
 import type { EmailService } from "./services/email.ts";
 
 export type { Readiness } from "./routes/health.ts";
@@ -58,6 +64,12 @@ export function createApp(deps: AppDeps): Express {
       ...healthRoutes({ sessions: deps.sessions, readiness: deps.readiness }),
       ...authRoutes({ sessions: deps.sessions, jwt: deps.jwt, webOrigin: deps.config.webOrigin, rateLimits }),
       ...userRoutes({ sessions: deps.sessions, email: deps.email, appLoginUrl: deps.config.appLoginUrl }),
+      ...geographyRoutes({ sessions: deps.sessions }),
+      ...areaRoutes({ sessions: deps.sessions }),
+      ...zoneRoutes({ sessions: deps.sessions }),
+      ...microAreaRoutes({ sessions: deps.sessions }),
+      ...mrAssignmentRoutes({ sessions: deps.sessions }),
+      ...territorySplitRoutes({ sessions: deps.sessions }),
     ],
     { jwt: deps.jwt, sessions: deps.sessions, authenticatedPerUser: rateLimits.authenticatedPerUser },
   );

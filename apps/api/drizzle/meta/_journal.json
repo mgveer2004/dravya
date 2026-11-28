@@ -57,6 +57,13 @@
       "when": 1795859380247,
       "tag": "0007_end_mr_assignment_on_asm_change",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1795864992047,
+      "tag": "0008_territory_api_policies",
+      "breakpoints": true
     }
   ]
 }

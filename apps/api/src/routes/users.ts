@@ -18,6 +18,7 @@ import { ALL_ROLES, type RouteSpec } from "../http/routes.ts";
 import { authOf } from "../middleware/require-auth.ts";
 import type { EmailService } from "../services/email.ts";
 import { SAFE_USER_COLUMNS, toSafeUser, type SafeUserRow } from "./safe-user.ts";
+import { likeContains } from "./territory-common.ts";
 
 export type UserRouteDeps = {
   sessions: Sessions;
@@ -26,9 +27,6 @@ export type UserRouteDeps = {
 };
 
 const MANAGER_ROLES: readonly Role[] = ["CEO", "SENIOR_MANAGER", "RBM", "ASM"];
-
-/** Escapes LIKE metacharacters so ?search= is always a literal substring match. */
-const likeContains = (term: string) => `%${term.replace(/[\\%_]/g, "\\$&")}%`;
 
 export function userRoutes(deps: UserRouteDeps): RouteSpec[] {
   const { sessions } = deps;
