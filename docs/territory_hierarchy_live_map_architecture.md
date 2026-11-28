@@ -7,25 +7,27 @@
 * **CEO & Senior Managers:** Look at the highest macro levels (Company-wide, Regions, and Zones).
   * **Senior Manager:** Only sees their assigned states (e.g., Karnataka, Tamil Nadu, etc.) and the Regions (Cities), Zones, and territories underneath those states.
   * **CEO:** Has the highest macro-level visibility — company-wide across all Indian states, regions, and zones.
-* **RBM (Regional Business Manager):** Manages a Region (a collection of Micro-Areas).
-  * **Special RBM Power:** Only an RBM can add brand-new Micro-Areas into their zone if the company expands into a new neighborhood, and they can add new sub-localities (blocks). Doing so automatically notifies the Senior Manager and CEO.
-* **ASM (Area Sales Manager):** Owns and manages a Zone, which is a group of Micro-Areas assigned by the RBM. The ASM's job is to assign those Micro-Areas down to the MRs reporting to them.
-  * **Territory Swapping:** An ASM can assign multiple Micro-Areas to an MR, or swap Micro-Areas between MRs. An RBM can also swap Micro-Areas between different ASMs.
-* **MR (Medical Representative):** Assigned to one or more Micro-Areas. Inside their Micro-Area, they see all the Sub-Localities (e.g., 2nd Block, 4th Stage, XYZ Layout), facilities, doctors, and chemists.
+* **RBM (Regional Business Manager):** Owns one or more Regions (cities, e.g. Bengaluru + Mysore + Tumkur). A Region belongs to at most one RBM.
+  * **Special RBM Power:** Only an RBM can add brand-new Areas to their Region if the company expands into a new neighborhood, and they can add new Micro-Areas (blocks). Doing so automatically notifies the Senior Manager and CEO.
+* **ASM (Area Sales Manager):** Owns one or more Zones, each a group of Areas inside one Region. One ASM may hold Zones in several of their RBM's Regions (e.g. Bengaluru ZONE 1 + Mysore ZONE 1). The ASM's job is to assign those Areas down to the MRs reporting to them.
+  * **Territory Swapping:** An ASM can assign multiple Areas to an MR, or swap Areas between MRs. An RBM can also move Areas between Zones (and therefore between ASMs).
+* **MR (Medical Representative):** Assigned to one or more Areas. Inside their Area, they see all its Micro-Areas (e.g., 2nd Block, 4th Stage, XYZ Layout), facilities, doctors, and chemists.
 
-### 2. Micro-Area Code Generation & Future Splitting
+**The hierarchy:** `State → Region (city) → Zone → Area → Micro-Area → Doctor / Chemist`
 
-* **Automatic Code Formatting:** When a new Micro-Area is created, the system auto-generates a clean code like `BLR-JAY-01` (`CITY = BLR`, `Area = JAY`, `Number = 01`).
+### 2. Area Code Generation & Future Splitting
+
+* **Automatic Code Formatting:** When a new Area is created, the system auto-generates a clean code like `BLR-JAY-01` (`REGION = BLR`, `Area = JAY`, `Number = 01`).
 * **Future Splitting (Territory Re-Zoning):**
-  * If a Micro-Area (like Basavanagudi or Koramangala) gets too big, the ASM/Manager can click on that Micro-Area to open its list of Sub-Localities (e.g., 1st Block, 2nd Block, ST Bed Layout).
-  * They click **Edit**, check the boxes for the sub-localities they want to split off, and click **Split Territory**.
+  * If an Area (like Basavanagudi or Koramangala) gets too big, the ASM/Manager can click on that Area to open its list of Micro-Areas (e.g., 1st Block, 2nd Block, ST Bed Layout).
+  * They click **Edit**, check the boxes for the Micro-Areas they want to split off, and click **Split Territory**.
   * The system automatically renames the old one to `BLR-KRM-01A` and creates the new one as `BLR-KRM-01B`.
-  * **Data Integrity:** A split request goes to the RBM for approval. Once the RBM approves it, the split goes live, and all existing doctors and facilities attached to those sub-localities automatically move to the new Micro-Area without losing any data or history.
+  * **Data Integrity:** A split request goes to the RBM for approval. Once the RBM approves it, the split goes live, and all existing doctors and facilities in those Micro-Areas automatically move to the new Area without losing any data or history.
 
 ### 3. The UI & Workflow (Matching Your Notebook Drawing)
 
-* **The Territory Screen:** Displays the list of Micro-Areas, their codes, and the assigned MRs (e.g., `BLR-JAY-01 | Jayanagar | Rahul`).
-* **The Sub-Locality Modal:** Clicking on any Micro-Area row pops up a modal showing all its sub-localities (blocks/layouts), with an **Edit** button to check boxes and trigger a **Split Territory** request to the RBM.
+* **The Territory Screen:** Displays the Region's Zones with their Areas, codes, and assigned MRs (e.g., `BLR-JAY-01 | Jayanagar | Rahul`), plus an **ungrouped tray** of Areas not yet placed in any Zone.
+* **The Micro-Area Modal:** Clicking on any Area row pops up a modal showing all its Micro-Areas (blocks/layouts), with an **Edit** button to check boxes and trigger a **Split Territory** request to the RBM.
 
 ---
 
@@ -37,8 +39,8 @@ To bootstrap the system, the platform comes pre-loaded with top-level geographic
 
 * **Country:** India
 * **States:** Karnataka, Tamil Nadu, Kerala, Maharashtra, etc.
-* **Cities:** Automatically linked to their respective states (e.g., Karnataka includes Bengaluru, Mysore, Hubli, etc.).
-* **Initial Seed Data:** A baseline set of Zones, Micro-Areas, and initial Sub-Localities are pre-seeded during initial setup so teams can start working immediately.
+* **Regions (Cities):** Automatically linked to their respective states (e.g., Karnataka includes Bengaluru, Mysore, Hubli, etc.).
+* **Everything below a Region is created by people, never seeded:** RBMs create Zones, Areas, and Micro-Areas as the field team maps its territory.
 
 ### 2. Top-Down Corporate Hierarchy & Assignment Flow
 
@@ -47,31 +49,33 @@ The system operates on a strict downward-flowing management chain where higher m
 * **Level 1 (CEO → Senior Manager):**
   * The CEO creates a Senior Manager and assigns them broad state-level jurisdiction (e.g., Karnataka).
 * **Level 2 (Senior Manager → RBM):**
-  * The Senior Manager views the cities available in their state (e.g., Bengaluru, Mysore, etc.) and assigns them to a Regional Business Manager (RBM).
+  * The Senior Manager views the Regions (cities) available in their state (e.g., Bengaluru, Mysore, etc.) and assigns each to a Regional Business Manager (RBM). A Region has at most one RBM (`region_rbm_assignments`, unique per Region); one RBM can hold several Regions.
 * **Level 3 (RBM → ASM):**
-  * The RBM manages a city or region broken down into Zones.
-  * When onboarding or configuring an Area Sales Manager (ASM), the RBM assigns a specific Zone containing a collection of Micro-Areas.
-  * **RBM Expansion Powers:** Only the RBM has the authority to add brand-new Micro-Areas or new Sub-Localities (blocks/layouts) to their zone if the company expands into unmapped areas. (Doing so sends an automatic notification upward to the Senior Manager and CEO.)
+  * The RBM breaks each Region into Zones. A new Zone (e.g. `ZONE 1`) starts empty and without an ASM.
+  * New Areas start in the Region's **ungrouped tray**. The RBM drags them into a Zone, between Zones (`ZONE 1 → ZONE 2`), or back to the tray. An Area can only join a Zone of its own Region (a Mysore Area can never sit in a Bengaluru Zone; the database rejects it).
+  * When onboarding or configuring an Area Sales Manager (ASM), the RBM assigns them one or more Zones, possibly across that RBM's Regions.
+  * **RBM Expansion Powers:** Only the RBM has the authority to add brand-new Areas or new Micro-Areas (blocks/layouts) to their Region if the company expands into unmapped areas. (Doing so sends an automatic notification upward to the Senior Manager and CEO.)
 * **Level 4 (ASM → MR):**
-  * The ASM views the Micro-Areas inside their assigned Zone (e.g., a total of 6 Micro-Areas).
-  * Clicking on any Micro-Area reveals its underlying Sub-Localities (neighborhoods, blocks, or layouts).
-  * The ASM then assigns these Micro-Areas directly to the Medical Representatives (MRs) reporting to them.
+  * The ASM views the Areas inside their assigned Zones (e.g., a total of 6 Areas).
+  * Clicking on any Area reveals its underlying Micro-Areas (neighborhoods, blocks, or layouts).
+  * The ASM then assigns these Areas directly to the Medical Representatives (MRs) reporting to them.
 
 ### 3. Dynamic Territory Flexibilities & Swapping
 
 To handle real-world operational changes without breaking data:
 
-* **ASM Micro-Area Allocation & Swapping:** An ASM can assign multiple Micro-Areas to an MR, or swap Micro-Areas between different MRs on their team depending on workload.
-* **RBM Re-Zoning & Swapping:** An RBM can transfer or swap Micro-Areas between different ASMs under their command, or move Micro-Areas across zones within their region.
+* **ASM Area Allocation & Swapping:** An ASM can assign multiple Areas to an MR, or swap Areas between different MRs on their team depending on workload.
+* **RBM Re-Zoning & Swapping:** An RBM can move Areas between Zones within a Region (and therefore between ASMs), ungroup them back to the tray, or reassign a Zone to a different ASM.
+* **Zero-Rewrite Guarantee:** Doctors and chemists belong only to a Micro-Area. Moving an Area between Zones, ungrouping it, or moving a Micro-Area to another Area never rewrites a doctor or chemist row; visibility follows the hierarchy instantly.
 
 ### 4. Territory Splitting & Data Preservation (`A` / `B` Suffixes)
 
-When a Micro-Area (e.g., `BLR-BSG-01` for Basavanagudi) grows too large for a single MR:
+When an Area (e.g., `BLR-BSG-01` for Basavanagudi) grows too large for a single MR:
 
-1. **The Split Action:** The manager opens the Micro-Area's Sub-Locality modal, clicks **Edit**, and checks the boxes for the specific sub-localities they want to carve out.
-2. **Auto-Naming:** Clicking **Split Territory** automatically keeps the old area as `BLR-BSG-01A` and names the newly carved-out territory `BLR-BSG-01B`.
+1. **The Split Action:** The manager opens the Area's Micro-Area modal, clicks **Edit**, and checks the boxes for the specific Micro-Areas they want to carve out.
+2. **Auto-Naming:** Clicking **Split Territory** automatically keeps the old Area as `BLR-BSG-01A` and names the newly carved-out Area `BLR-BSG-01B`.
 3. **Approval Gate:** The split request is sent to the RBM for approval.
-4. **Data Integrity:** Once the RBM approves the split, the new Micro-Area goes live, and all existing doctors, chemists, and historical records attached to those sub-localities automatically migrate to the new Micro-Area without losing any data or history.
+4. **Data Integrity:** Once the RBM approves the split, the new Area goes live and the selected Micro-Areas are re-pointed to it; all existing doctors, chemists, and historical records inside them move with them without losing any data or history.
 
 ---
 
@@ -79,14 +83,14 @@ When a Micro-Area (e.g., `BLR-BSG-01` for Basavanagudi) grows too large for a si
 
 Our database tables are designed so that all of them should be built right now, even if the UI for some roles is not built until Phase 2.
 
-* Tables like `zones`, `micro_areas`, `sub_localities`, `asm_territory_assignments`, etc., should all be created on Day 1.
+* Tables like `region_rbm_assignments`, `zones`, `areas`, `micro_areas`, `area_assignments`, etc., should all be created on Day 1.
 * When the RBM and CEO dashboards are built in Month 2, there is no need to rewrite the database—the new UI controls simply connect to the tables that already exist.
 
 The development plan locks in the following three architectural decisions prioritizing **strict data isolation**, **scalable UI filtering**, and **keeping workflows unbroken from Day 1**:
 
 ### 1. Territory Split Schema (No Parent ID)
 
-We will **not** add a `parent_micro_area_id` column. We stick to the suffix logic: when a Micro-Area is split, the system renames the original code to `01A` and creates `01B`. The `A` and `B` suffix provides a clear, human-readable audit trail. Keep the database schema exactly as originally designed.
+We will **not** add a `parent_area_id` column. We stick to the suffix logic: when an Area is split, the system renames the original code to `01A` and creates `01B`. The `A` and `B` suffix provides a clear, human-readable audit trail. Keep the database schema exactly as originally designed.
 
 ### 2. Phase 1 Bridge: The Lightweight RBM Inbox
 

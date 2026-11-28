@@ -19,7 +19,7 @@ Enforce these 10 non-negotiable security standards across every file in `apps/ap
 
 ## 2. Authorization, RBAC, IDOR Prevention & Forced RLS (OWASP API1 & API5)
 - **Default-Deny Routing:** Register every Express route through a mandatory role allow-list wrapper (`MR`, `ASM`, `RBM`, `SENIOR_MANAGER`, `CEO`). Unwrapped routes must throw at startup.
-- **IDOR Prevention:** Every endpoint accepting resource IDs (`doctor_id`, `chemist_id`, `visit_id`, `mr_user_id`, `route_plan_stop_id`, `sales_entry_id`) must verify caller access against `user_hierarchy_closure` and `micro_area_assignments` via both Express RBAC and PostgreSQL RLS.
+- **IDOR Prevention:** Every endpoint accepting resource IDs (`doctor_id`, `chemist_id`, `visit_id`, `mr_user_id`, `route_plan_stop_id`, `sales_entry_id`) must verify caller access against `user_hierarchy_closure` and the territory chain (`region_rbm_assignments` → `zones` → `areas` → `area_assignments`) via both Express RBAC and PostgreSQL RLS.
 - **Forced RLS & Session Wrapper:** Enable and force RLS (`ENABLE` + `FORCE ROW LEVEL SECURITY`) on every table. Never export raw `pg.Pool` instances. All request queries must run through `withSession(user, fn)`, executing `SELECT app.begin_session($1, $2)` which binds signed context strictly via `set_config(..., true)` (transaction-local, safe for Supavisor port `6543`).
 - **Least-Privilege Roles & Closed Surfaces:** Use only the four constrained roles (`app_request`, `app_import_matcher`, `app_reporting`, `app_admin`)—zero `BYPASSRLS`, zero `SUPERUSER`, zero table ownership. Prohibit `service_role` on the request path (confined solely to the Supabase Admin invite/reset email module). Keep PostgREST, Supabase Realtime, `anon`, and `authenticated` disabled.
 

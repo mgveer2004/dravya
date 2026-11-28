@@ -43,6 +43,20 @@
       "when": 1795775384435,
       "tag": "0005_auth_columns",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1795793543037,
+      "tag": "0006_region_zone_area_micro_area",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1795859380247,
+      "tag": "0007_end_mr_assignment_on_asm_change",
+      "breakpoints": true
     }
   ]
 }

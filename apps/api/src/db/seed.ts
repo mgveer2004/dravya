@@ -33,7 +33,7 @@ const STATES = [
 
 type StateCode = (typeof STATES)[number]["code"];
 
-/** City codes are the first segment of micro-area codes (e.g. BLR-JAY-01). */
+/** Cities are Regions; their codes are the first segment of Area codes (e.g. BLR-JAY-01). */
 const CITIES: readonly { code: string; name: string; state: StateCode }[] = [
   { code: "BLR", name: "Bengaluru", state: "KA" },
   { code: "MYS", name: "Mysore", state: "KA" },

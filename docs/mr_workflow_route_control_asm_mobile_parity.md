@@ -24,7 +24,7 @@ When the MR opens the Dravya mobile app, their view is strictly governed by the 
 
 * Once the MR taps **"Start Today's Route"**, the app displays today's exact sequence of doctor stops (`route_plan_stops`) planned by the ASM.
 
-* **The Add-Only Edit Rule:** On today's active route only, the MR sees an **Edit** button. However, the MR cannot delete, remove, replace, or reorder any doctor the ASM assigned. The only thing the Edit button allows is appending an `ACTIVE` doctor or independent chemist from the MR's Micro-Area—or a `PENDING_APPROVAL` doctor/chemist the MR just created on-site (e.g., if a surprise doctor was met inside a hospital).
+* **The Add-Only Edit Rule:** On today's active route only, the MR sees an **Edit** button. However, the MR cannot delete, remove, replace, or reorder any doctor the ASM assigned. The only thing the Edit button allows is appending an `ACTIVE` doctor or independent chemist from the MR's assigned Areas—or a `PENDING_APPROVAL` doctor/chemist the MR just created on-site (e.g., if a surprise doctor was met inside a hospital).
 
 * Any doctor added by the MR is instantly marked as `UNAPPROVED_DEVIATION` with an **Unapproved** chip and will not count toward the MR's KPI until the ASM approves it on the manager dashboard.
 
@@ -76,7 +76,7 @@ To maintain a strict audit trail and prevent field fraud, route modifications fo
 
 If an MR is out in the field and bumps into a doctor unexpectedly (or inside a hospital building) who is not on today's ASM-assigned route plan:
 
-* The MR can use the **Add-On** feature in their route list to append an `ACTIVE` doctor/independent chemist from their Micro-Area (or their own newly created `PENDING_APPROVAL` doctor/chemist).
+* The MR can use the **Add-On** feature in their route list to append an `ACTIVE` doctor/independent chemist from their assigned Areas (or their own newly created `PENDING_APPROVAL` doctor/chemist).
 
 * The MR can proceed to visit, complete the geofence check, and fill out the questionnaire without any interruption.
 

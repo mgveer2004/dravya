@@ -9,7 +9,7 @@ import { pgConnectionParams } from "./connection.ts";
 
 const APP_ROLES = ["app_request", "app_import_matcher", "app_reporting", "app_admin"] as const;
 const API_ROLES = ["anon", "authenticated", "service_role"] as const;
-const EXPECTED_PUBLIC_TABLES = 31;
+const EXPECTED_PUBLIC_TABLES = 32;
 
 interface CheckResult {
   check: string;
@@ -221,53 +221,97 @@ async function main(): Promise<void> {
     );
     record("users.must_change_password: readable by app_request", mustChange?.granted === true, mustChange);
 
-    // 5. Entities belong to a Sub-Locality (never directly to a Micro-Area).
+    // 5. Territory: State -> Region -> Zone -> Area -> Micro-Area; entities hang off a Micro-Area only (migration 0006).
     const entityTerritory = await rows<{
       table_name: string;
-      has_micro: boolean;
-      sub_not_null: boolean;
+      not_null: boolean;
       fk_restrict: boolean;
       indexed: boolean;
+      other_territory_fks: number;
     }>(`
       SELECT t.table_name,
              EXISTS (
                SELECT 1 FROM pg_attribute AS a
-               WHERE a.attrelid = t.oid AND a.attname = 'micro_area_id' AND NOT a.attisdropped
-             ) AS has_micro,
-             EXISTS (
-               SELECT 1 FROM pg_attribute AS a
-               WHERE a.attrelid = t.oid AND a.attname = 'sub_locality_id' AND a.attnotnull AND NOT a.attisdropped
-             ) AS sub_not_null,
+               WHERE a.attrelid = t.oid AND a.attname = 'micro_area_id' AND a.attnotnull AND NOT a.attisdropped
+             ) AS not_null,
              EXISTS (
                SELECT 1
                FROM pg_constraint AS con
                JOIN pg_attribute AS a ON a.attrelid = con.conrelid AND a.attnum = con.conkey[1]
                WHERE con.conrelid = t.oid AND con.contype = 'f'
-                 AND con.confrelid = 'public.sub_localities'::regclass
-                 AND a.attname = 'sub_locality_id' AND cardinality(con.conkey) = 1
+                 AND con.confrelid = 'public.micro_areas'::regclass
+                 AND a.attname = 'micro_area_id' AND cardinality(con.conkey) = 1
                  AND con.confdeltype = 'r'
              ) AS fk_restrict,
              EXISTS (
                SELECT 1
                FROM pg_index AS i
                JOIN pg_attribute AS a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0]
-               WHERE i.indrelid = t.oid AND a.attname = 'sub_locality_id'
-             ) AS indexed
+               WHERE i.indrelid = t.oid AND a.attname = 'micro_area_id'
+             ) AS indexed,
+             (SELECT count(*)::int FROM pg_constraint AS con
+              WHERE con.conrelid = t.oid AND con.contype = 'f'
+                AND con.confrelid IN ('public.areas'::regclass, 'public.zones'::regclass, 'public.cities'::regclass)
+             ) AS other_territory_fks
       FROM (VALUES
               ('doctors'::text, 'public.doctors'::regclass),
               ('chemists'::text, 'public.chemists'::regclass)
            ) AS t(table_name, oid)
       ORDER BY 1`);
     record(
-      "entities: doctors/chemists link only via sub_locality_id (NOT NULL, ON DELETE RESTRICT, indexed)",
+      "entities: doctors/chemists link only via micro_area_id (NOT NULL, ON DELETE RESTRICT, indexed)",
       entityTerritory.length === 2 &&
-        entityTerritory.every((r) => !r.has_micro && r.sub_not_null && r.fk_restrict && r.indexed),
+        entityTerritory.every((r) => r.not_null && r.fk_restrict && r.indexed && r.other_territory_fks === 0),
       entityTerritory,
     );
-    const [helper] = await rows<{ exists: boolean }>(
-      "SELECT to_regprocedure('app.my_sub_locality_ids()') IS NOT NULL AS exists",
+
+    const [shape] = await rows<{
+      old_tables: boolean;
+      old_helper: boolean;
+      helpers: boolean;
+      micro_area_restrict: boolean;
+      zone_city_fk: boolean;
+      area_zone_nullable: boolean;
+      area_city_not_null: boolean;
+      zone_asm_nullable: boolean;
+      region_unique: boolean;
+      role_triggers: number;
+    }>(`
+      SELECT to_regclass('public.sub_localities') IS NOT NULL
+               OR to_regclass('public.micro_area_assignments') IS NOT NULL AS old_tables,
+             to_regprocedure('app.my_sub_locality_ids()') IS NOT NULL AS old_helper,
+             to_regprocedure('app.my_territory()') IS NOT NULL AND to_regprocedure('app.my_region_ids()') IS NOT NULL
+               AND to_regprocedure('app.my_area_ids()') IS NOT NULL
+               AND to_regprocedure('app.my_micro_area_ids()') IS NOT NULL AS helpers,
+             EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.micro_areas'::regclass AND contype = 'f'
+                       AND confrelid = 'public.areas'::regclass AND confdeltype = 'r') AS micro_area_restrict,
+             EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.areas'::regclass AND conname = 'areas_zone_city_fk'
+                       AND confrelid = 'public.zones'::regclass AND confdeltype = 'n'
+                       AND cardinality(confdelsetcols) = 1) AS zone_city_fk,
+             NOT (SELECT attnotnull FROM pg_attribute WHERE attrelid = 'public.areas'::regclass AND attname = 'zone_id') AS area_zone_nullable,
+             (SELECT attnotnull FROM pg_attribute WHERE attrelid = 'public.areas'::regclass AND attname = 'city_id') AS area_city_not_null,
+             NOT (SELECT attnotnull FROM pg_attribute WHERE attrelid = 'public.zones'::regclass AND attname = 'asm_id') AS zone_asm_nullable,
+             EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.region_rbm_assignments'::regclass
+                       AND contype = 'u' AND conname = 'region_rbm_assignments_city_id_unique') AS region_unique,
+             (SELECT count(*)::int FROM pg_trigger WHERE NOT tgisinternal AND tgenabled = 'O'
+                AND tgname IN ('region_rbm_assignments_require_rbm', 'zones_require_asm', 'users_guard_territory_role',
+                               'areas_end_mr_assignment', 'zones_end_mr_assignments')
+             ) AS role_triggers`);
+    record(
+      "territory: areas/micro_areas/area_assignments/region_rbm_assignments shape, composite Zone-Region FK, role guards",
+      !!shape &&
+        !shape.old_tables &&
+        !shape.old_helper &&
+        shape.helpers &&
+        shape.micro_area_restrict &&
+        shape.zone_city_fk &&
+        shape.area_zone_nullable &&
+        shape.area_city_not_null &&
+        shape.zone_asm_nullable &&
+        shape.region_unique &&
+        shape.role_triggers === 5,
+      shape,
     );
-    record("entities: app.my_sub_locality_ids() helper exists", helper?.exists === true, helper);
 
     // 6. Immutable business codes (migration 0002).
     const codeColumns = await rows<{ col: string; not_null: boolean; is_unique: boolean }>(`
@@ -323,6 +367,7 @@ async function main(): Promise<void> {
     // 8. Reference-only data: no people, entities, or routes were seeded.
     const [data] = await rows<{
       users: number;
+      ceos: number;
       doctors: number;
       chemists: number;
       route_plans: number;
@@ -333,6 +378,7 @@ async function main(): Promise<void> {
       question_bank: number;
     }>(`
       SELECT (SELECT count(*)::int FROM public.users) AS users,
+             (SELECT count(*)::int FROM public.users WHERE role = 'CEO') AS ceos,
              (SELECT count(*)::int FROM public.doctors) AS doctors,
              (SELECT count(*)::int FROM public.chemists) AS chemists,
              (SELECT count(*)::int FROM public.route_plans) AS route_plans,
@@ -342,8 +388,11 @@ async function main(): Promise<void> {
              (SELECT count(*)::int FROM public.system_settings) AS system_settings,
              (SELECT count(*)::int FROM public.question_bank) AS question_bank`);
     record(
-      "zero users / doctors / chemists / routes / visits",
-      !!data && data.users + data.doctors + data.chemists + data.route_plans + data.visits === 0,
+      "only the bootstrap CEO (seed:ceo); zero doctors / chemists / routes / visits",
+      !!data &&
+        data.users <= 1 &&
+        data.ceos === data.users &&
+        data.doctors + data.chemists + data.route_plans + data.visits === 0,
       data,
     );
     const perVisit = await rows<{ target_type: string; visit_number: number; n: number }>(

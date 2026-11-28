@@ -16,7 +16,7 @@ In Phase 1, route planning is driven by direct managerial control through the AS
 
 3. **Assigning Visits via Checkboxes:**
    * For any active workday (Monday through Saturday, or an overridden Sunday), the ASM clicks **"+ Assign"**.
-   * A modal pops up displaying all approved doctors and chemists assigned to that MR's specific Micro-Area.
+   * A modal pops up displaying all approved doctors and chemists in that MR's assigned Areas (across all their Micro-Areas).
    * The ASM checks the boxes next to the desired doctors for that day (e.g., assigning 3, 4, or 5 doctors) and clicks **"Assign Visits"**.
    * Instantly, those doctors lock into that specific day's schedule card.
 

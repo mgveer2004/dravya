@@ -1,5 +1,6 @@
 import {
   APPROVAL_DECISIONS,
+  AREA_CODE_PATTERN,
   CHEMIST_CODE_PATTERN,
   CONSENT_TYPES,
   DOCTOR_CODE_PATTERN,
@@ -19,6 +20,7 @@ import {
   PII_ACCESS_ACTIONS,
   PING_KINDS,
   QUESTION_TYPES,
+  REGION_CODE_PATTERN,
   QUESTIONNAIRE_SOURCE_TYPES,
   QUESTIONNAIRE_STATUSES,
   ROLES,
@@ -38,6 +40,7 @@ import {
   check,
   date,
   doublePrecision,
+  foreignKey,
   index,
   integer,
   jsonb,
@@ -246,6 +249,7 @@ export const states = pgTable(
   ],
 ).enableRLS();
 
+/** A city is a Region: the RBM unit. Its owner lives in region_rbm_assignments, never on this row. */
 export const cities = pgTable(
   "cities",
   {
@@ -255,17 +259,36 @@ export const cities = pgTable(
       .references(() => states.id),
     code: text("code").notNull().unique(),
     name: text("name").notNull(),
-    rbmUserId: uuid("rbm_user_id").references(() => users.id),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
   (t) => [
     unique("cities_state_name_key").on(t.stateId, t.name),
-    index("cities_rbm_idx").on(t.rbmUserId),
-    check("cities_code_format", sql`code ~ '^[A-Z]{2,4}$'`),
+    check("cities_code_format", sql`code ~ '${sql.raw(REGION_CODE_PATTERN)}'`),
   ],
 ).enableRLS();
 
+/** One Region has at most one RBM (UNIQUE city_id); one RBM may hold many Regions. rbm_id must be an RBM (trigger). */
+export const regionRbmAssignments = pgTable(
+  "region_rbm_assignments",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    cityId: uuid("city_id")
+      .notNull()
+      .unique()
+      .references(() => cities.id, { onDelete: "restrict" }),
+    rbmId: uuid("rbm_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "restrict" }),
+    assignedBy: uuid("assigned_by")
+      .notNull()
+      .references(() => users.id),
+    assignedAt: timestamptz("assigned_at").notNull().defaultNow(),
+  },
+  (t) => [index("region_rbm_assignments_rbm_idx").on(t.rbmId)],
+).enableRLS();
+
+/** A Zone's RBM is its Region's RBM. asm_id starts NULL; one ASM may hold Zones across that RBM's Regions. */
 export const zones = pgTable(
   "zones",
   {
@@ -274,24 +297,31 @@ export const zones = pgTable(
       .notNull()
       .references(() => cities.id),
     name: text("name").notNull(),
-    asmUserId: uuid("asm_user_id").references(() => users.id),
+    asmId: uuid("asm_id").references(() => users.id, { onDelete: "set null" }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
   (t) => [
     unique("zones_city_name_key").on(t.cityId, t.name),
-    index("zones_asm_idx").on(t.asmUserId),
+    // Target of areas_zone_city_fk, which pins an Area's Zone to the Area's own Region.
+    unique("zones_id_city_id_key").on(t.id, t.cityId),
+    index("zones_asm_idx").on(t.asmId),
   ],
 ).enableRLS();
 
-/** Codes like BLR-JAY-01; a split keeps 01A and creates 01B (no parent id by design). */
-export const microAreas = pgTable(
-  "micro_areas",
+/**
+ * Codes like BLR-JAY-01; a split keeps 01A and creates 01B (no parent id by design).
+ * zone_id NULL = ungrouped in the Region tray. Deleting a Zone returns its Areas to the tray
+ * (the migration declares ON DELETE SET NULL (zone_id) so city_id survives).
+ */
+export const areas = pgTable(
+  "areas",
   {
     id: uuid("id").primaryKey().defaultRandom(),
-    zoneId: uuid("zone_id")
+    cityId: uuid("city_id")
       .notNull()
-      .references(() => zones.id),
+      .references(() => cities.id, { onDelete: "restrict" }),
+    zoneId: uuid("zone_id"),
     name: text("name").notNull(),
     code: text("code").notNull().unique(),
     areaCode: text("area_code").notNull(),
@@ -304,21 +334,28 @@ export const microAreas = pgTable(
     updatedAt: updatedAt(),
   },
   (t) => [
-    index("micro_areas_zone_idx").on(t.zoneId),
-    check("micro_areas_code_format", sql`code ~ '^[A-Z]{2,4}-[A-Z]{2,4}-[0-9]{2}[A-Z]?$'`),
-    check("micro_areas_area_code_format", sql`area_code ~ '^[A-Z]{2,4}$'`),
-    check("micro_areas_sequence_range", sql`sequence_number BETWEEN 1 AND 99`),
-    check("micro_areas_split_suffix_format", sql`split_suffix IS NULL OR split_suffix ~ '^[A-Z]$'`),
+    foreignKey({
+      name: "areas_zone_city_fk",
+      columns: [t.zoneId, t.cityId],
+      foreignColumns: [zones.id, zones.cityId],
+    }).onDelete("set null"),
+    index("areas_zone_idx").on(t.zoneId),
+    index("areas_city_idx").on(t.cityId),
+    check("areas_code_format", sql`code ~ '${sql.raw(AREA_CODE_PATTERN)}'`),
+    check("areas_area_code_format", sql`area_code ~ '^[A-Z]{2,4}$'`),
+    check("areas_sequence_range", sql`sequence_number BETWEEN 1 AND 99`),
+    check("areas_split_suffix_format", sql`split_suffix IS NULL OR split_suffix ~ '^[A-Z]$'`),
   ],
 ).enableRLS();
 
-export const subLocalities = pgTable(
-  "sub_localities",
+/** Blocks / layouts inside an Area (e.g. 8th Block). A split re-points area_id; doctors and chemists follow. */
+export const microAreas = pgTable(
+  "micro_areas",
   {
     id: uuid("id").primaryKey().defaultRandom(),
-    microAreaId: uuid("micro_area_id")
+    areaId: uuid("area_id")
       .notNull()
-      .references(() => microAreas.id),
+      .references(() => areas.id, { onDelete: "restrict" }),
     name: text("name").notNull(),
     createdBy: uuid("created_by")
       .notNull()
@@ -326,17 +363,17 @@ export const subLocalities = pgTable(
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
-  (t) => [unique("sub_localities_micro_area_name_key").on(t.microAreaId, t.name)],
+  (t) => [unique("micro_areas_area_name_key").on(t.areaId, t.name)],
 ).enableRLS();
 
-/** MR ↔ Micro-Area allocation history. One active MR per Micro-Area. */
-export const microAreaAssignments = pgTable(
-  "micro_area_assignments",
+/** MR ↔ Area allocation history. One active MR per Area. */
+export const areaAssignments = pgTable(
+  "area_assignments",
   {
     id: uuid("id").primaryKey().defaultRandom(),
-    microAreaId: uuid("micro_area_id")
+    areaId: uuid("area_id")
       .notNull()
-      .references(() => microAreas.id, { onDelete: "cascade" }),
+      .references(() => areas.id, { onDelete: "cascade" }),
     mrUserId: uuid("mr_user_id")
       .notNull()
       .references(() => users.id),
@@ -348,52 +385,53 @@ export const microAreaAssignments = pgTable(
     unassignedBy: uuid("unassigned_by").references(() => users.id),
   },
   (t) => [
-    uniqueIndex("micro_area_assignments_one_active_mr")
-      .on(t.microAreaId)
+    uniqueIndex("area_assignments_one_active_mr")
+      .on(t.areaId)
       .where(sql`unassigned_at IS NULL`),
-    index("micro_area_assignments_active_mr_idx")
+    index("area_assignments_active_mr_idx")
       .on(t.mrUserId)
       .where(sql`unassigned_at IS NULL`),
     check(
-      "micro_area_assignments_unassign_consistency",
+      "area_assignments_unassign_consistency",
       sql`(unassigned_at IS NULL) = (unassigned_by IS NULL) AND (unassigned_at IS NULL OR unassigned_at >= assigned_at)`,
     ),
   ],
 ).enableRLS();
 
+/** Splitting Area 01 into 01A / 01B moves the selected micro_area_ids to the new Area on approval. */
 export const territorySplitRequests = pgTable(
   "territory_split_requests",
   {
     id: uuid("id").primaryKey().defaultRandom(),
-    sourceMicroAreaId: uuid("source_micro_area_id")
+    sourceAreaId: uuid("source_area_id")
       .notNull()
-      .references(() => microAreas.id),
+      .references(() => areas.id),
     requestedBy: uuid("requested_by")
       .notNull()
       .references(() => users.id),
-    subLocalityIds: uuid("sub_locality_ids").array().notNull(),
+    microAreaIds: uuid("micro_area_ids").array().notNull(),
     proposedSourceCode: text("proposed_source_code").notNull(),
     proposedNewCode: text("proposed_new_code").notNull(),
-    newMicroAreaName: text("new_micro_area_name").notNull(),
+    newAreaName: text("new_area_name").notNull(),
     status: approvalDecisionEnum("status").notNull().default("PENDING"),
     reviewedBy: uuid("reviewed_by").references(() => users.id),
     reviewedAt: timestamptz("reviewed_at"),
     rejectionReason: text("rejection_reason"),
-    newMicroAreaId: uuid("new_micro_area_id").references(() => microAreas.id),
+    newAreaId: uuid("new_area_id").references(() => areas.id),
     createdAt: createdAt(),
   },
   (t) => [
     uniqueIndex("territory_split_requests_one_pending")
-      .on(t.sourceMicroAreaId)
+      .on(t.sourceAreaId)
       .where(sql`status = 'PENDING'`),
-    check("territory_split_requests_has_sub_localities", sql`cardinality(sub_locality_ids) >= 1`),
+    check("territory_split_requests_has_micro_areas", sql`cardinality(micro_area_ids) >= 1`),
     check(
       "territory_split_requests_review_consistency",
       sql`(status = 'PENDING') = (reviewed_at IS NULL) AND (reviewed_at IS NULL) = (reviewed_by IS NULL)`,
     ),
     check(
       "territory_split_requests_approved_has_target",
-      sql`status <> 'APPROVED' OR new_micro_area_id IS NOT NULL`,
+      sql`status <> 'APPROVED' OR new_area_id IS NOT NULL`,
     ),
   ],
 ).enableRLS();
@@ -420,10 +458,10 @@ export const doctors = pgTable(
     sharedPinDoctorId: uuid("shared_pin_doctor_id").references((): AnyPgColumn => doctors.id, {
       onDelete: "set null",
     }),
-    // Territory is derived via sub_localities.micro_area_id, so a split moves doctors with their block.
-    subLocalityId: uuid("sub_locality_id")
+    // Territory is derived via micro_areas.area_id, so a split moves doctors with their block.
+    microAreaId: uuid("micro_area_id")
       .notNull()
-      .references(() => subLocalities.id, { onDelete: "restrict" }),
+      .references(() => microAreas.id, { onDelete: "restrict" }),
     address: text("address"),
     ...pinColumns(),
     status: entityStatusEnum("status").notNull().default("PENDING_APPROVAL"),
@@ -439,7 +477,7 @@ export const doctors = pgTable(
   },
   (t) => [
     index("doctors_location_gist").using("gist", t.location),
-    index("doctors_sub_locality_status_idx").on(t.subLocalityId, t.status),
+    index("doctors_micro_area_status_idx").on(t.microAreaId, t.status),
     index("doctors_created_by_idx").on(t.createdBy),
     index("doctors_shared_pin_idx").on(t.sharedPinDoctorId),
     ...pinChecks("doctors"),
@@ -472,10 +510,10 @@ export const chemists = pgTable(
     linkedDoctorId: uuid("linked_doctor_id").references(() => doctors.id, {
       onDelete: "set null",
     }),
-    // Territory is derived via sub_localities.micro_area_id, so a split moves chemists with their block.
-    subLocalityId: uuid("sub_locality_id")
+    // Territory is derived via micro_areas.area_id, so a split moves chemists with their block.
+    microAreaId: uuid("micro_area_id")
       .notNull()
-      .references(() => subLocalities.id, { onDelete: "restrict" }),
+      .references(() => microAreas.id, { onDelete: "restrict" }),
     address: text("address"),
     ...pinColumns(),
     status: entityStatusEnum("status").notNull().default("PENDING_APPROVAL"),
@@ -491,7 +529,7 @@ export const chemists = pgTable(
   },
   (t) => [
     index("chemists_location_gist").using("gist", t.location),
-    index("chemists_sub_locality_status_idx").on(t.subLocalityId, t.status),
+    index("chemists_micro_area_status_idx").on(t.microAreaId, t.status),
     index("chemists_created_by_idx").on(t.createdBy),
     index("chemists_linked_doctor_idx").on(t.linkedDoctorId),
     ...pinChecks("chemists"),

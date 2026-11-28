@@ -187,7 +187,7 @@ Because Express serves all users from a single Node.js event loop, these guardra
 
 - **Mandatory Cursor Pagination (Mobile & Web):** Every unbounded collection endpoint (Doctors, Chemists, Visits, Stockist Sales Lines, Alerts, Audit Logs, Approval Queues) must enforce cursor-based (keyset) pagination (`WHERE <sort_col> < :last_seen ORDER BY <sort_col> DESC LIMIT :limit`) and server-side `?search=` filtering — never full-table dumps.
 - **Strict Zod Caps:** Shared query validation in `packages/shared` enforces `limit` default = `50`, hard cap = `100` (`limit > 100` rejected with `400 Bad Request`).
-- **Bounded Exceptions:** Plain `LIMIT` / `OFFSET` is permitted strictly on structurally small lists (e.g., an ASM's MR roster or a Micro-Area's sub-localities). Single-day naturally bounded responses (morning prefetch, team live dots, 1-day MR GPS trail) are exempt.
+- **Bounded Exceptions:** Plain `LIMIT` / `OFFSET` is permitted strictly on structurally small lists (e.g., an ASM's MR roster or an Area's Micro-Areas). Single-day naturally bounded responses (morning prefetch, team live dots, 1-day MR GPS trail) are exempt.
 - **Streamed CEO Bulk Exports (HTTPS):** Require a bounded date range (max 365 days), stream rows in 500-row keyset chunks directly into the HTTP response stream (never buffered into one array or `JSON.stringify()`), and allow max 1 concurrent export server-wide.
 
 ### 6.2 Concrete Rate Limits (`express-rate-limit`, In-Memory)

@@ -38,7 +38,7 @@ export const API_ROLE_PRIVILEGES_SQL = `
   JOIN pg_roles AS g ON g.oid = a.grantee
   WHERE g.rolname = ANY($1::text[])`;
 
-/** The 31 tables declared in src/db/schema.ts. */
+/** The 32 tables declared in src/db/schema.ts. */
 export const EXPECTED_PUBLIC_TABLES: readonly string[] = (Object.values(schema) as unknown[])
   .filter((value): value is PgTable => is(value, PgTable))
   .map((table) => getTableConfig(table).name)
