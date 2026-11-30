@@ -4,6 +4,8 @@ import {
   CHEMIST_CODE_PATTERN,
   CONSENT_TYPES,
   DOCTOR_CODE_PATTERN,
+  DOCTOR_MATCH_CRITERIA,
+  DOCTOR_MATCH_STATUSES,
   EMPLOYEE_CODE_PATTERN,
   INDIAN_MOBILE_PATTERN,
   DEVIATION_STATUSES,
@@ -102,6 +104,8 @@ export const piiAccessActionEnum = pgEnum("pii_access_action", PII_ACCESS_ACTION
 export const execQueryStatusEnum = pgEnum("exec_query_status", EXEC_QUERY_STATUSES);
 export const stockistUploadStatusEnum = pgEnum("stockist_upload_status", STOCKIST_UPLOAD_STATUSES);
 export const salesMatchStatusEnum = pgEnum("sales_match_status", SALES_MATCH_STATUSES);
+export const doctorMatchCriteriaEnum = pgEnum("doctor_match_criteria", DOCTOR_MATCH_CRITERIA);
+export const doctorMatchStatusEnum = pgEnum("doctor_match_status", DOCTOR_MATCH_STATUSES);
 
 /* -------------------------------------------------------------------------- */
 /* Column helpers                                                             */
@@ -444,14 +448,14 @@ export const doctors = pgTable(
   "doctors",
   {
     id: uuid("id").primaryKey().defaultRandom(),
-    // Trigger-assigned and immutable (migration 0002); inserts send DEFAULT so the trigger fills it.
-    code: text("code")
-      .notNull()
-      .unique()
-      .$defaultFn(() => sql`DEFAULT`),
+    // NULL until approval: a trigger stamps DHC26HCPA… on the first transition to ACTIVE (never on INSERT
+    // as pending, never on REJECTED, so no sequence number is burned) and it is immutable afterwards.
+    code: text("code").unique(),
     fullName: text("full_name").notNull(),
     phone: text("phone"),
+    email: text("email"),
     specialty: text("specialty"),
+    qualification: text("qualification"),
     category: doctorCategoryEnum("category"),
     facilityType: facilityTypeEnum("facility_type").notNull(),
     // Doctors joining a Main Gate share that gate's pin, dwell timer, and watermark.
@@ -463,8 +467,17 @@ export const doctors = pgTable(
       .notNull()
       .references(() => microAreas.id, { onDelete: "restrict" }),
     address: text("address"),
+    clinicName: text("clinic_name"),
+    timings: text("timings"),
+    dateOfBirth: date("date_of_birth"),
+    medicalRegNumber: text("medical_reg_number"),
+    // Hidden background link between confirmed multi-clinic rows of one person (RBM decision). No
+    // request-path role holds any privilege on this column, so MR / ASM never see it.
+    identityGroupId: uuid("identity_group_id"),
     ...pinColumns(),
     status: entityStatusEnum("status").notNull().default("PENDING_APPROVAL"),
+    // Stamped by trigger from users.role at INSERT; decides who approves (MR -> ASM, ASM -> RBM).
+    submittedByRole: userRoleEnum("submitted_by_role").notNull(),
     createdBy: uuid("created_by")
       .notNull()
       .references(() => users.id),
@@ -472,6 +485,16 @@ export const doctors = pgTable(
     approvedAt: timestamptz("approved_at"),
     rejectionReason: text("rejection_reason"),
     totalVisitCount: integer("total_visit_count").notNull().default(0),
+    // Generated: the canonical forms every duplicate guard and the same-RBM matcher compare.
+    normalizedName: text("normalized_name").generatedAlwaysAs(
+      sql`btrim(regexp_replace(regexp_replace(lower(btrim(full_name)), '^(dr|doctor)[. ]+', ''), '[^[:alnum:]]+', ' ', 'g'))`,
+    ),
+    normalizedClinicName: text("normalized_clinic_name").generatedAlwaysAs(
+      sql`btrim(regexp_replace(lower(clinic_name), '[^[:alnum:]]+', ' ', 'g'))`,
+    ),
+    normalizedRegNumber: text("normalized_reg_number").generatedAlwaysAs(
+      sql`upper(regexp_replace(medical_reg_number, '[^[:alnum:]]', '', 'g'))`,
+    ),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -480,9 +503,28 @@ export const doctors = pgTable(
     index("doctors_micro_area_status_idx").on(t.microAreaId, t.status),
     index("doctors_created_by_idx").on(t.createdBy),
     index("doctors_shared_pin_idx").on(t.sharedPinDoctorId),
+    // Same-clinic duplicate guards (REJECTED rows free the slot).
+    uniqueIndex("doctors_micro_area_name_clinic_key")
+      .on(t.microAreaId, t.normalizedName, t.normalizedClinicName)
+      .where(sql`status <> 'REJECTED' AND normalized_clinic_name IS NOT NULL`),
+    uniqueIndex("doctors_micro_area_name_reg_key")
+      .on(t.microAreaId, t.normalizedName, t.normalizedRegNumber)
+      .where(sql`status <> 'REJECTED' AND normalized_reg_number IS NOT NULL`),
+    uniqueIndex("doctors_micro_area_name_dob_key")
+      .on(t.microAreaId, t.normalizedName, t.dateOfBirth)
+      .where(sql`status <> 'REJECTED' AND date_of_birth IS NOT NULL`),
+    index("doctors_normalized_name_idx").on(t.normalizedName).where(sql`status <> 'REJECTED'`),
+    index("doctors_identity_group_idx").on(t.identityGroupId).where(sql`identity_group_id IS NOT NULL`),
+    index("doctors_status_created_by_idx").on(t.status, t.createdBy),
     ...pinChecks("doctors"),
     check("doctors_total_visit_count_non_negative", sql`total_visit_count >= 0`),
     check("doctors_code_format", sql`code ~ '${sql.raw(DOCTOR_CODE_PATTERN)}'`),
+    // Approval-time stamping: a code exists exactly while the row is ACTIVE or INACTIVE.
+    check("doctors_code_matches_status", sql`(status::text IN ('ACTIVE', 'INACTIVE')) = (code IS NOT NULL)`),
+    check(
+      "doctors_dob_range",
+      sql`date_of_birth IS NULL OR date_of_birth BETWEEN DATE '1900-01-01' AND DATE '2100-01-01'`,
+    ),
     check(
       "doctors_shared_pin_is_main_gate",
       sql`shared_pin_doctor_id IS NULL OR (facility_type = 'MAIN_GATE' AND shared_pin_doctor_id <> id)`,
@@ -499,14 +541,12 @@ export const chemists = pgTable(
   "chemists",
   {
     id: uuid("id").primaryKey().defaultRandom(),
-    // Trigger-assigned and immutable (migration 0002); inserts send DEFAULT so the trigger fills it.
-    code: text("code")
-      .notNull()
-      .unique()
-      .$defaultFn(() => sql`DEFAULT`),
+    // NULL until approval; stamped on the first transition to ACTIVE, immutable afterwards (see doctors.code).
+    code: text("code").unique(),
     name: text("name").notNull(),
     ownerName: text("owner_name"),
     phone: text("phone"),
+    email: text("email"),
     linkedDoctorId: uuid("linked_doctor_id").references(() => doctors.id, {
       onDelete: "set null",
     }),
@@ -515,8 +555,12 @@ export const chemists = pgTable(
       .notNull()
       .references(() => microAreas.id, { onDelete: "restrict" }),
     address: text("address"),
+    timings: text("timings"),
+    // Upper-cased and trimmed; unique across non-rejected chemists.
+    drugLicenseNumber: text("drug_license_number"),
     ...pinColumns(),
     status: entityStatusEnum("status").notNull().default("PENDING_APPROVAL"),
+    submittedByRole: userRoleEnum("submitted_by_role").notNull(),
     createdBy: uuid("created_by")
       .notNull()
       .references(() => users.id),
@@ -524,6 +568,9 @@ export const chemists = pgTable(
     approvedAt: timestamptz("approved_at"),
     rejectionReason: text("rejection_reason"),
     totalVisitCount: integer("total_visit_count").notNull().default(0),
+    normalizedName: text("normalized_name").generatedAlwaysAs(
+      sql`btrim(regexp_replace(lower(name), '[^[:alnum:]]+', ' ', 'g'))`,
+    ),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -532,9 +579,21 @@ export const chemists = pgTable(
     index("chemists_micro_area_status_idx").on(t.microAreaId, t.status),
     index("chemists_created_by_idx").on(t.createdBy),
     index("chemists_linked_doctor_idx").on(t.linkedDoctorId),
+    uniqueIndex("chemists_micro_area_name_key")
+      .on(t.microAreaId, t.normalizedName)
+      .where(sql`status <> 'REJECTED'`),
+    uniqueIndex("chemists_drug_license_key")
+      .on(sql`(upper(btrim(drug_license_number)))`)
+      .where(sql`status <> 'REJECTED' AND drug_license_number IS NOT NULL`),
+    index("chemists_status_created_by_idx").on(t.status, t.createdBy),
     ...pinChecks("chemists"),
     check("chemists_total_visit_count_non_negative", sql`total_visit_count >= 0`),
     check("chemists_code_format", sql`code ~ '${sql.raw(CHEMIST_CODE_PATTERN)}'`),
+    check("chemists_code_matches_status", sql`(status::text IN ('ACTIVE', 'INACTIVE')) = (code IS NOT NULL)`),
+    check(
+      "chemists_drug_license_format",
+      sql`drug_license_number IS NULL OR (drug_license_number = upper(btrim(drug_license_number)) AND length(drug_license_number) BETWEEN 3 AND 40)`,
+    ),
     check(
       "chemists_active_is_approved",
       sql`status <> 'ACTIVE' OR (approved_by IS NOT NULL AND approved_at IS NOT NULL)`,
@@ -563,6 +622,68 @@ export const entityApprovalLogs = pgTable(
     index("entity_approval_logs_doctor_idx").on(t.doctorId, t.createdAt),
     index("entity_approval_logs_chemist_idx").on(t.chemistId, t.createdAt),
     exactlyOneTarget("entity_approval_logs"),
+  ],
+).enableRLS();
+
+/**
+ * Same-RBM multi-clinic review (migration 0009). Rows exist only between doctors in Regions held by
+ * one RBM; canonical order (doctor_a_id < doctor_b_id) makes the pair unique regardless of direction.
+ * Readable by the owning RBM and, read-only, by their Senior Manager and the CEO; never by MR / ASM.
+ */
+export const doctorMatchReviews = pgTable(
+  "doctor_match_reviews",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    rbmId: uuid("rbm_id")
+      .notNull()
+      .references(() => users.id),
+    doctorAId: uuid("doctor_a_id")
+      .notNull()
+      .references(() => doctors.id, { onDelete: "cascade" }),
+    doctorBId: uuid("doctor_b_id")
+      .notNull()
+      .references(() => doctors.id, { onDelete: "cascade" }),
+    matchCriteria: doctorMatchCriteriaEnum("match_criteria").notNull(),
+    status: doctorMatchStatusEnum("status").notNull().default("PENDING"),
+    decidedBy: uuid("decided_by").references(() => users.id),
+    decidedAt: timestamptz("decided_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique("doctor_match_reviews_pair_key").on(t.doctorAId, t.doctorBId),
+    index("doctor_match_reviews_rbm_idx").on(t.rbmId, t.status, t.createdAt.desc(), t.id.desc()),
+    index("doctor_match_reviews_doctor_b_idx").on(t.doctorBId),
+    check("doctor_match_reviews_canonical_order", sql`doctor_a_id < doctor_b_id`),
+    check(
+      "doctor_match_reviews_decision_consistency",
+      sql`(status = 'PENDING') = (decided_by IS NULL AND decided_at IS NULL)`,
+    ),
+  ],
+).enableRLS();
+
+/**
+ * In-app notifications. Each user reads and marks read only their own rows; rows are written by
+ * SECURITY DEFINER triggers and app_admin (never by a client-supplied recipient).
+ */
+export const notifications = pgTable(
+  "notifications",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    type: text("type").notNull(),
+    title: text("title").notNull(),
+    body: text("body").notNull(),
+    metadata: jsonb("metadata").notNull().default(sql`'{}'::jsonb`),
+    readAt: timestamptz("read_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("notifications_user_created_idx").on(t.userId, t.createdAt.desc(), t.id.desc()),
+    index("notifications_user_unread_idx").on(t.userId).where(sql`read_at IS NULL`),
+    check("notifications_type_format", sql`type ~ '^[A-Z][A-Z_]*$'`),
+    check("notifications_metadata_is_object", sql`jsonb_typeof(metadata) = 'object'`),
   ],
 ).enableRLS();
 

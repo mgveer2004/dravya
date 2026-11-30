@@ -20,7 +20,17 @@ export const VISIT_STATUSES = [
 export const VisitStatusSchema = z.enum(VISIT_STATUSES);
 export type VisitStatus = z.infer<typeof VisitStatusSchema>;
 
-export const ENTITY_STATUSES = ["PENDING_APPROVAL", "ACTIVE", "REJECTED"] as const;
+/**
+ * Order matches the Postgres enum (drizzle/0009 appends the last two). Permanent codes exist only
+ * for ACTIVE / INACTIVE rows; PENDING_APPROVAL, PIN_REDROP_REQUIRED and REJECTED rows have code NULL.
+ */
+export const ENTITY_STATUSES = [
+  "PENDING_APPROVAL",
+  "ACTIVE",
+  "REJECTED",
+  "PIN_REDROP_REQUIRED",
+  "INACTIVE",
+] as const;
 export const EntityStatusSchema = z.enum(ENTITY_STATUSES);
 export type EntityStatus = z.infer<typeof EntityStatusSchema>;
 
@@ -66,6 +76,9 @@ export const ENTITY_APPROVAL_ACTIONS = [
   "CHEMIST_RELINKED",
   "APPROVED",
   "REJECTED",
+  "PIN_REDROP_REQUESTED",
+  "STATUS_CHANGED",
+  "RELOCATED",
 ] as const;
 export const EntityApprovalActionSchema = z.enum(ENTITY_APPROVAL_ACTIONS);
 export type EntityApprovalAction = z.infer<typeof EntityApprovalActionSchema>;

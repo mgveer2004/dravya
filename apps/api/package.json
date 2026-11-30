@@ -18,6 +18,7 @@
     "db:seed": "tsx src/db/seed.ts",
     "db:audit": "tsx src/db/audit.ts",
     "seed:ceo": "tsx src/db/seed-ceo.ts",
+    "relocate-entity": "tsx src/db/relocate-entity.ts",
     "test": "tsx --test \"test/**/*.test.ts\""
   },
   "dependencies": {

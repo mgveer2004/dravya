@@ -38,7 +38,7 @@ export const API_ROLE_PRIVILEGES_SQL = `
   JOIN pg_roles AS g ON g.oid = a.grantee
   WHERE g.rolname = ANY($1::text[])`;
 
-/** The 32 tables declared in src/db/schema.ts. */
+/** The 34 tables declared in src/db/schema.ts. */
 export const EXPECTED_PUBLIC_TABLES: readonly string[] = (Object.values(schema) as unknown[])
   .filter((value): value is PgTable => is(value, PgTable))
   .map((table) => getTableConfig(table).name)
@@ -104,6 +104,16 @@ export async function bootCheck({ db, probeTls }: BootCheckOptions): Promise<voi
       const sample = grants.slice(0, 5).map((g) => `${g.grantee} ${g.privilege} on ${g.kind} ${g.object}`);
       failures.push(`Supabase API roles hold ${grants.length} privilege(s), e.g. ${sample.join("; ")}`);
     }
+
+    // The approval workflow's anti-collusion locks live in triggers; without them an ASM could rename an
+    // approved doctor or move its pin. Refuse to serve if they are missing or disabled.
+    const { rows: guards } = await client.query<{ tgname: string }>(
+      `SELECT tgname FROM pg_trigger
+       WHERE NOT tgisinternal AND tgenabled = 'O'
+         AND tgname IN ('doctors_guard_update', 'chemists_guard_update', 'doctors_assign_code', 'chemists_assign_code',
+                        'doctors_code_immutable', 'chemists_code_immutable')`,
+    );
+    if (guards.length !== 6) failures.push(`entity guard / code triggers missing or disabled (found ${guards.length} of 6)`);
   } finally {
     client.release();
   }

@@ -9,7 +9,7 @@ import { pgConnectionParams } from "./connection.ts";
 
 const APP_ROLES = ["app_request", "app_import_matcher", "app_reporting", "app_admin"] as const;
 const API_ROLES = ["anon", "authenticated", "service_role"] as const;
-const EXPECTED_PUBLIC_TABLES = 32;
+const EXPECTED_PUBLIC_TABLES = 34;
 
 interface CheckResult {
   check: string;
@@ -323,14 +323,72 @@ async function main(): Promise<void> {
         AND (c.relname, a.attname) IN (('doctors', 'code'), ('chemists', 'code'), ('users', 'employee_code'))
       ORDER BY 1`);
     const byCol = Object.fromEntries(codeColumns.map((c) => [c.col, c]));
+    // Migration 0009: entity codes are stamped at approval. NULL while pending / pin re-drop / rejected,
+    // NOT NULL (and, being UNIQUE and immutable, never reused) once ACTIVE or INACTIVE.
+    const codeChecks = await rows<{ conname: string; def: string }>(`
+      SELECT conname, pg_get_constraintdef(oid) AS def FROM pg_constraint
+      WHERE contype = 'c' AND conname IN ('doctors_code_matches_status', 'chemists_code_matches_status')
+      ORDER BY conname`);
     record(
-      "codes: doctors/chemists.code NOT NULL UNIQUE; users.employee_code nullable UNIQUE",
-      byCol["chemists.code"]?.not_null === true &&
-        byCol["doctors.code"]?.not_null === true &&
+      "codes: doctors/chemists.code nullable UNIQUE, NOT NULL exactly when ACTIVE/INACTIVE (CHECK); users.employee_code nullable UNIQUE",
+      byCol["chemists.code"]?.not_null === false &&
+        byCol["doctors.code"]?.not_null === false &&
         byCol["users.employee_code"]?.not_null === false &&
         codeColumns.length === 3 &&
-        codeColumns.every((c) => c.is_unique),
-      codeColumns,
+        codeColumns.every((c) => c.is_unique) &&
+        codeChecks.length === 2 &&
+        codeChecks.every((c) => c.def.includes("ACTIVE") && c.def.includes("INACTIVE") && c.def.includes("code IS NOT NULL")),
+      { codeColumns, codeChecks },
+    );
+    const entityTriggers = await rows<{ tgname: string }>(`
+      SELECT tgname FROM pg_trigger
+      WHERE NOT tgisinternal AND tgenabled = 'O' AND tgname IN (
+        'doctors_stamp_submitter', 'chemists_stamp_submitter', 'doctors_guard_update', 'chemists_guard_update',
+        'doctors_notify_event', 'chemists_notify_event', 'doctors_detect_matches')
+      ORDER BY tgname`);
+    record(
+      "entities: submitter stamp + anti-collusion guard + notify triggers on doctors/chemists, same-RBM match trigger on doctors",
+      entityTriggers.length === 7,
+      entityTriggers.map((t) => t.tgname),
+    );
+    const entityFunctions = await rows<{ proname: string; secdef: boolean; config: string[] | null; public_exec: boolean }>(`
+      SELECT p.proname, p.prosecdef AS secdef, p.proconfig AS config,
+             has_function_privilege('public', p.oid, 'EXECUTE') AS public_exec
+      FROM pg_proc AS p JOIN pg_namespace AS n ON n.oid = p.pronamespace
+      WHERE (n.nspname = 'app_private' AND p.proname IN (
+              'assign_entity_code', 'reject_entity_code_change', 'stamp_entity_submitter', 'guard_entity_update',
+              'notify_entity_event', 'detect_doctor_matches'))
+         OR (n.nspname = 'app' AND p.proname = 'decide_doctor_match')
+      ORDER BY p.proname`);
+    const definerFunctions = new Set(["stamp_entity_submitter", "notify_entity_event", "detect_doctor_matches", "decide_doctor_match"]);
+    record(
+      "entity functions: 7 present, pinned search_path, no PUBLIC execute, SECURITY DEFINER only for submitter/notify/match/decide (guard + code triggers run as the caller)",
+      entityFunctions.length === 7 &&
+        entityFunctions.every(
+          (f) =>
+            !f.public_exec &&
+            (f.config ?? []).some((c) => c.startsWith("search_path=")) &&
+            f.secdef === definerFunctions.has(f.proname),
+        ),
+      entityFunctions,
+    );
+    const [entityPrivs] = await rows<Record<"identity_leak" | "locked_write" | "delete_or_forge", boolean>>(`
+      SELECT (SELECT bool_or(has_column_privilege(r, 'public.doctors', 'identity_group_id', p))
+              FROM unnest(ARRAY['app_request', 'app_import_matcher', 'app_reporting']) AS r,
+                   unnest(ARRAY['SELECT', 'INSERT', 'UPDATE']) AS p) AS identity_leak,
+             (SELECT bool_or(has_column_privilege('app_request', t, c, 'UPDATE') OR has_column_privilege('app_request', t, c, 'INSERT'))
+              FROM (VALUES ('public.doctors', 'code'), ('public.chemists', 'code'),
+                           ('public.doctors', 'total_visit_count'), ('public.chemists', 'total_visit_count'),
+                           ('public.doctors', 'submitted_by_role'), ('public.chemists', 'submitted_by_role')) AS v(t, c)) AS locked_write,
+             has_table_privilege('app_request', 'public.doctors', 'DELETE')
+               OR has_table_privilege('app_request', 'public.chemists', 'DELETE')
+               OR has_table_privilege('app_request', 'public.notifications', 'INSERT')
+               OR has_table_privilege('app_request', 'public.doctor_match_reviews', 'INSERT')
+               OR has_table_privilege('app_request', 'public.doctor_match_reviews', 'UPDATE') AS delete_or_forge`);
+    record(
+      "entities: identity_group_id unreachable on the request path; code / visit count / submitter not writable; no DELETE; notifications and match reviews not client-writable",
+      !!entityPrivs && !entityPrivs.identity_leak && !entityPrivs.locked_write && !entityPrivs.delete_or_forge,
+      entityPrivs,
     );
     const codeTriggers = await rows<{ tgname: string }>(`
       SELECT tgname FROM pg_trigger
