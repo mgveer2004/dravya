@@ -87,7 +87,8 @@ export const ROUTE_PLAN_STATUSES = ["DRAFT", "PUBLISHED"] as const;
 export const RoutePlanStatusSchema = z.enum(ROUTE_PLAN_STATUSES);
 export type RoutePlanStatus = z.infer<typeof RoutePlanStatusSchema>;
 
-export const ROUTE_DAY_TYPES = ["WORKDAY", "LEAVE"] as const;
+/** Only `WORKDAY` carries stops and can be started. Sunday is off by default (no plan) but may be planned as a `WORKDAY`. */
+export const ROUTE_DAY_TYPES = ["WORKDAY", "LEAVE", "HOLIDAY", "TRAINING"] as const;
 export const RouteDayTypeSchema = z.enum(ROUTE_DAY_TYPES);
 export type RouteDayType = z.infer<typeof RouteDayTypeSchema>;
 

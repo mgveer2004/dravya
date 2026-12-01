@@ -766,6 +766,8 @@ export const routePlanStops = pgTable(
     updatedAt: updatedAt(),
   },
   (t) => [
+    // Migration 0010 makes this DEFERRABLE INITIALLY IMMEDIATE (drizzle cannot express it) so a reorder
+    // can swap positions: SET CONSTRAINTS route_plan_stops_plan_sequence_key DEFERRED inside the transaction.
     unique("route_plan_stops_plan_sequence_key").on(t.routePlanId, t.sequence),
     index("route_plan_stops_unapproved_idx")
       .on(t.routePlanId)

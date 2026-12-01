@@ -114,6 +114,18 @@ export async function bootCheck({ db, probeTls }: BootCheckOptions): Promise<voi
                         'doctors_code_immutable', 'chemists_code_immutable')`,
     );
     if (guards.length !== 6) failures.push(`entity guard / code triggers missing or disabled (found ${guards.length} of 6)`);
+
+    // Route planning rules the policies cannot express: the midnight-IST ASM cutoff, ACTIVE-in-MR-Area targets,
+    // navigation only on the route date, and visit-number-correct frozen questionnaires (migration 0010).
+    const { rows: routeGuards } = await client.query<{ tgname: string }>(
+      `SELECT tgname FROM pg_trigger
+       WHERE NOT tgisinternal AND tgenabled = 'O'
+         AND tgname IN ('route_plans_guard', 'route_plan_stops_guard', 'route_stop_targets_guard',
+                        'questionnaire_instances_guard')`,
+    );
+    if (routeGuards.length !== 4) {
+      failures.push(`route planning guard triggers missing or disabled (found ${routeGuards.length} of 4)`);
+    }
   } finally {
     client.release();
   }

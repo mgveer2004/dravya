@@ -26,6 +26,17 @@ export function translateDbError(err: unknown, map: Readonly<Record<string, Http
   return err;
 }
 
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Keyset cursors are the id of the last row of the previous page; anything else is a clean 400. */
+export function uuidCursor(cursor: string | undefined): string | null {
+  if (cursor === undefined) return null;
+  if (!UUID_PATTERN.test(cursor)) {
+    throw new HttpError(400, "VALIDATION_ERROR", [{ path: "cursor", message: "Invalid cursor" }]);
+  }
+  return cursor;
+}
+
 /** Serializes writers that derive a value from existing rows (next Area sequence, next ZONE n). */
 export async function lockKey(client: DbClient, key: string): Promise<void> {
   await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [key]);

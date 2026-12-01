@@ -418,6 +418,81 @@ async function main(): Promise<void> {
       codePrivs,
     );
 
+    // 6b. Route planning rules (migration 0010).
+    const routeGuardTriggers = await rows<{ tgname: string }>(`
+      SELECT tgname FROM pg_trigger
+      WHERE NOT tgisinternal AND tgenabled = 'O' AND tgname IN (
+        'route_plans_guard', 'route_plan_stops_guard', 'route_stop_targets_guard', 'questionnaire_instances_guard')
+      ORDER BY tgname`);
+    record(
+      "routes: midnight-IST cutoff, MR-Area target, navigation-date and frozen-questionnaire guard triggers enabled",
+      routeGuardTriggers.length === 4,
+      routeGuardTriggers.map((t) => t.tgname),
+    );
+    const routeGuardFunctions = await rows<{ proname: string; secdef: boolean; config: string[] | null; public_exec: boolean }>(`
+      SELECT p.proname, p.prosecdef AS secdef, p.proconfig AS config,
+             has_function_privilege('public', p.oid, 'EXECUTE') AS public_exec
+      FROM pg_proc AS p JOIN pg_namespace AS n ON n.oid = p.pronamespace
+      WHERE n.nspname = 'app_private' AND p.proname IN (
+        'route_plans_guard', 'route_plan_stops_guard', 'route_stop_targets_guard', 'questionnaire_instances_guard')`);
+    record(
+      "route guards: SECURITY INVOKER, pinned search_path, no PUBLIC execute",
+      routeGuardFunctions.length === 4 &&
+        routeGuardFunctions.every(
+          (f) => !f.secdef && !f.public_exec && (f.config ?? []).some((c) => c.startsWith("search_path=")),
+        ),
+      routeGuardFunctions,
+    );
+    const [routeShape] = await rows<{ day_types: string[]; sunday_check_absent: boolean; sequence_deferrable: boolean }>(`
+      SELECT (SELECT array_agg(e.enumlabel::text ORDER BY e.enumsortorder) FROM pg_enum AS e
+              WHERE e.enumtypid = 'public.route_day_type'::regtype) AS day_types,
+             NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.route_plans'::regclass
+                           AND conname = 'route_plans_sunday_off') AS sunday_check_absent,
+             EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.route_plan_stops'::regclass
+                       AND conname = 'route_plan_stops_plan_sequence_key' AND contype = 'u'
+                       AND condeferrable AND NOT condeferred) AS sequence_deferrable`);
+    record(
+      "routes: day types WORKDAY/LEAVE/HOLIDAY/TRAINING, no Sunday-off CHECK (Sunday WORKDAY allowed when planned), stop sequence DEFERRABLE",
+      !!routeShape &&
+        ["WORKDAY", "LEAVE", "HOLIDAY", "TRAINING"].every((d) => routeShape.day_types.includes(d)) &&
+        routeShape.sunday_check_absent &&
+        routeShape.sequence_deferrable,
+      routeShape,
+    );
+    // An MR's own submissions are readable only while the Micro-Area is in a currently assigned Area.
+    const entitySelectPolicies = await rows<{ tablename: string; policyname: string; qual: string | null }>(`
+      SELECT tablename, policyname, qual FROM pg_policies
+      WHERE schemaname = 'public' AND policyname IN ('doctors_request_select', 'chemists_request_select')
+      ORDER BY tablename`);
+    record(
+      "entities: doctors/chemists SELECT gates an MR's own submissions on a currently assigned Area (my_micro_area_ids), not on created_by alone",
+      entitySelectPolicies.length === 2 &&
+        entitySelectPolicies.every((p) => {
+          const qual = p.qual ?? "";
+          return (
+            qual.includes("my_subtree_user_ids") &&
+            qual.includes("current_app_role") &&
+            qual.includes("'MR'") &&
+            (qual.match(/my_micro_area_ids/g) ?? []).length >= 2
+          );
+        }),
+      entitySelectPolicies.map((p) => p.policyname),
+    );
+    const [plannerPolicy] = await rows<{ policies: number; self_only: boolean; other_grantees: number }>(`
+      SELECT (SELECT count(*)::int FROM pg_policies WHERE schemaname = 'public' AND tablename = 'user_calendar_events') AS policies,
+             (SELECT bool_and(cmd = 'ALL' AND roles = '{app_request}'
+                              AND qual LIKE '%user_id%current_user_id%'
+                              AND with_check LIKE '%user_id%current_user_id%')
+              FROM pg_policies WHERE schemaname = 'public' AND tablename = 'user_calendar_events') AS self_only,
+             (SELECT count(*)::int
+              FROM unnest(ARRAY['app_import_matcher', 'app_reporting', 'app_admin']) AS r
+              WHERE has_table_privilege(r, 'public.user_calendar_events', 'SELECT')) AS other_grantees`);
+    record(
+      "my planner: user_calendar_events has one self-only policy on app_request and no other grantee",
+      !!plannerPolicy && plannerPolicy.policies === 1 && plannerPolicy.self_only === true && plannerPolicy.other_grantees === 0,
+      plannerPolicy,
+    );
+
     // 7. Session bootstrap works live and fails closed.
     const sessionErr = await probe("SELECT app.begin_session($1, 'MR')", ["00000000-0000-4000-8000-000000000000"]);
     record("app.begin_session rejects unknown users with USER_EXITED", sessionErr === "USER_EXITED", sessionErr);

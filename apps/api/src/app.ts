@@ -19,8 +19,10 @@ import { geographyRoutes } from "./routes/geography.ts";
 import { healthRoutes, type Readiness } from "./routes/health.ts";
 import { microAreaRoutes } from "./routes/micro-areas.ts";
 import { mrAssignmentRoutes } from "./routes/mr-assignments.ts";
+import { myPlannerRoutes } from "./routes/my-planner.ts";
 import { notificationRoutes } from "./routes/notifications.ts";
 import { reportRoutes } from "./routes/reports.ts";
+import { routePlanRoutes } from "./routes/routes.ts";
 import { territorySplitRoutes } from "./routes/territory-splits.ts";
 import { userRoutes } from "./routes/users.ts";
 import { zoneRoutes } from "./routes/zones.ts";
@@ -80,6 +82,8 @@ export function createApp(deps: AppDeps): Express {
       ...approvalRoutes({ sessions: deps.sessions }),
       ...notificationRoutes({ sessions: deps.sessions }),
       ...reportRoutes({ sessions: deps.sessions }),
+      ...routePlanRoutes({ sessions: deps.sessions }),
+      ...myPlannerRoutes({ sessions: deps.sessions }),
     ],
     { jwt: deps.jwt, sessions: deps.sessions, authenticatedPerUser: rateLimits.authenticatedPerUser },
   );
