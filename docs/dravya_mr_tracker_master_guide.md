@@ -113,7 +113,7 @@ When an MR or ASM taps **Save Pin**, including an ASM re-drop:
 
 | Who saved it | Status | Who can visit it |
 | :--- | :--- | :--- |
-| MR | `PENDING_APPROVAL` | The creator can put it on today's route and visit it. Other MRs do not see it. |
+| MR | `PENDING_APPROVAL` | Not eligible for any route, including today's, until approved. Other MRs do not see it. |
 | ASM | `ACTIVE` immediately | Available on the master list. |
 
 The direct ASM has a **Pending Approvals** queue and can:
@@ -123,7 +123,7 @@ The direct ASM has a **Pending Approvals** queue and can:
 * Re-drop the pin. The ASM must be physically at the new location, and the new fix must be ≤ 20m. Remote pin edits are blocked. Pin edits belong to the direct ASM only.
 * Unlink a chemist and link the correct one. The system re-measures the distance.
 * **Approve.** Status becomes `ACTIVE`. The backend notifies the assigned RBM.
-* **Reject.** Status becomes `REJECTED`. The entity stays off the master list and cannot be added to a route. If it was still unresolved on the creator's route, it leaves that route and no Red Alert fires.
+* **Reject.** Status becomes `REJECTED`. The entity stays off the master list and cannot be added to a route.
 
 ### Facility types (doctors)
 
@@ -133,6 +133,11 @@ The direct ASM has a **Pending Approvals** queue and can:
 ### Chemists
 
 A chemist has no Front Door or Main Gate type. One shop is one pin.
+
+Every chemist also carries a customer lifecycle status:
+
+* **`customer_status`** (`NEW` | `EXISTING`). Required on creation. The ASM can edit it while approving the chemist.
+* **`converted_to_existing_at`** (timestamp, set when a chemist becomes `EXISTING`). In Phase 1 the ASM sets it manually with **Mark as Existing**. In Phase 2 it flips automatically on the chemist's first approved Stockist PDF bill.
 
 ### Linking
 
@@ -153,6 +158,10 @@ The MR sees the full day's route. Every stop that is not the active stop is a gr
 * A linked doctor + chemist stop arms **both** pins, each at the platform radius. Entering either circle marks the whole stop `ARRIVED`.
 * Neighbors stay disarmed, including a clinic 40m away.
 * The next stop's circle stays disarmed until every entity on the current stop is finished.
+
+**Ad-hoc additions.** On today's live route the MR may only append **`ACTIVE`** doctors or chemists inside their currently assigned Areas. `PENDING_APPROVAL` entities cannot be added.
+
+**Nightly cutoffs (`pg_cron`).** Unapproved ad-hoc visits auto-invalidate at **9:30 PM IST (`16:00 UTC`)**. Routes the MR never closed auto-close at **10:00 PM IST (`16:30 UTC`)**.
 
 A stop entity is finished only by one of these:
 
@@ -206,6 +215,8 @@ Submit uses the same Sniper Ping, watermark, timestamp, and time-on-site as a me
 
 Standing at a doctor's gate does not allow Did Not Meet for the chemist.
 
+**Section B (Shelf Stock Check)** is also available, as an optional section, on `DID_NOT_MEET` for Chemists and Dispensing Doctors (any doctor with zero linked chemists). The questionnaire (Section A) stays hidden on a Did Not Meet.
+
 ---
 
 ## 9. The Watermark
@@ -242,6 +253,12 @@ Each form submit fires a **10-second** high-accuracy Sniper Ping.
 
 A passed submit cancels the active yellow and red timers for that entity.
 
+**Backend GPS validation.** The same rules apply to a met visit and to a Did Not Meet submit, including when optional Section B (Shelf Stock Check) is filled in on either:
+
+* `ON_SITE` requires a Sniper Ping with accuracy `<= 20m` and distance `<= 50m`.
+* `SUBMITTED_VIA_WATERMARK`, or a watermarked `DID_NOT_MEET`, requires a watermark with accuracy `<= 20m`. It allows a missing Sniper Ping or one with accuracy worse than `20m`.
+* A sharp Sniper Ping (accuracy `<= 20m`) that is more than `50m` from the pin always hard-blocks, even when a valid watermark exists.
+
 ---
 
 ## 11. Alerts and Divert Reasons
@@ -265,6 +282,8 @@ The watch is per pin. On a linked stop, submitting the doctor and driving away d
 The yellow clock starts at `ARRIVED`, not when the modal opens.
 
 If the MR stays between 50m and 250m from the pin for **30 minutes** without finishing the entity, a Yellow Alert fires. The visit stays open. The MR is not diverted.
+
+The Yellow Alert (`YELLOW_ALERT`) syncs to the server through the unified `POST /api/sync/batch` endpoint like every other offline event.
 
 ### What cancels the yellow and red clocks
 
@@ -360,6 +379,9 @@ Every dot shows **last seen X min ago**. The tag is chosen in this order:
 | End of day | Unfinished visits labeled "Unfinished visit because the workday ended" (`EOD_AUTO_DIVERT`). |
 | Daily summary | 12 planned, 9 submitted, 1 Did Not Meet, 1 formal divert, 1 left without submit. |
 | Pending Approvals | New doctors and chemists waiting for Approve or Reject. |
+| Unanswered badge | A visit where the MR picked "Did not get answer" on 3 or 4 of the 5 questions shows a **3/5 Unanswered** or **4/5 Unanswered** warning badge. |
+| Shelf Stock Checked Today | A marker on any chemist or Dispensing Doctor where the MR completed the optional Shelf Stock Check (Section B) that day, on a met or Did Not Meet visit. |
+| Stock History | A **Stock History** tab on each Chemist and Dispensing Doctor profile, listing past shelf stock checks in chronological order. |
 | Joint Visit Day | Wednesday is marked for Rahul. His app shows the banner. No visit is stamped yet. |
 | Bell | "Rahul finished Dr. Sharma and Dr. Iyer. Joint visit?" 18 minutes left. |
 | Joint stamp | Yes. GPS 12m, 40m from the Main Gate pin. The coaching note is locked. |

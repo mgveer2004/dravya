@@ -558,6 +558,10 @@ export const chemists = pgTable(
     timings: text("timings"),
     // Upper-cased and trimmed; unique across non-rejected chemists.
     drugLicenseNumber: text("drug_license_number"),
+    // Customer lifecycle (migration 0011). The ASM may set it while approving or flip NEW -> EXISTING later
+    // ("Mark as Existing"); the chemists_customer_status trigger stamps converted_to_existing_at, never the client.
+    customerStatus: text("customer_status").notNull().default("NEW"),
+    convertedToExistingAt: timestamptz("converted_to_existing_at"),
     ...pinColumns(),
     status: entityStatusEnum("status").notNull().default("PENDING_APPROVAL"),
     submittedByRole: userRoleEnum("submitted_by_role").notNull(),
@@ -590,6 +594,11 @@ export const chemists = pgTable(
     check("chemists_total_visit_count_non_negative", sql`total_visit_count >= 0`),
     check("chemists_code_format", sql`code ~ '${sql.raw(CHEMIST_CODE_PATTERN)}'`),
     check("chemists_code_matches_status", sql`(status::text IN ('ACTIVE', 'INACTIVE')) = (code IS NOT NULL)`),
+    check("chemists_customer_status_domain", sql`customer_status IN ('NEW', 'EXISTING')`),
+    check(
+      "chemists_converted_matches_status",
+      sql`(customer_status = 'EXISTING') = (converted_to_existing_at IS NOT NULL)`,
+    ),
     check(
       "chemists_drug_license_format",
       sql`drug_license_number IS NULL OR (drug_license_number = upper(btrim(drug_license_number)) AND length(drug_license_number) BETWEEN 3 AND 40)`,
@@ -876,6 +885,8 @@ export const visits = pgTable(
   },
   (t) => [
     index("visits_mr_occurred_idx").on(t.mrUserId, t.occurredAt),
+    // Keyset listing across a subtree: ORDER BY occurred_at DESC, id DESC (migration 0011).
+    index("visits_occurred_id_idx").on(t.occurredAt.desc(), t.id.desc()),
     index("visits_stop_idx").on(t.routePlanStopId),
     index("visits_doctor_idx").on(t.doctorId, t.occurredAt),
     index("visits_chemist_idx").on(t.chemistId, t.occurredAt),
@@ -918,6 +929,56 @@ export const visits = pgTable(
     check(
       "visits_invalidated_consistency",
       sql`COALESCE(deviation_status = 'INVALIDATED', false) = (invalidated_at IS NOT NULL)`,
+    ),
+  ],
+).enableRLS();
+
+/**
+ * Shelf Stock Check master catalog (migration 0011). Read by every ACTIVE user (MRs prefetch it into
+ * `local_products`); written only by the CEO. Retired products are hidden via is_active, never deleted.
+ */
+export const products = pgTable(
+  "products",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    name: text("name").notNull(),
+    packaging: text("packaging").notNull(),
+    isActive: boolean("is_active").notNull().default(true),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [unique("products_name_packaging_key").on(t.name, t.packaging)],
+).enableRLS();
+
+/**
+ * Section B (Shelf Stock Check) rows of a closing visit: a met visit or a DID_NOT_MEET on a Chemist /
+ * Dispensing Doctor. Append-only; kept apart from `visits.pob_lines` (POB is an order, shelf stock is a count).
+ */
+export const visitStockChecks = pgTable(
+  "visit_stock_checks",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    visitId: uuid("visit_id")
+      .notNull()
+      .references(() => visits.id, { onDelete: "cascade" }),
+    doctorId: uuid("doctor_id").references(() => doctors.id, { onDelete: "cascade" }),
+    chemistId: uuid("chemist_id").references(() => chemists.id, { onDelete: "cascade" }),
+    productId: uuid("product_id")
+      .notNull()
+      .references(() => products.id, { onDelete: "restrict" }),
+    quantity: integer("quantity").notNull(),
+    occurredAt: timestamptz("occurred_at").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique("visit_stock_checks_visit_product_key").on(t.visitId, t.productId),
+    // Stock History tab: chronological shelf counts per chemist / dispensing doctor and product.
+    index("visit_stock_checks_chemist_idx").on(t.chemistId, t.productId, t.occurredAt),
+    index("visit_stock_checks_doctor_idx").on(t.doctorId, t.productId, t.occurredAt),
+    check("visit_stock_checks_quantity_positive", sql`quantity > 0`),
+    check(
+      "visit_stock_checks_exactly_one_party",
+      sql`(doctor_id IS NOT NULL AND chemist_id IS NULL) OR (chemist_id IS NOT NULL AND doctor_id IS NULL)`,
     ),
   ],
 ).enableRLS();
@@ -1126,6 +1187,8 @@ export const fieldAlerts = pgTable(
   (t) => [
     index("field_alerts_subject_occurred_idx").on(t.subjectUserId, t.occurredAt.desc()),
     index("field_alerts_type_occurred_idx").on(t.alertType, t.occurredAt.desc()),
+    // Keyset listing across a subtree: ORDER BY occurred_at DESC, id DESC (migration 0011).
+    index("field_alerts_occurred_id_idx").on(t.occurredAt.desc(), t.id.desc()),
     check(
       "field_alerts_visit_alert_has_target",
       sql`alert_type = 'DLP_INCIDENT' OR route_stop_target_id IS NOT NULL`,
@@ -1179,8 +1242,19 @@ export const jointVisitCards = pgTable(
       .nullsNotDistinct(),
     index("joint_visit_cards_asm_status_idx").on(t.asmUserId, t.status),
     index("joint_visit_cards_mr_idx").on(t.mrUserId, t.createdAt),
+    // Keyset listing of the ASM's bell: ORDER BY created_at DESC, id DESC (migration 0011).
+    index("joint_visit_cards_asm_created_idx").on(t.asmUserId, t.createdAt.desc(), t.id.desc()),
     exactlyOneTarget("joint_visit_cards"),
     check("joint_visit_cards_window_order", sql`window_expires_at > window_started_at`),
+    // Migration 0011: an expired card is never answered; a stamp always carries a real coaching note.
+    check(
+      "joint_visit_cards_expired_is_unanswered",
+      sql`status <> 'EXPIRED' OR (answered_at IS NULL AND coaching_note IS NULL AND asm_captured_at IS NULL AND answer_client_uuid IS NULL)`,
+    ),
+    check(
+      "joint_visit_cards_stamp_note_not_blank",
+      sql`status <> 'JOINT_VISIT' OR length(btrim(coaching_note)) > 0`,
+    ),
     check(
       "joint_visit_cards_pending_is_unanswered",
       sql`status <> 'PENDING' OR (answered_at IS NULL AND coaching_note IS NULL AND asm_captured_at IS NULL)`,

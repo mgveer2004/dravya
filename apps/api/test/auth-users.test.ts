@@ -136,8 +136,8 @@ describe("auth, kill-switch and 5-tier user management (PGlite)", () => {
   });
 
   describe("boot check and schema", () => {
-    it("passes on a freshly migrated database (34 tables, forced RLS, closed API roles)", async () => {
-      assert.equal(EXPECTED_PUBLIC_TABLES.length, 34);
+    it("passes on a freshly migrated database (36 tables, forced RLS, closed API roles)", async () => {
+      assert.equal(EXPECTED_PUBLIC_TABLES.length, 36);
       await bootCheck({ db: database.db });
     });
 

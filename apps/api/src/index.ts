@@ -6,6 +6,7 @@ import { bootCheck } from "./db/boot-check.ts";
 import { asDb, createRuntimePools, probeTls } from "./db/pool.ts";
 import { createSessions } from "./db/session.ts";
 import { logger } from "./logger.ts";
+import { createLiveHub } from "./realtime/live-hub.ts";
 import { createEmailService } from "./services/email.ts";
 import { attachWebSocketServer } from "./ws.ts";
 
@@ -40,23 +41,40 @@ if (email.mode === "dev_noop" && env.NODE_ENV === "production") {
 }
 
 let listening = false;
+let hydrated = false;
 let shuttingDown = false;
 
+const sessions = createSessions({ request: asDb(pools.request), admin: asDb(pools.admin) });
+const jwt = createJwtService(env.JWT_SECRET);
+const liveHub = createLiveHub({ sessions });
+
 const app = createApp({
-  sessions: createSessions({ request: asDb(pools.request), admin: asDb(pools.admin) }),
-  jwt: createJwtService(env.JWT_SECRET),
+  sessions,
+  jwt,
   email,
-  readiness: { isReady: () => listening && !shuttingDown },
+  // `GET /ready` stays 503 until the in-memory live positions are loaded from `location_pings WHERE is_latest`.
+  readiness: { isReady: () => listening && hydrated && !shuttingDown },
   config: { webOrigin: env.WEB_ORIGIN, appLoginUrl: env.APP_LOGIN_URL },
+  liveHub,
 });
 const server = createServer(app);
-const realtime = attachWebSocketServer(server, env.WEB_ORIGIN);
+const realtime = attachWebSocketServer({ server, allowedOrigin: env.WEB_ORIGIN, jwt, sessions, hub: liveHub });
 
 server.listen(env.PORT, () => {
   listening = true;
   logger.info({ port: env.PORT, env: env.NODE_ENV, email: email.mode }, "dravya api listening");
 });
 
+// Cold start: /health answers immediately, /ready flips only once today's latest positions are hydrated. An empty
+// map after a restart would read as "everyone is offline", so a failed hydration restarts the process instead.
+try {
+  await liveHub.hydrate();
+  hydrated = true;
+} catch (err) {
+  logger.fatal({ err }, "live position hydration failed; refusing to serve");
+  logger.flush();
+  process.exit(1);
+}
 async function shutdown(reason: string, exitCode: number): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
@@ -70,7 +88,8 @@ async function shutdown(reason: string, exitCode: number): Promise<void> {
   forceExit.unref();
 
   const httpClosed = new Promise<void>((resolve) => server.close(() => resolve()));
-  await realtime.close();
+  await realtime.close(); // 1001 Going Away to every open socket
+  liveHub.close();
   await httpClosed;
   await pools.end();
 

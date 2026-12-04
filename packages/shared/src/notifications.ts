@@ -16,6 +16,7 @@ export const NOTIFICATION_TYPES = [
   "DOCTOR_MATCH_ASM_ALERT",
   "DOCTOR_MATCH_REVIEW",
   "MONTHLY_ENTITY_ADDITIONS",
+  "AD_HOC_STOP_PENDING",
 ] as const;
 export const NotificationTypeSchema = z.enum(NOTIFICATION_TYPES);
 export type NotificationType = z.infer<typeof NotificationTypeSchema>;

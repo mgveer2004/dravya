@@ -6,25 +6,36 @@ import helmet from "helmet";
 import { pinoHttp } from "pino-http";
 import type { JwtService } from "./auth/jwt.ts";
 import type { Sessions } from "./db/session.ts";
+import type { ExportGate } from "./exports/csv-stream.ts";
 import { HttpError } from "./http/errors.ts";
 import { assertAllRoutesRegistered, registerRoutes } from "./http/routes.ts";
 import { logger } from "./logger.ts";
 import { DEFAULT_RATE_LIMITS, type RateLimitConfig } from "./middleware/rate-limit.ts";
+import { createLiveHub, type LiveHub } from "./realtime/live-hub.ts";
+import { alertRoutes } from "./routes/alerts.ts";
 import { approvalRoutes } from "./routes/approvals.ts";
 import { areaRoutes } from "./routes/areas.ts";
 import { authRoutes } from "./routes/auth.ts";
 import { chemistRoutes } from "./routes/chemists.ts";
 import { doctorRoutes } from "./routes/doctors.ts";
+import { exportRoutes } from "./routes/exports.ts";
 import { geographyRoutes } from "./routes/geography.ts";
 import { healthRoutes, type Readiness } from "./routes/health.ts";
+import { jointVisitRoutes } from "./routes/joint-visits.ts";
+import { liveMapRoutes } from "./routes/live-map.ts";
+import { meRoutes } from "./routes/me.ts";
 import { microAreaRoutes } from "./routes/micro-areas.ts";
 import { mrAssignmentRoutes } from "./routes/mr-assignments.ts";
 import { myPlannerRoutes } from "./routes/my-planner.ts";
 import { notificationRoutes } from "./routes/notifications.ts";
+import { productRoutes } from "./routes/products.ts";
 import { reportRoutes } from "./routes/reports.ts";
 import { routePlanRoutes } from "./routes/routes.ts";
+import { syncRoutes } from "./routes/sync.ts";
 import { territorySplitRoutes } from "./routes/territory-splits.ts";
+import { trackingSettingsRoutes } from "./routes/tracking-settings.ts";
 import { userRoutes } from "./routes/users.ts";
+import { visitRoutes } from "./routes/visits.ts";
 import { zoneRoutes } from "./routes/zones.ts";
 import type { EmailService } from "./services/email.ts";
 
@@ -37,12 +48,17 @@ export type AppDeps = {
   readiness: Readiness;
   config: { webOrigin: string; appLoginUrl: string };
   rateLimits?: Partial<RateLimitConfig>;
+  /** Live position store + post-commit fan-out. Defaults to a private, un-hydrated hub (tests). */
+  liveHub?: LiveHub;
+  /** Server-wide single-export slot. Defaults to a private gate; injectable so tests can hold it. */
+  exportGate?: ExportGate;
 };
 
 const PROBE_PATHS = new Set(["/health", "/ready", "/api/health"]);
 
 export function createApp(deps: AppDeps): Express {
   const rateLimits: RateLimitConfig = { ...DEFAULT_RATE_LIMITS, ...deps.rateLimits };
+  const hub = deps.liveHub ?? createLiveHub({ sessions: deps.sessions });
   const app = express();
 
   // Exactly one reverse-proxy hop (Railway/Render) so rate limiters see the real client IP.
@@ -82,8 +98,17 @@ export function createApp(deps: AppDeps): Express {
       ...approvalRoutes({ sessions: deps.sessions }),
       ...notificationRoutes({ sessions: deps.sessions }),
       ...reportRoutes({ sessions: deps.sessions }),
-      ...routePlanRoutes({ sessions: deps.sessions }),
+      ...exportRoutes({ sessions: deps.sessions, limit: rateLimits.exportPerUser, ...(deps.exportGate ? { gate: deps.exportGate } : {}) }),
+      ...meRoutes({ sessions: deps.sessions }),
+      ...routePlanRoutes({ sessions: deps.sessions, publisher: hub }),
       ...myPlannerRoutes({ sessions: deps.sessions }),
+      ...syncRoutes({ sessions: deps.sessions, publisher: hub, batchLimit: rateLimits.syncBatchPerUser }),
+      ...visitRoutes({ sessions: deps.sessions }),
+      ...jointVisitRoutes({ sessions: deps.sessions }),
+      ...productRoutes({ sessions: deps.sessions }),
+      ...liveMapRoutes({ sessions: deps.sessions, hub }),
+      ...alertRoutes({ sessions: deps.sessions }),
+      ...trackingSettingsRoutes({ sessions: deps.sessions }),
     ],
     { jwt: deps.jwt, sessions: deps.sessions, authenticatedPerUser: rateLimits.authenticatedPerUser },
   );

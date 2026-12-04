@@ -38,6 +38,7 @@ const STATUS_CHANGERS: readonly Role[] = ["ASM", "CEO"];
 
 const PENDING_FIELDS = [
   "name", "owner_name", "linked_doctor_id", "phone", "email", "timings", "address", "drug_license_number",
+  "customer_status",
 ] as const;
 const ACTIVE_FIELDS = PENDING_FIELDS.filter((field) => field !== "name");
 
@@ -68,6 +69,8 @@ type ChemistRow = TerritoryRow &
     submitted_by_role: string;
     rejection_reason: string | null;
     total_visit_count: number;
+    customer_status: string;
+    converted_to_existing_at: Date | string | null;
     approved_at: Date | string | null;
     created_at: Date | string;
     updated_at: Date | string;
@@ -78,7 +81,7 @@ const CHEMIST_SELECT = `
          c2.drug_license_number, c2.linked_doctor_id, ld.code AS linked_doctor_code, ld.full_name AS linked_doctor_name,
          c2.latitude, c2.longitude, c2.pin_accuracy_meters, c2.status::text AS status,
          c2.submitted_by_role::text AS submitted_by_role, c2.rejection_reason, c2.total_visit_count,
-         c2.approved_at, c2.created_at, c2.updated_at, c2.micro_area_id,
+         c2.customer_status, c2.converted_to_existing_at, c2.approved_at, c2.created_at, c2.updated_at, c2.micro_area_id,
          ${SUBMITTER_SELECT},
          ${TERRITORY_SELECT}
   FROM public.chemists AS c2
@@ -106,6 +109,8 @@ export const toChemistDto = (row: ChemistRow) => ({
   submitted_by: submitterOf(row, row.submitted_by_role),
   rejection_reason: row.rejection_reason,
   total_visit_count: row.total_visit_count,
+  customer_status: row.customer_status,
+  converted_to_existing_at: row.converted_to_existing_at,
   territory: territoryOf(row),
   approved_at: row.approved_at,
   created_at: row.created_at,

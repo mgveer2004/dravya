@@ -684,4 +684,39 @@ describe("entities API: doctors, chemists, approvals, matching, notifications, r
     assert.equal((await notes("RBM1", "MONTHLY_ENTITY_ADDITIONS")).length, 0);
     assert.equal((await notifyMonthlyEntityAdditions(sessions, "2026-02")).notified, 3);
   });
-});
+
+  it("11. Chemist customer lifecycle: NEW by default; the ASM approves as EXISTING or flips NEW -> EXISTING once; the date is server-stamped", async () => {
+    const first = await submitChemist("MR1", "BLR_M1", { name: "Lifecycle Pharmacy One" });
+    assert.deepEqual([first.customer_status, first.converted_to_existing_at], ["NEW", null]);
+    fails(await call("MR1", "POST", "/api/chemists", chemistBody("BLR_M1", { name: "Lifecycle Mass Assign", customer_status: "EXISTING" })), 400, "VALIDATION_ERROR");
+    fails(await call("MR1", "PATCH", `/api/chemists/${first.id}`, { customer_status: "EXISTING" }), 403, "FORBIDDEN");
+    fails(await call("ASM1", "PATCH", `/api/chemists/${first.id}`, { converted_to_existing_at: "2026-01-01T00:00:00Z" }), 400, "VALIDATION_ERROR");
+    fails(await call("ASM1", "PATCH", `/api/chemists/${first.id}`, { customer_status: "LOYAL" }), 400, "VALIDATION_ERROR");
+
+    // customer_status is chemist-only on the approval endpoint.
+    const pendingDoctor = await submitDoctor("MR1", "BLR_M1", { full_name: "Dr. Lifecycle Check", clinic_name: "Lifecycle Clinic" });
+    fails(await call("ASM1", "POST", `/api/approvals/doctor/${pendingDoctor.id}/approve`, { customer_status: "EXISTING" }), 400, "CUSTOMER_STATUS_CHEMIST_ONLY");
+
+    // The ASM approves it as an EXISTING customer: the conversion date is stamped by the database.
+    ok(await call("ASM1", "POST", `/api/approvals/chemist/${first.id}/approve`, { customer_status: "EXISTING" }));
+    const approved = ok(await call("ASM1", "GET", `/api/chemists/${first.id}`)).chemist;
+    assert.equal(approved.status, "ACTIVE");
+    assert.equal(approved.customer_status, "EXISTING");
+    assert.ok(approved.converted_to_existing_at, "converted_to_existing_at is stamped");
+
+    // A NEW chemist is flipped to EXISTING later (one-way), without tripping chemists_guard_update.
+    const second = await submitChemist("MR1", "BLR_M1", { name: "Lifecycle Pharmacy Two" });
+    ok(await call("ASM1", "POST", `/api/approvals/chemist/${second.id}/approve`, {}));
+    const active = ok(await call("ASM1", "GET", `/api/chemists/${second.id}`)).chemist;
+    assert.deepEqual([active.status, active.customer_status, active.converted_to_existing_at], ["ACTIVE", "NEW", null]);
+    const flipped = ok(await call("ASM1", "PATCH", `/api/chemists/${second.id}`, { customer_status: "EXISTING" })).chemist;
+    assert.equal(flipped.customer_status, "EXISTING");
+    assert.ok(flipped.converted_to_existing_at);
+
+    // The database refuses the reverse, a hand-set stamp, and anyone but the ASM.
+    await assert.rejects(as("ASM1", (c) => c.query("UPDATE public.chemists SET customer_status = 'NEW' WHERE id = $1", [second.id])), /CUSTOMER_STATUS_ASM_ONE_WAY/);
+    await assert.rejects(as("ASM1", (c) => c.query("UPDATE public.chemists SET converted_to_existing_at = now() WHERE id = $1", [second.id])), /permission denied/);
+    const third = await submitChemist("MR1", "BLR_M1", { name: "Lifecycle Pharmacy Three" });
+    await assert.rejects(as("ASM1", (c) => c.query("UPDATE public.chemists SET status = 'PIN_REDROP_REQUIRED', rejection_reason = 'Move the pin', customer_status = 'EXISTING' WHERE id = $1", [third.id])), /CUSTOMER_STATUS_ONLY_ON_EDIT_OR_APPROVAL/);
+    assert.equal((await owner<{ customer_status: string }>("SELECT customer_status FROM public.chemists WHERE id = $1", [second.id]))[0]!.customer_status, "EXISTING");
+  });});

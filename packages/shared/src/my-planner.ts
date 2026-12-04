@@ -74,3 +74,26 @@ export const ListPlannerEventsQuerySchema = z
     { path: ["to"], message: `Range cannot exceed ${PLANNER_LIST_MAX_RANGE_DAYS} days` },
   );
 export type ListPlannerEventsQuery = z.output<typeof ListPlannerEventsQuerySchema>;
+
+/**
+ * Canonical Step 3E route: GET /api/calendar-events?from=&to=&search=&limit=&cursor=
+ * Same contract as the My Planner list, except the `from` / `to` window is mandatory (and capped at
+ * 366 days) so the collection is always bounded. `/api/my-planner` stays as a backward-compatible alias.
+ */
+export const ListCalendarEventsQuerySchema = z
+  .strictObject({
+    from: plannerInstantSchema,
+    to: plannerInstantSchema,
+    limit: CursorPaginationQuerySchema.shape.limit,
+    cursor: CursorPaginationQuerySchema.shape.cursor,
+    search: CursorPaginationQuerySchema.shape.search,
+  })
+  .refine((q) => Date.parse(q.to) >= Date.parse(q.from), {
+    path: ["to"],
+    message: "`to` must not be before `from`",
+  })
+  .refine((q) => (Date.parse(q.to) - Date.parse(q.from)) / DAY_MS <= PLANNER_LIST_MAX_RANGE_DAYS, {
+    path: ["to"],
+    message: `Range cannot exceed ${PLANNER_LIST_MAX_RANGE_DAYS} days`,
+  });
+export type ListCalendarEventsQuery = z.output<typeof ListCalendarEventsQuerySchema>;

@@ -26,12 +26,40 @@ export type JwtService = {
   sign(subject: AuthContext): { token: string; expiresAt: Date };
   /** Throws 401 TOKEN_EXPIRED for an expired but otherwise valid token, 401 UNAUTHORIZED for anything else. */
   verify(token: string): AuthContext;
+  /** Same checks as `verify`, plus the token's expiry (long-lived WebSocket sessions close when it passes). */
+  verifyWithExpiry(token: string): AuthContext & { expiresAt: Date };
 };
 
 export function createJwtService(secret: string, now: () => number = Date.now): JwtService {
   if (secret.length < 64) throw new Error("JWT secret must be at least 64 characters");
   const key = Buffer.from(secret, "utf8");
   const mac = (input: string) => createHmac("sha256", key).update(input).digest();
+
+  function verifyClaims(token: string): AuthContext & { expiresAt: Date } {
+    const unauthorized = new HttpError(401, "UNAUTHORIZED");
+    const parts = token.split(".");
+    if (parts.length !== 3) throw unauthorized;
+    const [header, payload, signature] = parts as [string, string, string];
+
+    // Only our exact header is accepted: no alg "none", no algorithm confusion.
+    if (header !== HEADER) throw unauthorized;
+    const expected = mac(`${header}.${payload}`);
+    const given = Buffer.from(signature, "base64url");
+    if (given.length !== expected.length || !timingSafeEqual(given, expected)) throw unauthorized;
+
+    let claims: z.infer<typeof ClaimsSchema>;
+    try {
+      claims = ClaimsSchema.parse(JSON.parse(Buffer.from(payload, "base64url").toString("utf8")));
+    } catch {
+      throw unauthorized;
+    }
+
+    const nowSeconds = Math.floor(now() / 1000);
+    if (claims.iat > nowSeconds + CLOCK_SKEW_SECONDS || claims.exp <= claims.iat) throw unauthorized;
+    if (claims.exp <= nowSeconds) throw new HttpError(401, "TOKEN_EXPIRED");
+
+    return { userId: claims.sub, role: claims.role, expiresAt: new Date(claims.exp * 1000) };
+  }
 
   return {
     sign({ userId, role }) {
@@ -45,29 +73,10 @@ export function createJwtService(secret: string, now: () => number = Date.now): 
     },
 
     verify(token) {
-      const unauthorized = new HttpError(401, "UNAUTHORIZED");
-      const parts = token.split(".");
-      if (parts.length !== 3) throw unauthorized;
-      const [header, payload, signature] = parts as [string, string, string];
-
-      // Only our exact header is accepted: no alg "none", no algorithm confusion.
-      if (header !== HEADER) throw unauthorized;
-      const expected = mac(`${header}.${payload}`);
-      const given = Buffer.from(signature, "base64url");
-      if (given.length !== expected.length || !timingSafeEqual(given, expected)) throw unauthorized;
-
-      let claims: z.infer<typeof ClaimsSchema>;
-      try {
-        claims = ClaimsSchema.parse(JSON.parse(Buffer.from(payload, "base64url").toString("utf8")));
-      } catch {
-        throw unauthorized;
-      }
-
-      const nowSeconds = Math.floor(now() / 1000);
-      if (claims.iat > nowSeconds + CLOCK_SKEW_SECONDS || claims.exp <= claims.iat) throw unauthorized;
-      if (claims.exp <= nowSeconds) throw new HttpError(401, "TOKEN_EXPIRED");
-
-      return { userId: claims.sub, role: claims.role };
+      const { userId, role } = verifyClaims(token);
+      return { userId, role };
     },
+
+    verifyWithExpiry: verifyClaims,
   };
 }

@@ -62,19 +62,50 @@ To keep manager reports accurate while protecting questionnaire data, you must s
 
 * **If status is `VISIT_SUBMISSION` (`Met = Yes`):** Increment `total_visit_count` by `1` so the next visit moves forward to the next set of questions.
 * **If status is `MR_DIVERTED`, `EOD_AUTO_DIVERT`, `LEFT_WITHOUT_SUBMIT`, or `VISIT_SUBMISSION` (`Met = NO`):** Do **NOT** increment `total_visit_count`. The next time the MR visits this doctor, the app will serve the exact same questionnaire phase until they successfully complete it.
-* **If status is `VISIT_SUBMISSION` (`Met = Yes`) on an Ad-Hoc Visit (`UNAPPROVED_DEVIATION`):** Do **NOT** increment `total_visit_count` immediately upon submission. Hold the counter until the ASM explicitly approves the visit before the **10:00 PM** deadline:
-  * **If ASM approves before 10:00 PM:** Increment `total_visit_count` by `1`.
-  * **If not approved by 10:00 PM:** The nightly `pg_cron` job marks `questionnaire_instances.status = 'INVALIDATED'`, and `total_visit_count` remains unchanged so the MR receives the exact same questionnaire phase on the next valid visit.
+* **If status is `VISIT_SUBMISSION` (`Met = Yes`) on an Ad-Hoc Visit (`UNAPPROVED_DEVIATION`):** Do **NOT** increment `total_visit_count` immediately upon submission. Hold the counter until the ASM explicitly approves the visit before the **9:30 PM IST (`16:00 UTC`)** deadline:
+  * **If ASM approves before 9:30 PM IST:** Increment `total_visit_count` by `1`.
+  * **If not approved by 9:30 PM IST:** The nightly `pg_cron` job marks `questionnaire_instances.status = 'INVALIDATED'`, and `total_visit_count` remains unchanged so the MR receives the exact same questionnaire phase on the next valid visit.
 
 ### Chemist Visits (Same 9-Visit Structure)
 
 Chemists follow the exact same **9-visit Progressive Profiling model** and backend counter rules (`total_visit_count` increments only on `Met = Yes`) as Doctors. In `question_bank`, Chemist questions are stored separately using `target_type = 'CHEMIST'` across visits 1 to 9 (specific chemist questions and options will be finalized before Phase 1 seed data is loaded). After 9 completed visits, Chemist profiling hands off to the Phase 2 AI in the same way as Doctors.
 
+**One unified Chemist questionnaire:** There is a single Visit 1–9 Chemist questionnaire for both `NEW` and `EXISTING` chemists (`customer_status` does not change the questions). There are no separate `NEW` / `EXISTING` question sets.
+
+---
+
+## Visit Screen Flow: `Met = YES` vs. `Met = NO`
+
+After the doorstep lock opens, the MR answers **Met** (Yes / No). The screen then shows different sections:
+
+| | `Met = YES` | `Met = NO` (`DID_NOT_MEET`) |
+| :--- | :--- | :--- |
+| **Section A** (the 5 questions of the current visit) | Shown, mandatory. | Hidden. |
+| **Section B** (Shelf Stock Check) | Optional. Shown for all Chemists (independent and linked) and for Dispensing Doctors (any doctor with zero linked chemists). Hidden for doctors who have a linked chemist. | Shown and optional (same eligibility: Chemists and Dispensing Doctors). |
+| **Reason** | Not asked. | Mandatory, and saved permanently. |
+| **`total_visit_count`** | Increments by `1` (subject to the ad-hoc approval rule above). | Stays frozen. The next visit serves the same questionnaire phase. |
+
+### "Did not get answer" (Section A)
+
+Every Section A question carries **"Did not get answer"** as its final option (stored as `DID_NOT_GET_ANSWER`). The count of such answers out of 5 decides what happens on Submit:
+
+| Unanswered count | Result |
+| :--- | :--- |
+| `0–2` | Normal submit. |
+| `3–4` | Allowed. The ASM report shows an `X/5 Unanswered` warning badge (`3/5` or `4/5`). |
+| `5/5` | Hard-blocked. The MR must mark `Met = NO` instead. |
+
+### Shelf Stock Check (Section B) and the Restock Illusion
+
+Section B is KISS: the MR picks products from the `products` master catalog and enters a `quantity` per product. It is stored separately from the optional `pob_lines` (POB is an order; shelf stock is what is on the shelf).
+
+**Restock Illusion:** a stock count alone cannot tell whether a low shelf means fast sales or a late restock. In Phase 1 the app therefore shows **chronological shelf history only** (the Stock History tab) with no automated Fast/Slow labels. Fast/Slow labeling begins in Phase 2, once Stockist PDF bills are uploaded, using a **Smart Cutoff** from the date Stockist PDFs begin for that distributor.
+
 ---
 
 # Questionnaire & Offline Prefetch Database Blueprint
 
-To support both Doctors and Chemists, Phase 1 static forms (Visits 1–9), Phase 2 AI-generated forms & pitches (Visit 10+), and 100% offline execution, the database is split into two layers: **4 PostgreSQL tables** on the backend server and **3 SQLite tables** on the mobile device.
+To support both Doctors and Chemists, Phase 1 static forms (Visits 1–9), Phase 2 AI-generated forms & pitches (Visit 10+), and 100% offline execution, the database is split into two layers: **6 PostgreSQL tables** on the backend server (including the Shelf Stock tables) and **4 SQLite tables** on the mobile device.
 
 ## Part 1: PostgreSQL Backend Tables (Server Source of Truth)
 
@@ -131,7 +162,7 @@ Created at **Start Navigation** (or on-the-fly for ad-hoc stops). Freezes the ex
 * `status` (`Text`: `'PENDING'`, `'SUBMITTED'`, or `'INVALIDATED'`; default `'PENDING'`) — Tracks form lifecycle.
 * `created_at` / `submitted_at` (`Timestamps`) — When the form was generated and when it was submitted.
 * **Strict Target Rule:** The database enforces that exactly one target is set per row (`doctor_id` for doctors with `chemist_id` null, or `chemist_id` for chemists with `doctor_id` null).
-* **10:00 PM Ad-Hoc Invalidation Rule:** If an MR submits an `UNAPPROVED_DEVIATION` visit and the ASM does not approve it before 10:00 PM, the nightly `pg_cron` job sets `status = 'INVALIDATED'`. Invalidated rows are excluded from KPIs, `total_visit_count`, and Phase 2 AI history.
+* **9:30 PM IST Ad-Hoc Invalidation Rule:** If an MR submits an `UNAPPROVED_DEVIATION` visit and the ASM does not approve it before 9:30 PM IST (`16:00 UTC`), the nightly `pg_cron` job sets `status = 'INVALIDATED'`. Invalidated rows are excluded from KPIs, `total_visit_count`, and Phase 2 AI history. (EOD route auto-close remains separate, at 10:00 PM IST / `16:30 UTC`.) Ad-hoc stops are limited to `ACTIVE` doctors/chemists inside the MR's currently assigned Areas; `PENDING_APPROVAL` entities cannot be added.
 
 ### 4. `questionnaire_response_items` (Individual MR Answers)
 
@@ -145,11 +176,33 @@ Stores each individual answer submitted for a `questionnaire_instances` record. 
 * `value_text` (`Text`, nullable) — Stores custom text when the MR selects `"Other"` or answers a free-text question.
 * `answered_at` (`Timestamp`) — When the answer was recorded.
 
+### 5. `products` (Shelf Stock Master Catalog — KISS)
+
+A simple master catalog of company products, managed by the CEO / Admin. MRs only read it (prefetched into `local_products`).
+
+* `id` (`UUID`, Primary Key) — Unique ID for the product.
+* `name` (`Text`) — Product name shown in Section B.
+* `is_active` (`Boolean`, default `true`) — Hides retired products without deleting history.
+* `created_at` / `updated_at` (`Timestamps`) — Audit timestamps.
+
+### 6. `visit_stock_checks` (Section B Shelf Stock Rows)
+
+One row per product counted during a visit's optional Shelf Stock Check. Kept separate from the optional `pob_lines`.
+
+* `id` (`UUID`, Primary Key) — Unique ID for the row.
+* `visit_id` (`UUID`, links to `visits.id`) — The visit during which the shelf was checked (a met visit or a `DID_NOT_MEET`).
+* `doctor_id` (`UUID`, links to `doctors.id`, nullable) — Set only for a Dispensing Doctor.
+* `chemist_id` (`UUID`, links to `chemists.id`, nullable) — Set only for a Chemist.
+* `product_id` (`UUID`, links to `products.id`) — The product counted.
+* `quantity` (`Number`) — Units on the shelf.
+* `occurred_at` (`Timestamp`) — When the check happened (device GNSS-based clock, same dual-clock rule as other sync events).
+* **Strict Target Rule:** Exactly one of `doctor_id` / `chemist_id` is set per row.
+
 ---
 
 ## Part 2: Mobile Local SQLite Tables (Expo Offline-First)
 
-When the MR taps **Start Navigation**, Express sends one single prefetch bundle containing today's stops, frozen forms, AI pitches, and fallback templates. The mobile app saves them locally into its encrypted SQLCipher SQLite database (8 tables total—see `TRD.md §5.1` for the full table list and `local_outbox_queue` priority schema) so forms open in 0 seconds with zero internet.
+When the MR taps **Start Navigation**, Express sends one single prefetch bundle containing today's stops, frozen forms, AI pitches, and fallback templates. The mobile app saves them locally into its encrypted SQLCipher SQLite database (9 tables total—see `TRD.md §5.1` for the full table list and `local_outbox_queue` priority schema) so forms open in 0 seconds with zero internet.
 
 ### 1. `local_questionnaire_instances` (Today's Pre-Cached Forms)
 
@@ -178,11 +231,20 @@ When the MR taps **Submit**, the app marks `local_questionnaire_instances.is_sub
 
 * `client_uuid` (`Text`, Primary Key) — Idempotency key preventing duplicate server inserts on retry.
 * `priority` (`Integer`, `NOT NULL`, `1–4`) — Flush priority order (1 = Visit Submissions, 2 = Diverts, 3 = Joint Visit/DLP/Consent, 4 = Location Pings/Heartbeats; indexed on `(sync_status, priority ASC, created_at ASC)`).
-* `payload_type` (`Text`) — Unified `POST /api/sync/batch` event type (`VISIT_SUBMISSION`, `MR_DIVERTED`, `LEFT_WITHOUT_SUBMIT`, `EOD_AUTO_DIVERT`, `JOINT_VISIT_ANSWER`, `DLP_INCIDENT`, `CONSENT_RECORD`, `LOCATION_PING`, `LOCATION_HEARTBEAT`).
+* `payload_type` (`Text`) — Unified `POST /api/sync/batch` event type (`VISIT_SUBMISSION`, `MR_DIVERTED`, `LEFT_WITHOUT_SUBMIT`, `EOD_AUTO_DIVERT`, `JOINT_VISIT_ANSWER`, `DLP_INCIDENT`, `CONSENT_RECORD`, `LOCATION_PING`, `LOCATION_HEARTBEAT`, `YELLOW_ALERT`).
 * `payload_json` (`Text`) — Complete JSON body ready for `POST /api/sync/batch`.
 * `sync_status` (`Text`: `'PENDING'`, `'SYNCED'`, or `'FAILED'`; default `'PENDING'`) — Tracks upload state.
 * `retry_count` (`Integer`, default `0`) — Counts failed upload retries.
 * `created_at` (`Text`) — Timestamp used to upload `PENDING` items in strict FIFO (oldest-first) order.
+
+### 4. `local_products` (Offline Shelf Stock Catalog)
+
+Downloaded in the prefetch bundle so Section B (Shelf Stock Check) works with zero internet. Mutable cache table (not part of the append-only outbox).
+
+* `id` (`Text`, Primary Key) — Server `products.id`.
+* `name` (`Text`) — Product name.
+* `is_active` (`Integer`: `0` or `1`, default `1`) — Mirrors the server flag.
+* `updated_at` (`Text`) — Last refresh timestamp.
 
 ---
 

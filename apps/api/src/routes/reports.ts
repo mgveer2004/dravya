@@ -1,13 +1,139 @@
-import { MonthlyEntityAdditionsQuerySchema, type Role } from "@dravya/shared";
+import {
+  KPI_COUNT_KEYS,
+  MonthlyEntityAdditionsQuerySchema,
+  MrSummaryQuerySchema,
+  TeamSummaryQuerySchema,
+  type ChemistLifecycleCounts,
+  type KpiCounts,
+  type MrSummaryResponse,
+  type Role,
+  type TeamSummaryResponse,
+} from "@dravya/shared";
 import type { RequestHandler } from "express";
 import type { Sessions } from "../db/session.ts";
-import { parseInput } from "../http/errors.ts";
-import type { RouteSpec } from "../http/routes.ts";
+import { HttpError, parseInput } from "../http/errors.ts";
+import { ALL_ROLES, type RouteSpec } from "../http/routes.ts";
 import { authOf } from "../middleware/require-auth.ts";
+import { personOf, uuidCursor, type PersonDto } from "./territory-common.ts";
 
 export type ReportDeps = { sessions: Sessions };
 
 const REPORT_READERS: readonly Role[] = ["SENIOR_MANAGER", "CEO"];
+const TEAM_REPORT_READERS: readonly Role[] = ["ASM", "RBM", "SENIOR_MANAGER", "CEO"];
+
+/** Per-ASM rollup rows are naturally bounded by the number of ASMs; the cap only guards a runaway scope. */
+const MAX_ASM_ROWS = 200;
+
+/** Today's date in Asia/Kolkata as `YYYY-MM-DD`. */
+export function istToday(now: Date = new Date()): string {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
+}
+
+/**
+ * Omitted bounds fall back to the other bound, and to today (IST) when both are omitted. The result is always
+ * a valid range, so the schema's order / length checks (which only see supplied values) still hold.
+ */
+export function resolveReportRange(query: { from?: string | undefined; to?: string | undefined }): { from: string; to: string } {
+  const today = istToday();
+  return { from: query.from ?? query.to ?? today, to: query.to ?? query.from ?? today };
+}
+
+/**
+ * KPI inputs: one row per route target of a PUBLISHED route plan in the period, evaluated over exactly what RLS
+ * lets the session read. `mrs` (defined by each report) is the MR scope; $2 / $3 are the inclusive route dates.
+ *
+ *   planned     ASM-planned / ASM mid-day targets (a MR ad-hoc stop is a deviation, never "planned")
+ *   warn        met visit (ON_SITE / SUBMITTED_VIA_WATERMARK) whose Section A has >= 3 of 5 "Did not get answer";
+ *               rejected / invalidated ad-hoc visits are excluded
+ */
+export const targetsSelect = (mrScope: string, from: string, to: string): string => `
+    SELECT p.plan_date, p.mr_user_id AS mr_id, s.origin::text AS origin, s.deviation_status::text AS dev, t.status::text AS status,
+           (v.id IS NOT NULL
+            AND v.status::text IN ('ON_SITE', 'SUBMITTED_VIA_WATERMARK')
+            AND (v.deviation_status IS NULL OR v.deviation_status::text IN ('APPROVED', 'UNAPPROVED_DEVIATION'))
+            AND (SELECT count(*)
+                   FROM public.questionnaire_instances AS qi
+                   JOIN public.questionnaire_response_items AS ri ON ri.instance_id = qi.id
+                  WHERE qi.visit_id = v.id AND ri.selected_value @> '["DID_NOT_GET_ANSWER"]'::jsonb) >= 3) AS warn
+    FROM public.route_plans AS p
+    JOIN public.route_plan_stops AS s ON s.route_plan_id = p.id
+    JOIN public.route_stop_targets AS t ON t.route_plan_stop_id = s.id
+    LEFT JOIN public.visits AS v ON v.route_stop_target_id = t.id
+    WHERE p.status = 'PUBLISHED'
+      AND p.plan_date BETWEEN ${from}::date AND ${to}::date
+      AND p.mr_user_id IN (${mrScope})`;
+
+const TARGETS_CTE = `
+  tgt AS (${targetsSelect("SELECT id FROM mrs", "$2", "$3")}
+  )`;
+/** Aggregates over `tgt` rows; a LEFT JOIN with no match contributes nothing (NULL never satisfies a FILTER). */
+export const KPI_AGGREGATES = `
+  count(*) FILTER (WHERE tgt.origin <> 'MR_AD_HOC')::int AS planned,
+  count(*) FILTER (WHERE tgt.origin <> 'MR_AD_HOC' AND tgt.status IN ('ON_SITE', 'SUBMITTED_VIA_WATERMARK'))::int AS completed,
+  count(*) FILTER (WHERE tgt.origin <> 'MR_AD_HOC' AND tgt.status = 'DID_NOT_MEET')::int AS did_not_meet,
+  count(*) FILTER (WHERE tgt.origin <> 'MR_AD_HOC' AND tgt.status = 'MR_DIVERTED')::int AS mr_diverted,
+  count(*) FILTER (WHERE tgt.origin <> 'MR_AD_HOC' AND tgt.status = 'LEFT_WITHOUT_SUBMIT')::int AS left_without_submit,
+  count(*) FILTER (WHERE tgt.origin <> 'MR_AD_HOC' AND tgt.status = 'EOD_AUTO_DIVERT')::int AS eod_auto_divert,
+  count(*) FILTER (WHERE tgt.origin <> 'MR_AD_HOC' AND tgt.status = 'PLANNED')::int AS still_planned,
+  count(*) FILTER (WHERE tgt.origin = 'MR_AD_HOC' AND tgt.dev = 'APPROVED')::int AS ad_hoc_approved,
+  count(*) FILTER (WHERE tgt.origin = 'MR_AD_HOC' AND tgt.dev = 'UNAPPROVED_DEVIATION')::int AS ad_hoc_pending,
+  count(*) FILTER (WHERE tgt.origin = 'MR_AD_HOC' AND tgt.dev IN ('REJECTED', 'INVALIDATED'))::int AS ad_hoc_rejected,
+  count(*) FILTER (WHERE tgt.warn)::int AS unanswered_warnings`;
+
+/** `coalesce(sum(<alias>.<key>), 0)::int` for every KPI key: rolls per-MR rows up into ASM rows and totals. */
+const rollupOf = (alias: string) => KPI_COUNT_KEYS.map((key) => `coalesce(sum(${alias}.${key}), 0)::int AS ${key}`).join(", ");
+const zeroKpi = (): KpiCounts => Object.fromEntries(KPI_COUNT_KEYS.map((key) => [key, 0])) as KpiCounts;
+const kpiOf = (row: Record<string, unknown>): KpiCounts =>
+  Object.fromEntries(KPI_COUNT_KEYS.map((key) => [key, Number(row[key] ?? 0)])) as KpiCounts;
+const addKpi = (a: KpiCounts, b: KpiCounts): KpiCounts =>
+  Object.fromEntries(KPI_COUNT_KEYS.map((key) => [key, a[key] + b[key]])) as KpiCounts;
+
+type KpiRow = Record<keyof KpiCounts, number>;
+type PersonRow = { id: string; full_name: string; employee_code: string | null };
+type ChemistRow = { new_chemists: number; existing_chemists: number; converted_in_period: number };
+
+/** Per-MR KPI + chemist lifecycle; used as a CTE (`per_mr`) by the team report. */
+const PER_MR_CTE = `
+  kpi AS (
+    SELECT tgt.mr_id, ${KPI_AGGREGATES} FROM tgt GROUP BY tgt.mr_id
+  ),
+  areas_n AS (
+    SELECT aa.mr_user_id AS mr_id, count(*)::int AS n
+    FROM public.area_assignments AS aa
+    WHERE aa.unassigned_at IS NULL AND aa.mr_user_id IN (SELECT id FROM mrs)
+    GROUP BY aa.mr_user_id
+  ),
+  chem AS (
+    -- Territory-based: approved chemists inside the Areas the MR currently holds.
+    SELECT aa.mr_user_id AS mr_id,
+           count(*) FILTER (WHERE c.customer_status = 'NEW')::int AS new_chemists,
+           count(*) FILTER (WHERE c.customer_status = 'EXISTING')::int AS existing_chemists,
+           count(*) FILTER (WHERE (c.converted_to_existing_at AT TIME ZONE 'Asia/Kolkata')::date BETWEEN $2::date AND $3::date)::int AS converted_in_period
+    FROM public.area_assignments AS aa
+    JOIN public.micro_areas AS m ON m.area_id = aa.area_id
+    JOIN public.chemists AS c ON c.micro_area_id = m.id
+    WHERE aa.unassigned_at IS NULL
+      AND aa.mr_user_id IN (SELECT id FROM mrs)
+      AND c.status::text IN ('ACTIVE', 'INACTIVE')
+    GROUP BY aa.mr_user_id
+  ),
+  per_mr AS (
+    SELECT m.id, m.full_name, m.employee_code, m.manager_id, coalesce(an.n, 0) AS area_count,
+           ${KPI_COUNT_KEYS.map((key) => `coalesce(kpi.${key}, 0) AS ${key}`).join(", ")},
+           coalesce(chem.new_chemists, 0) AS new_chemists,
+           coalesce(chem.existing_chemists, 0) AS existing_chemists,
+           coalesce(chem.converted_in_period, 0) AS converted_in_period
+    FROM mrs AS m
+    LEFT JOIN kpi ON kpi.mr_id = m.id
+    LEFT JOIN areas_n AS an ON an.mr_id = m.id
+    LEFT JOIN chem ON chem.mr_id = m.id
+  )`;
+
+const chemistsOf = (row: ChemistRow): ChemistLifecycleCounts => ({
+  new_chemists: Number(row.new_chemists),
+  existing_chemists: Number(row.existing_chemists),
+  converted_in_period: Number(row.converted_in_period),
+});
 
 /** The current calendar month in Asia/Kolkata as `YYYY-MM`. */
 export function currentIstMonth(now: Date = new Date()): string {
@@ -103,6 +229,143 @@ export function reportRoutes(deps: ReportDeps): RouteSpec[] {
     res.status(200).json({ month, zones, totals });
   };
 
+  /**
+   * Planned vs. completed KPIs for one MR, or for every MR in the caller's subtree, per route day and in total.
+   * `?mrId=` names a single MR: an id outside the caller's subtree is indistinguishable from a missing one (404).
+   */
+  const mrSummary: RequestHandler = async (req, res) => {
+    const { userId, role } = authOf(req);
+    const query = parseInput(MrSummaryQuerySchema, req.query);
+    const range = resolveReportRange(query);
+
+    const body = await sessions.withSession(userId, role, async (client): Promise<MrSummaryResponse> => {
+      const scope = `
+        mrs AS (
+          SELECT u.id FROM public.users AS u
+          WHERE u.role = 'MR' AND u.id IN (SELECT app.my_subtree_user_ids()) AND ($1::uuid IS NULL OR u.id = $1::uuid)
+        )`;
+      let mr: PersonDto | null = null;
+      if (query.mrId) {
+        const found = await client.query<PersonRow>(
+          `SELECT u.id, u.full_name, u.employee_code FROM public.users AS u
+           WHERE u.id = $1 AND u.role = 'MR' AND u.id IN (SELECT app.my_subtree_user_ids())`,
+          [query.mrId],
+        );
+        const row = found.rows[0];
+        if (!row) throw new HttpError(404, "MR_NOT_FOUND");
+        mr = personOf(row.id, row.full_name, row.employee_code);
+      }
+
+      const params = [query.mrId ?? null, range.from, range.to];
+      const { rows } = await client.query<KpiRow & { date: string }>(
+        `WITH ${scope},${TARGETS_CTE},
+         days AS (SELECT d::date AS day FROM generate_series($2::date, $3::date, interval '1 day') AS d)
+         SELECT to_char(days.day, 'YYYY-MM-DD') AS date, ${KPI_AGGREGATES}
+         FROM days LEFT JOIN tgt ON tgt.plan_date = days.day
+         GROUP BY days.day
+         ORDER BY days.day ASC`,
+        params,
+      );
+      const count = await client.query<{ n: number }>(`WITH ${scope} SELECT count(*)::int AS n FROM mrs`, [query.mrId ?? null]);
+
+      const days = rows.map((row) => ({ date: row.date, ...kpiOf(row) }));
+      return {
+        from: range.from,
+        to: range.to,
+        mr,
+        mr_count: count.rows[0]?.n ?? 0,
+        totals: days.reduce<KpiCounts>((sum, day) => addKpi(sum, kpiOf(day)), zeroKpi()),
+        days,
+      };
+    });
+    res.status(200).json(body);
+  };
+
+  /**
+   * Per-MR (keyset-paginated) and per-ASM KPI rollups plus NEW vs. EXISTING chemist counts and the NEW -> EXISTING
+   * conversions stamped inside the period. `totals` and `asms` always cover the whole scope, never just one page.
+   */
+  const teamSummary: RequestHandler = async (req, res) => {
+    const { userId, role } = authOf(req);
+    const query = parseInput(TeamSummaryQuerySchema, req.query);
+    const range = resolveReportRange(query);
+    const cursor = uuidCursor(query.cursor);
+
+    const body = await sessions.withSession(userId, role, async (client): Promise<TeamSummaryResponse> => {
+      if (query.asmId) {
+        const found = await client.query(
+          "SELECT 1 FROM public.users AS u WHERE u.id = $1 AND u.role = 'ASM' AND u.id IN (SELECT app.my_subtree_user_ids())",
+          [query.asmId],
+        );
+        if (found.rows.length === 0) throw new HttpError(404, "ASM_NOT_FOUND");
+      }
+      const prefix = `
+        WITH mrs AS (
+          SELECT u.id, u.full_name, u.employee_code, u.manager_id FROM public.users AS u
+          WHERE u.role = 'MR' AND u.id IN (SELECT app.my_subtree_user_ids()) AND ($1::uuid IS NULL OR u.manager_id = $1::uuid)
+        ),${TARGETS_CTE},${PER_MR_CTE}`;
+      const base = [query.asmId ?? null, range.from, range.to];
+
+      const page = await client.query<KpiRow & ChemistRow & PersonRow & { manager_id: string | null; area_count: number }>(
+        `${prefix}
+         SELECT pm.* FROM per_mr AS pm
+         WHERE $4::uuid IS NULL OR (pm.full_name, pm.id) > (SELECT x.full_name, x.id FROM public.users AS x WHERE x.id = $4::uuid)
+         ORDER BY pm.full_name ASC, pm.id ASC
+         LIMIT $5`,
+        [...base, cursor, query.limit + 1],
+      );
+      const asmRows = await client.query<KpiRow & ChemistRow & PersonRow & { mr_count: number }>(
+        `${prefix}
+         SELECT a.id, a.full_name, a.employee_code, count(pm.id)::int AS mr_count, ${rollupOf("pm")},
+                coalesce(sum(pm.new_chemists), 0)::int AS new_chemists,
+                coalesce(sum(pm.existing_chemists), 0)::int AS existing_chemists,
+                coalesce(sum(pm.converted_in_period), 0)::int AS converted_in_period
+         FROM public.users AS a
+         LEFT JOIN per_mr AS pm ON pm.manager_id = a.id
+         WHERE a.role = 'ASM' AND a.id IN (SELECT app.my_subtree_user_ids()) AND ($1::uuid IS NULL OR a.id = $1::uuid)
+         GROUP BY a.id, a.full_name, a.employee_code
+         ORDER BY a.full_name ASC, a.id ASC
+         LIMIT ${MAX_ASM_ROWS}`,
+        base,
+      );
+      const totals = await client.query<KpiRow & ChemistRow>(
+        `${prefix}
+         SELECT ${rollupOf("pm")},
+                coalesce(sum(pm.new_chemists), 0)::int AS new_chemists,
+                coalesce(sum(pm.existing_chemists), 0)::int AS existing_chemists,
+                coalesce(sum(pm.converted_in_period), 0)::int AS converted_in_period
+         FROM per_mr AS pm`,
+        base,
+      );
+
+      const shown = page.rows.slice(0, query.limit);
+      const totalRow = totals.rows[0];
+      return {
+        from: range.from,
+        to: range.to,
+        totals: {
+          kpi: totalRow ? kpiOf(totalRow) : zeroKpi(),
+          chemists: totalRow ? chemistsOf(totalRow) : { new_chemists: 0, existing_chemists: 0, converted_in_period: 0 },
+        },
+        asms: asmRows.rows.map((row) => ({
+          asm: { id: row.id, full_name: row.full_name, employee_code: row.employee_code },
+          mr_count: Number(row.mr_count),
+          kpi: kpiOf(row),
+          chemists: chemistsOf(row),
+        })),
+        mrs: shown.map((row) => ({
+          mr: { id: row.id, full_name: row.full_name, employee_code: row.employee_code },
+          asm_id: row.manager_id,
+          assigned_area_count: Number(row.area_count),
+          kpi: kpiOf(row),
+          chemists: chemistsOf(row),
+        })),
+        next_cursor: page.rows.length > query.limit ? (shown.at(-1)?.id ?? null) : null,
+      };
+    });
+    res.status(200).json(body);
+  };
+
   return [
     {
       method: "get",
@@ -110,6 +373,8 @@ export function reportRoutes(deps: ReportDeps): RouteSpec[] {
       access: { kind: "protected", roles: REPORT_READERS },
       handlers: [monthlyEntityAdditions],
     },
+    { method: "get", path: "/api/reports/mr-summary", access: { kind: "protected", roles: ALL_ROLES }, handlers: [mrSummary] },
+    { method: "get", path: "/api/reports/team-summary", access: { kind: "protected", roles: TEAM_REPORT_READERS }, handlers: [teamSummary] },
   ];
 }
 

@@ -38,7 +38,7 @@ export const API_ROLE_PRIVILEGES_SQL = `
   JOIN pg_roles AS g ON g.oid = a.grantee
   WHERE g.rolname = ANY($1::text[])`;
 
-/** The 34 tables declared in src/db/schema.ts. */
+/** The 36 tables declared in src/db/schema.ts. */
 export const EXPECTED_PUBLIC_TABLES: readonly string[] = (Object.values(schema) as unknown[])
   .filter((value): value is PgTable => is(value, PgTable))
   .map((table) => getTableConfig(table).name)
@@ -125,6 +125,39 @@ export async function bootCheck({ db, probeTls }: BootCheckOptions): Promise<voi
     );
     if (routeGuards.length !== 4) {
       failures.push(`route planning guard triggers missing or disabled (found ${routeGuards.length} of 4)`);
+    }
+
+    // Field execution + offline sync rules (migration 0011): server-stamped recorded_at / sync lag, started-route
+    // visits, trigger-maintained is_latest, verified joint-visit cards, and the visit-count trigger that is the
+    // only writer of total_visit_count (app_request holds no UPDATE on it).
+    const { rows: fieldGuards } = await client.query<{ tgname: string }>(
+      `SELECT tgname FROM pg_trigger
+       WHERE NOT tgisinternal AND tgenabled = 'O'
+         AND tgname IN ('visits_derive_deviation', 'visits_increment_visit_count', 'visits_guard',
+                        'location_pings_append_only', 'location_pings_stamp', 'location_pings_maintain_latest',
+                        'field_alerts_stamp', 'consent_records_stamp', 'joint_visit_cards_guard',
+                        'visits_reject_invalidates_form')`,
+    );
+    if (fieldGuards.length !== 10) {
+      failures.push(`field execution guard triggers missing or disabled (found ${fieldGuards.length} of 10)`);
+    }
+
+    // Shelf Stock (migration 0011): the products catalog is CEO-managed (app_request reads only) and
+    // visit_stock_checks is append-only for the request path; chemists' customer_status is writable but its
+    // conversion stamp is server-owned.
+    const {
+      rows: [stockPrivs],
+    } = await client.query<{ products_write: boolean; stock_mutate: boolean; stamp_write: boolean; status_write: boolean }>(
+      `SELECT has_table_privilege('app_request', 'public.products', 'INSERT')
+                OR has_table_privilege('app_request', 'public.products', 'UPDATE')
+                OR has_table_privilege('app_request', 'public.products', 'DELETE') AS products_write,
+              has_table_privilege('app_request', 'public.visit_stock_checks', 'UPDATE')
+                OR has_table_privilege('app_request', 'public.visit_stock_checks', 'DELETE') AS stock_mutate,
+              has_column_privilege('app_request', 'public.chemists', 'converted_to_existing_at', 'UPDATE') AS stamp_write,
+              has_column_privilege('app_request', 'public.chemists', 'customer_status', 'UPDATE') AS status_write`,
+    );
+    if (!stockPrivs || stockPrivs.products_write || stockPrivs.stock_mutate || stockPrivs.stamp_write || !stockPrivs.status_write) {
+      failures.push(`shelf stock / customer lifecycle privileges are wrong (${JSON.stringify(stockPrivs)})`);
     }
   } finally {
     client.release();

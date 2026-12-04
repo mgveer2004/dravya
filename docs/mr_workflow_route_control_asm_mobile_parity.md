@@ -24,7 +24,7 @@ When the MR opens the Dravya mobile app, their view is strictly governed by the 
 
 * Once the MR taps **"Start Today's Route"**, the app displays today's exact sequence of doctor stops (`route_plan_stops`) planned by the ASM.
 
-* **The Add-Only Edit Rule:** On today's active route only, the MR sees an **Edit** button. However, the MR cannot delete, remove, replace, or reorder any doctor the ASM assigned. The only thing the Edit button allows is appending an `ACTIVE` doctor or independent chemist from the MR's assigned Areas—or a `PENDING_APPROVAL` doctor/chemist the MR just created on-site (e.g., if a surprise doctor was met inside a hospital).
+* **The Add-Only Edit Rule:** On today's active route only, the MR sees an **Edit** button. However, the MR cannot delete, remove, replace, or reorder any doctor the ASM assigned. The only thing the Edit button allows is appending an **`ACTIVE`** doctor or chemist from the MR's currently assigned Areas. `PENDING_APPROVAL` doctors/chemists cannot be added to a route.
 
 * Any doctor added by the MR is instantly marked as `UNAPPROVED_DEVIATION` with an **Unapproved** chip and will not count toward the MR's KPI until the ASM approves it on the manager dashboard.
 
@@ -76,17 +76,19 @@ To maintain a strict audit trail and prevent field fraud, route modifications fo
 
 If an MR is out in the field and bumps into a doctor unexpectedly (or inside a hospital building) who is not on today's ASM-assigned route plan:
 
-* The MR can use the **Add-On** feature in their route list to append an `ACTIVE` doctor/independent chemist from their assigned Areas (or their own newly created `PENDING_APPROVAL` doctor/chemist).
+* The MR can use the **Add-On** feature in their route list to append an **`ACTIVE`** doctor or chemist from their currently assigned Areas. `PENDING_APPROVAL` doctors/chemists cannot be added.
 
 * The MR can proceed to visit, complete the geofence check, and fill out the questionnaire without any interruption.
 
 * **The Manager Approval Gate:** Because the ASM did not originally schedule it, the system automatically flags this visit as an `UNAPPROVED_DEVIATION` (**Unapproved** chip). It does not count toward the MR's monthly performance KPI until the ASM explicitly reviews and approves it on their manager dashboard. Once approved, it counts as a legitimate visit.
 
-* **The 10:00 PM Auto-Invalidation Deadline:** The ASM must approve or reject the ad-hoc visit before **10:00 PM** on the same day:
+* **The 9:30 PM IST Auto-Invalidation Deadline:** The ASM must approve or reject the ad-hoc visit before **9:30 PM IST (`16:00 UTC`)** on the same day:
 
-  * **If approved before 10:00 PM:** The visit counts toward the MR's monthly KPI, and the doctor's/chemist's `total_visit_count` increments by `1`.
+  * **If approved before 9:30 PM IST:** The visit counts toward the MR's monthly KPI, and the doctor's/chemist's `total_visit_count` increments by `1`.
 
-  * **If NOT approved by 10:00 PM:** The nightly `pg_cron` job automatically marks the visit and its `questionnaire_instances` record as `INVALIDATED`. It is excluded from KPIs, `total_visit_count` does not increment, and it is excluded from Phase 2 AI history.
+  * **If NOT approved by 9:30 PM IST:** The nightly `pg_cron` job automatically marks the visit and its `questionnaire_instances` record as `INVALIDATED`. It is excluded from KPIs, `total_visit_count` does not increment, and it is excluded from Phase 2 AI history.
+
+* **The 10:00 PM IST EOD Route Auto-Close:** Separately, the nightly `pg_cron` job auto-closes any route the MR never ended at **10:00 PM IST (`16:30 UTC`)**, 30 minutes after the ad-hoc invalidation cutoff.
 
 ### 3. Separating Personal Calendars vs. the Route Planner
 

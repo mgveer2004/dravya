@@ -168,6 +168,11 @@ export function approvalRoutes(deps: ApprovalDeps): RouteSpec[] {
     const params = parseInput(ApprovalActionParamsSchema, req.params);
     const body = parseInput(schema, req.body ?? {}) as Record<string, unknown>;
     const note = reason(body);
+    // Chemists only: the approving ASM may mark the new chemist EXISTING (guard_entity_update stamps the date).
+    const customerStatus = typeof body.customer_status === "string" ? body.customer_status : null;
+    if (customerStatus !== null && params.entityType !== "chemist") {
+      throw new HttpError(400, "CUSTOMER_STATUS_CHEMIST_ONLY");
+    }
 
     try {
       return await sessions.withSession(actor.userId, actor.role, async (client) => {
@@ -184,10 +189,14 @@ export function approvalRoutes(deps: ApprovalDeps): RouteSpec[] {
                approved_by = CASE WHEN $2::text = 'ACTIVE' THEN $3::uuid ELSE approved_by END,
                approved_at = CASE WHEN $2::text = 'ACTIVE' THEN now() ELSE approved_at END,
                rejection_reason = $4,
+               ${customerStatus !== null ? "customer_status = $5::text," : ""}
                updated_at = now()
            WHERE id = $1 AND status::text = 'PENDING_APPROVAL'
            RETURNING code`,
-          [params.id, decision.newStatus, actor.userId, decision.newStatus === "ACTIVE" ? null : note],
+          [
+            params.id, decision.newStatus, actor.userId, decision.newStatus === "ACTIVE" ? null : note,
+            ...(customerStatus !== null ? [customerStatus] : []),
+          ],
         );
         if (rows.length === 0) throw new HttpError(409, "NOT_PENDING_APPROVAL");
 

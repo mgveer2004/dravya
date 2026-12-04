@@ -26,7 +26,7 @@ Enforce these 10 non-negotiable security standards across every file in `apps/ap
 ## 3. Mass Assignment & Zod v4 Strict Validation (OWASP API3)
 - **Canonical Shared Schemas:** Define all request/query/param schemas once in `packages/shared` using **Zod v4 (`^4.6.x`)**.
 - **Zod v4 Syntax:** Always use `z.strictObject({...})` (never deprecated v3 `.strict()`) and top-level `z.uuid()` / `z.iso.datetime()`. Reject unknown keys with `400 Bad Request`.
-- **Explicit Field Picking:** Never pass `req.body` directly into Drizzle `.insert()` or `.update()`. Explicitly pick allowlisted fields so clients cannot inject protected columns (`role`, `status`, `approval_status`, `deviation_status`, `counts_toward_kpi`, `approved_by`, `total_visit_count`, `is_latest`).
+- - **Explicit Field Picking:** Never pass `req.body` directly into Drizzle `.insert()` or `.update()`. Explicitly pick allowlisted fields so clients cannot inject protected columns (`role`, `status`, `approval_status`, `deviation_status`, `counts_toward_kpi`, `approved_by`, `total_visit_count`, `is_latest`, `converted_to_existing_at`, `recorded_at`).
 
 ## 4. SQL Injection, Supavisor Pooler & Text-to-SQL Sandboxing
 - **100% Parameterized Queries:** Use Drizzle ORM (`0.45.x`) or `$1, $2` parameterized raw SQL only—zero string interpolation.
@@ -46,12 +46,12 @@ Enforce these 10 non-negotiable security standards across every file in `apps/ap
 - **Tiered In-Memory Rate Limits (`express-rate-limit`):**
   - Authenticated routes keyed strictly by `user_id`: Global `120 req / min`, `POST /api/sync/batch` `30 req / min`, PDF upload `5 / hr`, Vertex AI / Text-to-SQL `15 req / min`, CEO bulk exports `3 / 15 min`.
   - Unauthenticated/auth routes keyed by IP: `/api/auth/login` & `/api/auth/reset` `10 req / 15 min`; `POST /api/auth/refresh` `60 req / 15 min` (prevents shared office Wi-Fi lockouts).
-- **Pagination & Payload Caps:** Global `express.json({ limit: '512kb' })`; cap `POST /api/sync/batch` at `100` items/request; enforce cursor (keyset) pagination and server-side `?search=` on every unbounded collection across Mobile and Web with Zod `limit` default `50`, hard max `100`.
+- - **Pagination & Payload Caps:** Global `express.json({ limit: '512kb' })`; cap `POST /api/sync/batch` at `100` items/request; enforce cursor (keyset) pagination and server-side `?search=` on every unbounded collection across Mobile and Web with Zod `limit` default `50`, hard max `100` (excluding naturally bounded single-day responses: morning prefetch, team live map dots, and 1-day MR GPS trails).
 - **Streamed CEO Bulk Exports:** HTTPS REST only (never WSS), `role === 'CEO'` (`403` otherwise), max 365-day date range, 500-row keyset streaming directly to HTTP response, max 1 concurrent export server-wide.
 - **Outbound Timeouts:** Every external `fetch()` must set `AbortSignal.timeout()` (`10s` async post-commit Expo Push, `15s` Text-to-SQL, `30s` PDF/RAG).
 
 ## 7. Idempotency, Offline Outbox & Replay Protection
-- **Unified Batch Sync:** Route all mobile offline writes—including visits, diverts, joint visit answers, DLP incidents, consent logs, and GPS pings/heartbeats—through `POST /api/sync/batch` keyed by `client_uuid`.
+- - **Unified Batch Sync:** Route all mobile offline writes—including visits, shelf stock checks, diverts, yellow alerts, joint visit answers, DLP incidents, consent logs, and GPS pings/heartbeats—through `POST /api/sync/batch` keyed by `client_uuid`.
 - **Database Idempotency:** Enforce unique constraints (`UNIQUE (client_uuid)` on unpartitioned `location_pings`; client-UUID keys on visits, events, and DLP rows) with `ON CONFLICT DO NOTHING`. Duplicate replays must return `{ client_uuid, status: "ACCEPTED" }` without double-counting KPIs or `total_visit_count`.
 - **Mobile SQLite Outbox (`apps/mobile`):** `local_outbox_queue` (inside SQLCipher DB) must include `priority INTEGER NOT NULL` (`1–4`) with index `(sync_status, priority ASC, created_at ASC)`, append-only SQLite triggers, and `1–5s` randomized reconnect jitter. Use `expo-background-task` (never deprecated `expo-background-fetch`) for the iOS stationary heartbeat.
 

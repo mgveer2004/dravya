@@ -1,5 +1,6 @@
 import {
   CreatePlannerEventRequestSchema,
+  ListCalendarEventsQuerySchema,
   ListPlannerEventsQuerySchema,
   PlannerEventParamsSchema,
   UpdatePlannerEventRequestSchema,
@@ -55,9 +56,9 @@ const toEventDto = (row: EventRow) => ({
 export function myPlannerRoutes(deps: MyPlannerDeps): RouteSpec[] {
   const { sessions } = deps;
 
-  const listEvents: RequestHandler = async (req, res) => {
+  const listEvents = (schema: typeof ListPlannerEventsQuerySchema | typeof ListCalendarEventsQuerySchema): RequestHandler => async (req, res) => {
     const { userId, role } = authOf(req);
-    const query = parseInput(ListPlannerEventsQuerySchema, req.query);
+    const query = parseInput(schema, req.query);
     const cursor = uuidCursor(query.cursor);
 
     const rows = await sessions.withSession(userId, role, async (client) => {
@@ -155,11 +156,19 @@ export function myPlannerRoutes(deps: MyPlannerDeps): RouteSpec[] {
 
   const protectedFor = (roles: readonly Role[]) => ({ kind: "protected", roles }) as const;
 
+  const access = protectedFor(ALL_ROLES);
   return [
-    { method: "get", path: "/api/my-planner", access: protectedFor(ALL_ROLES), handlers: [listEvents] },
-    { method: "post", path: "/api/my-planner", access: protectedFor(ALL_ROLES), handlers: [createEvent] },
-    { method: "get", path: "/api/my-planner/:id", access: protectedFor(ALL_ROLES), handlers: [getEvent] },
-    { method: "patch", path: "/api/my-planner/:id", access: protectedFor(ALL_ROLES), handlers: [updateEvent] },
-    { method: "delete", path: "/api/my-planner/:id", access: protectedFor(ALL_ROLES), handlers: [deleteEvent] },
+    // Canonical Step 3E surface: the list is always bounded by a mandatory ?from=&to= window.
+    { method: "get", path: "/api/calendar-events", access, handlers: [listEvents(ListCalendarEventsQuerySchema)] },
+    { method: "post", path: "/api/calendar-events", access, handlers: [createEvent] },
+    { method: "get", path: "/api/calendar-events/:id", access, handlers: [getEvent] },
+    { method: "patch", path: "/api/calendar-events/:id", access, handlers: [updateEvent] },
+    { method: "delete", path: "/api/calendar-events/:id", access, handlers: [deleteEvent] },
+    // Backward-compatible alias (Step 3C clients and tests); `from` / `to` stay optional here.
+    { method: "get", path: "/api/my-planner", access, handlers: [listEvents(ListPlannerEventsQuerySchema)] },
+    { method: "post", path: "/api/my-planner", access, handlers: [createEvent] },
+    { method: "get", path: "/api/my-planner/:id", access, handlers: [getEvent] },
+    { method: "patch", path: "/api/my-planner/:id", access, handlers: [updateEvent] },
+    { method: "delete", path: "/api/my-planner/:id", access, handlers: [deleteEvent] },
   ];
 }

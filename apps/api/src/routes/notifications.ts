@@ -40,14 +40,16 @@ export function notificationRoutes(deps: NotificationDeps): RouteSpec[] {
       const { rows } = await client.query<NotificationRow>(
         `SELECT ${NOTIFICATION_COLUMNS}
          FROM public.notifications AS n
-         WHERE ($1::text IS NULL OR (n.read_at IS NULL) = ($1::text = 'true'))
-           AND ($2::uuid IS NULL OR (n.created_at, n.id) < (SELECT x.created_at, x.id FROM public.notifications AS x WHERE x.id = $2::uuid))
+         WHERE n.user_id = $4::uuid
+           AND ($1::text IS NULL OR (n.read_at IS NULL) = ($1::text = 'true'))
+           AND ($2::uuid IS NULL OR (n.created_at, n.id) < (SELECT x.created_at, x.id FROM public.notifications AS x WHERE x.id = $2::uuid AND x.user_id = $4::uuid))
          ORDER BY n.created_at DESC, n.id DESC
          LIMIT $3`,
-        [query.unread ?? null, query.cursor ?? null, query.limit + 1],
+        [query.unread ?? null, query.cursor ?? null, query.limit + 1, userId],
       );
       const unread = await client.query<{ count: number }>(
-        "SELECT count(*)::int AS count FROM public.notifications WHERE read_at IS NULL",
+        "SELECT count(*)::int AS count FROM public.notifications WHERE user_id = $1 AND read_at IS NULL",
+        [userId],
       );
       return { page: toPage(rows, query.limit), unread: unread.rows[0]?.count ?? 0 };
     });
@@ -63,9 +65,9 @@ export function notificationRoutes(deps: NotificationDeps): RouteSpec[] {
       // coalesce keeps the original read time, so marking twice is a harmless no-op.
       const { rows } = await client.query<NotificationRow>(
         `UPDATE public.notifications AS n SET read_at = coalesce(n.read_at, now())
-         WHERE n.id = $1
+         WHERE n.id = $1 AND n.user_id = $2
          RETURNING ${NOTIFICATION_COLUMNS}`,
-        [id],
+        [id, userId],
       );
       return rows[0];
     });
@@ -78,7 +80,7 @@ export function notificationRoutes(deps: NotificationDeps): RouteSpec[] {
     parseInput(ReadAllNotificationsRequestSchema, req.body ?? {});
 
     const updated = await sessions.withSession(userId, role, async (client) => {
-      const { rowCount } = await client.query("UPDATE public.notifications SET read_at = now() WHERE read_at IS NULL");
+      const { rowCount } = await client.query("UPDATE public.notifications SET read_at = now() WHERE user_id = $1 AND read_at IS NULL", [userId]);
       return rowCount ?? 0;
     });
     res.status(200).json({ updated });

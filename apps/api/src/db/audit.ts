@@ -9,7 +9,7 @@ import { pgConnectionParams } from "./connection.ts";
 
 const APP_ROLES = ["app_request", "app_import_matcher", "app_reporting", "app_admin"] as const;
 const API_ROLES = ["anon", "authenticated", "service_role"] as const;
-const EXPECTED_PUBLIC_TABLES = 34;
+const EXPECTED_PUBLIC_TABLES = 36;
 
 interface CheckResult {
   check: string;
@@ -442,6 +442,122 @@ async function main(): Promise<void> {
           (f) => !f.secdef && !f.public_exec && (f.config ?? []).some((c) => c.startsWith("search_path=")),
         ),
       routeGuardFunctions,
+    );
+
+    // 6c. Field execution + unified offline sync (migration 0011).
+    const fieldTriggers = await rows<{ tgname: string }>(`
+      SELECT tgname FROM pg_trigger
+      WHERE NOT tgisinternal AND tgenabled = 'O' AND tgname IN (
+        'visits_derive_deviation', 'visits_increment_visit_count', 'visits_guard',
+        'location_pings_append_only', 'location_pings_stamp', 'location_pings_maintain_latest',
+        'field_alerts_stamp', 'consent_records_stamp', 'joint_visit_cards_guard',
+        'visits_reject_invalidates_form')
+      ORDER BY tgname`);
+    record(
+      "field execution: visit / deviation / visit-count / ping / alert / consent / joint-card / ad-hoc-reject triggers enabled",
+      fieldTriggers.length === 10,
+      fieldTriggers.map((t) => t.tgname),
+    );
+    const fieldFunctions = await rows<{ proname: string; secdef: boolean; config: string[] | null; public_exec: boolean }>(`
+      SELECT p.proname, p.prosecdef AS secdef, p.proconfig AS config,
+             has_function_privilege('public', p.oid, 'EXECUTE') AS public_exec
+      FROM pg_proc AS p JOIN pg_namespace AS n ON n.oid = p.pronamespace
+      WHERE n.nspname = 'app_private' AND p.proname IN (
+        'visits_guard', 'location_pings_stamp', 'location_pings_maintain_latest', 'stamp_device_event',
+        'joint_visit_cards_guard', 'visits_reject_invalidates_form')`);
+    record(
+      "field guards: pinned search_path, no PUBLIC execute; only location_pings_maintain_latest and visits_reject_invalidates_form are SECURITY DEFINER",
+      fieldFunctions.length === 6 &&
+        fieldFunctions.every(
+          (f) =>
+            !f.public_exec &&
+            (f.config ?? []).some((c) => c.startsWith("search_path=")) &&
+            f.secdef === ["location_pings_maintain_latest", "visits_reject_invalidates_form"].includes(f.proname),
+        ),
+      fieldFunctions,
+    );
+    const [fieldPrivs] = await rows<{
+      ping_update: boolean;
+      count_update: boolean;
+      flip_policy_absent: boolean;
+      ping_unique_client: boolean;
+      latest_unique: boolean;
+      trail_index: boolean;
+    }>(`
+      SELECT has_table_privilege('app_request', 'public.location_pings', 'UPDATE')
+               OR has_column_privilege('app_request', 'public.location_pings', 'is_latest', 'UPDATE') AS ping_update,
+             has_column_privilege('app_request', 'public.doctors', 'total_visit_count', 'UPDATE')
+               OR has_column_privilege('app_request', 'public.chemists', 'total_visit_count', 'UPDATE') AS count_update,
+             NOT EXISTS (SELECT 1 FROM pg_policies
+                         WHERE schemaname = 'public' AND tablename = 'location_pings'
+                           AND policyname = 'pings_mr_latest_flip') AS flip_policy_absent,
+             EXISTS (SELECT 1 FROM pg_constraint
+                     WHERE conrelid = 'public.location_pings'::regclass AND contype = 'u'
+                       AND pg_get_constraintdef(oid) = 'UNIQUE (client_uuid)') AS ping_unique_client,
+             EXISTS (SELECT 1 FROM pg_indexes
+                     WHERE schemaname = 'public' AND tablename = 'location_pings'
+                       AND indexdef LIKE 'CREATE UNIQUE INDEX%(mr_user_id)%WHERE%is_latest%') AS latest_unique,
+             EXISTS (SELECT 1 FROM pg_indexes
+                     WHERE schemaname = 'public' AND tablename = 'location_pings'
+                       AND indexdef LIKE '%(mr_user_id, occurred_at)%') AS trail_index`);
+    record(
+      "field execution: app_request cannot UPDATE location_pings or total_visit_count; ping UNIQUE(client_uuid), one is_latest per MR, MR trail index",
+      !!fieldPrivs &&
+        !fieldPrivs.ping_update &&
+        !fieldPrivs.count_update &&
+        fieldPrivs.flip_policy_absent &&
+        fieldPrivs.ping_unique_client &&
+        fieldPrivs.latest_unique &&
+        fieldPrivs.trail_index,
+      fieldPrivs,
+    );
+    const [stockShape] = await rows<{
+      products_read_only: boolean;
+      products_unique: boolean;
+      products_admin_write: boolean;
+      stock_append_only: boolean;
+      stock_xor_check: boolean;
+      stock_qty_check: boolean;
+      stock_indexes: boolean;
+      stock_fks: boolean;
+      stamp_server_owned: boolean;
+      status_domain_check: boolean;
+    }>(`
+      SELECT NOT (has_table_privilege('app_request', 'public.products', 'INSERT')
+                  OR has_table_privilege('app_request', 'public.products', 'UPDATE')
+                  OR has_table_privilege('app_request', 'public.products', 'DELETE')) AS products_read_only,
+             EXISTS (SELECT 1 FROM pg_constraint
+                     WHERE conrelid = 'public.products'::regclass AND contype = 'u'
+                       AND pg_get_constraintdef(oid) = 'UNIQUE (name, packaging)') AS products_unique,
+             has_table_privilege('app_admin', 'public.products', 'INSERT')
+               AND has_table_privilege('app_admin', 'public.products', 'UPDATE') AS products_admin_write,
+             has_table_privilege('app_request', 'public.visit_stock_checks', 'INSERT')
+               AND NOT (has_table_privilege('app_request', 'public.visit_stock_checks', 'UPDATE')
+                        OR has_table_privilege('app_request', 'public.visit_stock_checks', 'DELETE')) AS stock_append_only,
+             EXISTS (SELECT 1 FROM pg_constraint
+                     WHERE conrelid = 'public.visit_stock_checks'::regclass AND contype = 'c'
+                       AND conname = 'visit_stock_checks_exactly_one_party') AS stock_xor_check,
+             EXISTS (SELECT 1 FROM pg_constraint
+                     WHERE conrelid = 'public.visit_stock_checks'::regclass AND contype = 'c'
+                       AND conname = 'visit_stock_checks_quantity_positive') AS stock_qty_check,
+             (SELECT count(*) FROM pg_indexes
+              WHERE schemaname = 'public' AND tablename = 'visit_stock_checks'
+                AND (indexdef LIKE '%(chemist_id, product_id, occurred_at)%'
+                     OR indexdef LIKE '%(doctor_id, product_id, occurred_at)%')) = 2 AS stock_indexes,
+             (SELECT array_agg(c.conname || ':' || c.confdeltype::text ORDER BY c.conname) FROM pg_constraint AS c
+              WHERE c.conrelid = 'public.visit_stock_checks'::regclass AND c.contype = 'f')
+               = ARRAY[
+                 'visit_stock_checks_chemist_id_chemists_id_fk:c', 'visit_stock_checks_doctor_id_doctors_id_fk:c',
+                 'visit_stock_checks_product_id_products_id_fk:r', 'visit_stock_checks_visit_id_visits_id_fk:c'
+               ] AS stock_fks,
+             has_column_privilege('app_request', 'public.chemists', 'customer_status', 'UPDATE')
+               AND NOT has_column_privilege('app_request', 'public.chemists', 'converted_to_existing_at', 'UPDATE') AS stamp_server_owned,
+             EXISTS (SELECT 1 FROM pg_constraint
+                     WHERE conrelid = 'public.chemists'::regclass AND conname = 'chemists_customer_status_domain') AS status_domain_check`);
+    record(
+      "shelf stock: products read-only for app_request, UNIQUE (name, packaging); visit_stock_checks append-only, XOR + quantity CHECKs, FKs, history indexes; customer_status ASM-writable, stamp server-owned",
+      !!stockShape && Object.values(stockShape).every((ok) => ok === true),
+      stockShape,
     );
     const [routeShape] = await rows<{ day_types: string[]; sunday_check_absent: boolean; sequence_deferrable: boolean }>(`
       SELECT (SELECT array_agg(e.enumlabel::text ORDER BY e.enumsortorder) FROM pg_enum AS e

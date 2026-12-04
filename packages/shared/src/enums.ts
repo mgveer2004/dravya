@@ -34,6 +34,11 @@ export const ENTITY_STATUSES = [
 export const EntityStatusSchema = z.enum(ENTITY_STATUSES);
 export type EntityStatus = z.infer<typeof EntityStatusSchema>;
 
+/** chemists.customer_status: NEW until the ASM marks the chemist EXISTING (one-way; the date is server-stamped). */
+export const CUSTOMER_STATUSES = ["NEW", "EXISTING"] as const;
+export const CustomerStatusSchema = z.enum(CUSTOMER_STATUSES);
+export type CustomerStatus = z.infer<typeof CustomerStatusSchema>;
+
 export const FACILITY_TYPES = ["FRONT_DOOR", "MAIN_GATE"] as const;
 export const FacilityTypeSchema = z.enum(FACILITY_TYPES);
 export type FacilityType = z.infer<typeof FacilityTypeSchema>;

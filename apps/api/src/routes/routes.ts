@@ -1,5 +1,10 @@
 import {
+  AdHocStopParamsSchema,
+  CreateAdHocStopRequestSchema,
   CreateRoutePlanRequestSchema,
+  DEVICE_CLOCK_SKEW_MAX_SECONDS,
+  EndRouteParamsSchema,
+  EndRouteRequestSchema,
   istDateOf,
   ListRoutePlansQuerySchema,
   RoutePlanParamsSchema,
@@ -16,8 +21,12 @@ import type { Sessions } from "../db/session.ts";
 import { isPgError, type DbClient } from "../db/types.ts";
 import { HttpError, parseInput } from "../http/errors.ts";
 import { ALL_ROLES, type RouteSpec } from "../http/routes.ts";
+import { logger } from "../logger.ts";
 import { authOf } from "../middleware/require-auth.ts";
-import { toPage, translateDbError, uuidCursor } from "./territory-common.ts";
+import { readPublication } from "../realtime/queries.ts";
+import { newEffects, type LivePublication, type LivePublisher } from "../realtime/types.ts";
+import { autoDivertOpenTargets } from "./sync.ts";
+import { lockKey, toPage, translateDbError, uuidCursor } from "./territory-common.ts";
 
 /**
  * Step 3C weekly route planner (drizzle/0001 RLS + 0010 guards).
@@ -27,7 +36,7 @@ import { toPage, translateDbError, uuidCursor } from "./territory-common.ts";
  * pre-checks (the 0010 triggers remain the authority) and the idempotent question freeze at Start Navigation.
  */
 
-export type RouteDeps = { sessions: Sessions };
+export type RouteDeps = { sessions: Sessions; publisher?: LivePublisher };
 
 const ASM_ONLY: readonly Role[] = ["ASM"];
 const MR_ONLY: readonly Role[] = ["MR"];
@@ -43,6 +52,15 @@ const TRIGGER_ERRORS: Readonly<Record<string, HttpError>> = {
   NAVIGATION_NOT_TODAY: new HttpError(409, "NAVIGATION_NOT_TODAY"),
   NAVIGATION_NOT_STARTED: new HttpError(409, "NAVIGATION_NOT_STARTED"),
   QUESTIONNAIRE_VISIT_MISMATCH: new HttpError(409, "QUESTIONNAIRE_VISIT_MISMATCH"),
+  TARGET_ALREADY_ON_ROUTE: new HttpError(409, "TARGET_ALREADY_ON_ROUTE"),
+  ROUTE_LIFECYCLE_LOCKED: new HttpError(409, "ROUTE_LIFECYCLE_LOCKED"),
+  ROUTE_NOT_STARTED: new HttpError(409, "ROUTE_NOT_STARTED"),
+  OCCURRED_AT_IN_FUTURE: new HttpError(400, "OCCURRED_AT_IN_FUTURE"),
+};
+
+const AD_HOC_ERRORS: Readonly<Record<string, HttpError>> = {
+  route_plan_stops_client_uuid_unique: new HttpError(409, "CLIENT_UUID_CONFLICT"),
+  route_stop_targets_stop_doctor_key: new HttpError(400, "DUPLICATE_TARGET_IN_STOP"),
 };
 
 const DB_ERRORS: Readonly<Record<string, HttpError>> = {
@@ -625,6 +643,260 @@ export function routePlanRoutes(deps: RouteDeps): RouteSpec[] {
     }
   };
 
+  type AdHocTargetOut = {
+    route_stop_target_id: string;
+    target_type: string;
+    doctor_id: string | null;
+    chemist_id: string | null;
+    is_linked_chemist: boolean;
+    questionnaire_instance_id: string | null;
+  };
+
+  const loadAdHocTargets = async (client: DbClient, stopId: string): Promise<AdHocTargetOut[]> => {
+    const { rows } = await client.query<AdHocTargetOut>(
+      `SELECT t.id AS route_stop_target_id, t.target_type::text AS target_type, t.doctor_id, t.chemist_id,
+              t.is_linked_chemist, q.id AS questionnaire_instance_id
+       FROM public.route_stop_targets AS t
+       LEFT JOIN public.questionnaire_instances AS q
+         ON q.route_plan_stop_id = t.route_plan_stop_id
+        AND q.doctor_id IS NOT DISTINCT FROM t.doctor_id
+        AND q.chemist_id IS NOT DISTINCT FROM t.chemist_id
+       WHERE t.route_plan_stop_id = $1
+       ORDER BY (t.target_type = 'DOCTOR') DESC, t.created_at, t.id`,
+      [stopId],
+    );
+    return rows;
+  };
+
+  /**
+   * MR adds an ACTIVE doctor / chemist of an Area currently assigned to them to today's started route. The 0011
+   * guards enforce ACTIVE + in-Area + not-already-on-route; the stop is always an UNAPPROVED_DEVIATION until the
+   * direct ASM decides before 9:30 PM IST. `client_uuid` (route_plan_stops.client_uuid) makes it idempotent.
+   */
+  const createAdHocStop: RequestHandler = async (req, res) => {
+    const actor = authOf(req);
+    const { id } = parseInput(AdHocStopParamsSchema, req.params);
+    const body = parseInput(CreateAdHocStopRequestSchema, req.body);
+
+    try {
+      const outcome = await sessions.withSession(actor.userId, actor.role, async (client) => {
+        const { rows } = await client.query<{
+          route_started_at: Date | null;
+          route_ended_at: Date | null;
+          plan_date: string;
+          day_type: string;
+          ist_today: string;
+        }>(
+          `SELECT p.route_started_at, p.route_ended_at, p.plan_date::text AS plan_date, p.day_type::text AS day_type,
+                  to_char((now() AT TIME ZONE 'Asia/Kolkata')::date, 'YYYY-MM-DD') AS ist_today
+           FROM public.route_plans AS p
+           WHERE p.id = $1 AND p.mr_user_id = $2 AND p.status = 'PUBLISHED'`,
+          [id, actor.userId],
+        );
+        const plan = rows[0];
+        if (!plan) throw new HttpError(404, "ROUTE_NOT_FOUND");
+
+        // A replay of an already-created stop answers with that stop, whatever has happened to the route since.
+        const { rows: existing } = await client.query<{ id: string; route_plan_id: string; sequence: number }>(
+          "SELECT id, route_plan_id, sequence FROM public.route_plan_stops WHERE client_uuid = $1",
+          [body.client_uuid],
+        );
+        if (existing[0]) {
+          if (existing[0].route_plan_id !== id) throw new HttpError(409, "CLIENT_UUID_CONFLICT");
+          return { created: false as const, stopId: existing[0].id, sequence: Number(existing[0].sequence), targets: await loadAdHocTargets(client, existing[0].id) };
+        }
+
+        if (plan.plan_date !== plan.ist_today) throw new HttpError(409, "NAVIGATION_NOT_TODAY");
+        if (plan.route_started_at === null) throw new HttpError(409, "ROUTE_NOT_STARTED");
+        if (plan.route_ended_at !== null) throw new HttpError(409, "ROUTE_ALREADY_ENDED");
+
+        await lockKey(client, `ad-hoc-stop:${id}`);
+        const { rows: stopRows } = await client.query<{ id: string; sequence: number }>(
+          `INSERT INTO public.route_plan_stops (route_plan_id, sequence, origin, deviation_status, added_by, client_uuid)
+           SELECT $1::uuid, COALESCE(MAX(s.sequence), 0) + 1, 'MR_AD_HOC'::public.stop_origin,
+                  'UNAPPROVED_DEVIATION'::public.deviation_status, $2::uuid, $3::uuid
+           FROM public.route_plan_stops AS s WHERE s.route_plan_id = $1
+           RETURNING id, sequence`,
+          [id, actor.userId, body.client_uuid],
+        );
+        const stop = stopRows[0]!;
+
+        await client.query(
+          `INSERT INTO public.route_stop_targets (route_plan_stop_id, target_type, doctor_id, chemist_id, is_linked_chemist)
+           SELECT $1::uuid, u.target_type::public.target_type, u.doctor_id, u.chemist_id, u.is_linked
+           FROM unnest($2::text[], $3::uuid[], $4::uuid[], $5::boolean[]) AS u(target_type, doctor_id, chemist_id, is_linked)`,
+          [
+            stop.id,
+            body.targets.map((t) => t.target_type),
+            body.targets.map((t) => t.doctor_id ?? null),
+            body.targets.map((t) => t.chemist_id ?? null),
+            body.targets.map((t) => t.is_linked_chemist),
+          ],
+        );
+
+        // Frozen Layer-1 form, LEAST(total_visit_count + 1, 9). A client-generated id (offline form) is kept.
+        const { rows: targetRows } = await client.query<{ id: string; doctor_id: string | null; chemist_id: string | null }>(
+          "SELECT id, doctor_id, chemist_id FROM public.route_stop_targets WHERE route_plan_stop_id = $1",
+          [stop.id],
+        );
+        const formIdFor = (t: { doctor_id: string | null; chemist_id: string | null }) =>
+          body.targets.find((x) => (x.doctor_id ?? null) === t.doctor_id && (x.chemist_id ?? null) === t.chemist_id)
+            ?.questionnaire_instance_id ?? null;
+        const { rowCount: formCount } = await client.query(
+          `INSERT INTO public.questionnaire_instances
+             (id, target_type, doctor_id, chemist_id, mr_user_id, route_plan_stop_id, visit_number, source_type,
+              questions_snapshot, status)
+           SELECT COALESCE(u.form_id, gen_random_uuid()), t.target_type, t.doctor_id, t.chemist_id, $2::uuid, s.id,
+                  v.visit_number, 'STATIC_BANK'::public.questionnaire_source_type, q.snapshot,
+                  'PENDING'::public.questionnaire_status
+           FROM public.route_plan_stops AS s
+           JOIN public.route_stop_targets AS t ON t.route_plan_stop_id = s.id
+           JOIN unnest($3::uuid[], $4::uuid[]) AS u(target_id, form_id) ON u.target_id = t.id
+           LEFT JOIN public.doctors AS d ON d.id = t.doctor_id
+           LEFT JOIN public.chemists AS c ON c.id = t.chemist_id
+           CROSS JOIN LATERAL (
+             SELECT LEAST(COALESCE(d.total_visit_count, c.total_visit_count) + 1, 9) AS visit_number
+           ) AS v
+           CROSS JOIN LATERAL (
+             SELECT jsonb_agg(
+                      jsonb_build_object(
+                        'question_bank_id', qb.id, 'question_key', qb.question_key, 'question_text', qb.question_text,
+                        'question_type', qb.question_type::text, 'options', qb.options, 'allow_other', qb.allow_other,
+                        'is_required', qb.is_required, 'sort_order', qb.sort_order, 'layer', qb.layer)
+                      ORDER BY qb.sort_order, qb.id) AS snapshot
+             FROM public.question_bank AS qb
+             WHERE qb.target_type = t.target_type AND qb.layer = 1 AND qb.visit_number = v.visit_number AND qb.is_active
+           ) AS q
+           WHERE s.id = $1
+             AND COALESCE(d.total_visit_count, c.total_visit_count) IS NOT NULL
+             AND q.snapshot IS NOT NULL`,
+          [stop.id, actor.userId, targetRows.map((t) => t.id), targetRows.map(formIdFor)],
+        );
+        if (formCount !== targetRows.length) throw new HttpError(409, "QUESTION_BANK_INCOMPLETE");
+
+        return { created: true as const, stopId: stop.id, sequence: Number(stop.sequence), targets: await loadAdHocTargets(client, stop.id) };
+      });
+
+      if (outcome.created) await notifyAdHocStop(actor, id, outcome.stopId);
+
+      res.status(outcome.created ? 201 : 200).json({
+        stop_id: outcome.stopId,
+        client_uuid: body.client_uuid,
+        route_plan_id: id,
+        sequence: outcome.sequence,
+        origin: "MR_AD_HOC",
+        deviation_status: "UNAPPROVED_DEVIATION",
+        targets: outcome.targets,
+      });
+    } catch (err) {
+      throw routeError(err, AD_HOC_ERRORS);
+    }
+  };
+
+  /**
+   * Tells the direct ASM an ad-hoc stop awaits a decision. `public.notifications` is written only by the admin
+   * role, so this is a second, actor-verified admin transaction; a failure is logged and never fails the stop.
+   */
+  const notifyAdHocStop = async (actor: { userId: string; role: Role }, routeId: string, stopId: string) => {
+    try {
+      await sessions.withActorAdminSession(actor, async (client) => {
+        await client.query(
+          `INSERT INTO public.notifications (user_id, type, title, body, metadata)
+           SELECT mr.manager_id, 'AD_HOC_STOP_PENDING', 'Ad-hoc stop awaiting your decision',
+                  mr.full_name || ' added an ad-hoc stop. Approve or reject it before 9:30 PM IST.',
+                  jsonb_build_object('route_plan_id', $2::uuid, 'route_plan_stop_id', $3::uuid, 'mr_user_id', mr.id)
+           FROM public.users AS mr
+           WHERE mr.id = $1 AND mr.manager_id IS NOT NULL
+             AND NOT EXISTS (
+               SELECT 1 FROM public.notifications AS n
+               WHERE n.user_id = mr.manager_id AND n.type = 'AD_HOC_STOP_PENDING' AND n.metadata ->> 'route_plan_stop_id' = $3::text
+             )`,
+          [actor.userId, routeId, stopId],
+        );
+      });
+    } catch (err) {
+      logger.warn({ err, stopId }, "ad-hoc stop notification failed");
+    }
+  };
+
+  /**
+   * End Route (one-way): every still-PLANNED target becomes EOD_AUTO_DIVERT (no Red Alert, total_visit_count
+   * untouched), `route_ended_at` is stamped and the EOD counts are returned. A repeat call returns the same summary.
+   */
+  const endRoute: RequestHandler = async (req, res) => {
+    const actor = authOf(req);
+    const { id } = parseInput(EndRouteParamsSchema, req.params);
+    const body = parseInput(EndRouteRequestSchema, req.body ?? {});
+
+    try {
+      const result = await sessions.withSession(actor.userId, actor.role, async (client) => {
+        const { rows } = await client.query<{
+          route_started_at: Date | null;
+          route_ended_at: Date | null;
+          now_ms: string;
+        }>(
+          `SELECT p.route_started_at, p.route_ended_at, (extract(epoch FROM now()) * 1000)::bigint::text AS now_ms
+           FROM public.route_plans AS p
+           WHERE p.id = $1 AND p.mr_user_id = $2 AND p.status = 'PUBLISHED'
+           FOR UPDATE OF p`,
+          [id, actor.userId],
+        );
+        const plan = rows[0];
+        if (!plan) throw new HttpError(404, "ROUTE_NOT_FOUND");
+        if (plan.route_started_at === null) throw new HttpError(409, "ROUTE_NOT_STARTED");
+
+        let endedAt = plan.route_ended_at;
+        let publication: LivePublication | undefined;
+        if (endedAt === null) {
+          const nowMs = Number(plan.now_ms);
+          const requested = body.ended_at ? Date.parse(body.ended_at) : nowMs;
+          if (requested > nowMs + DEVICE_CLOCK_SKEW_MAX_SECONDS * 1000) throw new HttpError(400, "OCCURRED_AT_IN_FUTURE");
+          // Never before Start Route (route_plans_lifecycle_order) and never after the server clock.
+          const stamped = new Date(Math.min(nowMs, Math.max(requested, plan.route_started_at.getTime())));
+
+          const effects = newEffects();
+          await autoDivertOpenTargets(client, actor.userId, id, stamped.toISOString(), effects);
+          const { rows: ended } = await client.query<{ route_ended_at: Date }>(
+            `UPDATE public.route_plans SET route_ended_at = $2::timestamptz, updated_at = now()
+             WHERE id = $1 AND route_ended_at IS NULL
+             RETURNING route_ended_at`,
+            [id, stamped.toISOString()],
+          );
+          if (!ended[0]) throw new HttpError(403, "FORBIDDEN");
+          endedAt = ended[0].route_ended_at;
+
+          // The MR's dot flips to ROUTE_ENDED: read the snapshot now (this session sees the new stamp) and push
+          // it only after COMMIT. Only the call that really ended the route publishes; a repeat call changes nothing.
+          if (deps.publisher) {
+            const read = await readPublication(client, { mrUserId: actor.userId, alertIds: [] });
+            publication = { position: read.position, alerts: [], cards: effects.cards };
+          }
+        }
+
+        const { rows: counts } = await client.query<Record<string, number>>(
+          `SELECT count(*)::int AS total_targets,
+                  count(*) FILTER (WHERE t.status::text IN ('ON_SITE', 'SUBMITTED_VIA_WATERMARK'))::int AS visited,
+                  count(*) FILTER (WHERE t.status::text = 'DID_NOT_MEET')::int AS did_not_meet,
+                  count(*) FILTER (WHERE t.status::text = 'MR_DIVERTED')::int AS mr_diverted,
+                  count(*) FILTER (WHERE t.status::text = 'LEFT_WITHOUT_SUBMIT')::int AS left_without_submit,
+                  count(*) FILTER (WHERE t.status::text = 'EOD_AUTO_DIVERT')::int AS eod_auto_diverted,
+                  (SELECT count(*)::int FROM public.visits AS v
+                    WHERE v.route_plan_id = $1 AND v.deviation_status = 'UNAPPROVED_DEVIATION' AND v.met IS TRUE)
+                    AS ad_hoc_pending_approval
+           FROM public.route_stop_targets AS t
+           JOIN public.route_plan_stops AS s ON s.id = t.route_plan_stop_id
+           WHERE s.route_plan_id = $1`,
+          [id],
+        );
+        return { endedAt, summary: counts[0]!, publication };
+      });
+      if (result.publication) deps.publisher?.publish(result.publication);
+      res.status(200).json({ route_plan_id: id, route_ended_at: result.endedAt, summary: result.summary });
+    } catch (err) {
+      throw routeError(err);
+    }
+  };
+
   const protectedFor = (roles: readonly Role[]) => ({ kind: "protected", roles }) as const;
 
   return [
@@ -634,5 +906,7 @@ export function routePlanRoutes(deps: RouteDeps): RouteSpec[] {
     { method: "patch", path: "/api/routes/:id", access: protectedFor(ASM_ONLY), handlers: [updateRoute] },
     { method: "delete", path: "/api/routes/:id", access: protectedFor(ASM_ONLY), handlers: [deleteRoute] },
     { method: "post", path: "/api/routes/:id/start", access: protectedFor(MR_ONLY), handlers: [startRoute] },
+    { method: "post", path: "/api/routes/:id/ad-hoc-stops", access: protectedFor(MR_ONLY), handlers: [createAdHocStop] },
+    { method: "post", path: "/api/routes/:id/end", access: protectedFor(MR_ONLY), handlers: [endRoute] },
   ];
 }

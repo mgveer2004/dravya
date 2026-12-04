@@ -14,6 +14,10 @@ export type RateLimitConfig = {
   changePasswordPerUser: Limit;
   /** Global authenticated budget per user. */
   authenticatedPerUser: Limit;
+  /** POST /api/sync/batch per user (security standard: 30 req / min). */
+  syncBatchPerUser: Limit;
+  /** CEO bulk CSV exports per user, shared by all four /api/exports/* endpoints (security standard: 3 / 15 min). */
+  exportPerUser: Limit;
 };
 
 export const DEFAULT_RATE_LIMITS: RateLimitConfig = {
@@ -21,6 +25,8 @@ export const DEFAULT_RATE_LIMITS: RateLimitConfig = {
   loginPerIdentifier: { limit: 10, windowMs: 15 * 60_000 },
   changePasswordPerUser: { limit: 10, windowMs: 15 * 60_000 },
   authenticatedPerUser: { limit: 120, windowMs: 60_000 },
+  syncBatchPerUser: { limit: 30, windowMs: 60_000 },
+  exportPerUser: { limit: 3, windowMs: 15 * 60_000 },
 };
 
 const BASE: Partial<Options> = {

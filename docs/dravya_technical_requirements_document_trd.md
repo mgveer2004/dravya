@@ -130,6 +130,8 @@ Drizzle ORM (`0.45.x`) handles standard CRUD and transactional queries. Paramete
 
 All mobile writes — including visit submissions, diverts, joint visit answers, DLP incidents, consent logs, and GPS pings/heartbeats — ingest through one single idempotent endpoint: `POST /api/sync/batch`. No separate `/api/location/ping` or `/api/location/heartbeat` routes exist.
 
+- **Event Types (10 total):** `VISIT_SUBMISSION`, `MR_DIVERTED`, `LEFT_WITHOUT_SUBMIT`, `EOD_AUTO_DIVERT`, `JOINT_VISIT_ANSWER`, `DLP_INCIDENT`, `CONSENT_RECORD`, `LOCATION_PING`, `LOCATION_HEARTBEAT`, and `YELLOW_ALERT`.
+- **Ad-Hoc Route Targets:** An MR may only append **`ACTIVE`** doctors or chemists inside their currently assigned Areas to today's live route; `PENDING_APPROVAL` entities are rejected.
 - **Idempotency:** Every item carries a client-generated `client_uuid`. Express deduplicates against DB unique constraints before writing and returns a per-item array: `{ client_uuid, status: "ACCEPTED" | "REJECTED", reason? }`.
 - **Dual-Clock Architecture:** `occurred_at` records the device's GNSS fix timestamp (never device wall-clock); `recorded_at` records server receipt time; `sync_lag_seconds` computes the delta.
 - **Direct Batched `location_pings` Persistence:** Location pings write directly inside `POST /api/sync/batch` (no volatile 60-second RAM write buffer, preventing trail loss on deploys). Incoming batches are deduplicated by `client_uuid`, sorted by `occurred_at ASC`, and committed atomically so only the single newest timestamp updates `is_latest = true` (protecting against out-of-order delayed syncs moving live map markers backward).
@@ -160,7 +162,7 @@ All mobile writes — including visit submissions, diverts, joint visit answers,
 - **Token & Key Vault (`expo-secure-store`):** All sensitive mobile credentials — short-lived JWT access token, rotating refresh token, and the 256-bit local SQLite encryption key — are stored exclusively in `expo-secure-store` (backed by iOS Keychain and Android Keystore). Plain `AsyncStorage` is never used for credentials or keys.
 - **Encrypted Local Database (`expo-sqlite` + SQLCipher):** Compiled with `useSQLCipher: true` via Expo config plugin and EAS/dev-client build. On launch, the client retrieves the key from `expo-secure-store` and unlocks the database via `PRAGMA key`. Local tables split into two strict classes:
   1. **Append-Only Outbox (`local_outbox_queue`):** Columns `client_uuid` (PK), `payload_type`, `priority INTEGER NOT NULL` (values 1–4), `payload_json`, `sync_status` (`PENDING | SYNCED | FAILED`), `retry_count`, `created_at`, indexed on `(sync_status, priority ASC, created_at ASC)` so the 30-second sync loop never scans synced history. SQLite triggers prohibit updates, deletions, or backward status transitions.
-  2. **Mutable Local Cache Tables:** `local_route_days`, `local_route_stops`, `local_stop_parties`, `local_party_drafts`, `local_pob_lines`, `local_questionnaire_instances`, and `local_fallback_templates`. Every local state transition commits both the mutable update and its outbox row in one atomic SQLite transaction.
+  2. **Mutable Local Cache Tables:** `local_route_days`, `local_route_stops`, `local_stop_parties`, `local_party_drafts`, `local_pob_lines`, `local_questionnaire_instances`, `local_fallback_templates`, and `local_products` (offline Shelf Stock catalog). Every local state transition commits both the mutable update and its outbox row in one atomic SQLite transaction.
 
 ### 5.2 Mobile Sync Manager & Suspension Kill-Switch Mechanics
 
@@ -187,7 +189,7 @@ Because Express serves all users from a single Node.js event loop, these guardra
 
 - **Mandatory Cursor Pagination (Mobile & Web):** Every unbounded collection endpoint (Doctors, Chemists, Visits, Stockist Sales Lines, Alerts, Audit Logs, Approval Queues) must enforce cursor-based (keyset) pagination (`WHERE <sort_col> < :last_seen ORDER BY <sort_col> DESC LIMIT :limit`) and server-side `?search=` filtering — never full-table dumps.
 - **Strict Zod Caps:** Shared query validation in `packages/shared` enforces `limit` default = `50`, hard cap = `100` (`limit > 100` rejected with `400 Bad Request`).
-- **Bounded Exceptions:** Plain `LIMIT` / `OFFSET` is permitted strictly on structurally small lists (e.g., an ASM's MR roster or an Area's Micro-Areas). Single-day naturally bounded responses (morning prefetch, team live dots, 1-day MR GPS trail) are exempt.
+- **Bounded Exceptions:** Plain `LIMIT` / `OFFSET` is permitted strictly on structurally small lists (e.g., an ASM's MR roster or an Area's Micro-Areas). Single-day naturally bounded responses (morning prefetch, team live dots, 1-day MR GPS trail) are exempt. Single-day MR trails (`GET /api/live-map/mr/:mrId/trail?date=YYYY-MM-DD`) and team live dots stay unpaginated: they accept no `limit` or `cursor` parameters.
 - **Streamed CEO Bulk Exports (HTTPS):** Require a bounded date range (max 365 days), stream rows in 500-row keyset chunks directly into the HTTP response stream (never buffered into one array or `JSON.stringify()`), and allow max 1 concurrent export server-wide.
 
 ### 6.2 Concrete Rate Limits (`express-rate-limit`, In-Memory)
@@ -220,6 +222,7 @@ Express must configure `app.set('trust proxy', 1)` (matching the PaaS reverse-pr
 
 - **Request Body Limits:** Global `express.json({ limit: '512kb' })`; Stockist PDF upload route capped at 10 MB with server-side `%PDF-` magic-byte verification (never trust file extensions).
 - **PDF Extraction Semaphore:** In-process concurrency cap of max 2 simultaneous PDF extractions (additional concurrent uploads queue briefly or return `429 Retry-After`) to prevent buffer RAM spikes.
+- **Phase 2 Stockist PDF 3-Layer Duplicate Shield:** Prevents double-counted sales when the same or overlapping bills are uploaded again: (1) a SHA-256 file fingerprint rejects a byte-identical PDF; (2) per-distributor invoice uniqueness on `(stockist_id, invoice_no, product_id, bill_date)` skips already-saved lines on overlapping uploads; and (3) a per-distributor date-range coverage log records which bill dates each distributor's uploads already cover.
 - **Outbound `AbortSignal.timeout()` Caps:** 10s for Expo Push (always dispatched asynchronously after DB commit, never blocking HTTP responses), 15s for Gemini Text-to-SQL, and 30s for Gemini PDF extraction and RAG generation.
 
 ### 6.5 Container Memory Ceiling, Structured Logging & Process Lifecycle
@@ -266,7 +269,7 @@ Four constrained database roles exist — none hold `BYPASSRLS`, none hold `SUPE
 
 ## 8. Automation, CI/CD & Startup Verification Gates
 
-- **Database-Native Scheduling:** Recurring background jobs (daily 10:00 PM IST ad-hoc invalidation, daily EOD aggregation, stale sales-line escalation, 28-day PDF purge, distributor escalation, 7-day identity ghost check, monthly missed-cycle computation, and monthly child-partition pre-creation for `pii_access_audit`) run inside PostgreSQL via `pg_cron` and `pg_net`. DPDP erasure cascades run synchronously in Express (never cron-batched).
+- **Database-Native Scheduling:** Recurring background jobs (daily 9:30 PM IST / `16:00 UTC` ad-hoc invalidation, daily 10:00 PM IST / `16:30 UTC` EOD route auto-close, daily EOD aggregation, stale sales-line escalation, 28-day PDF purge, distributor escalation, 7-day identity ghost check, monthly missed-cycle computation, and monthly child-partition pre-creation for `pii_access_audit`) run inside PostgreSQL via `pg_cron` and `pg_net`. DPDP erasure cascades run synchronously in Express (never cron-batched).
 - **Mandatory Boot & CI Fail-Closed Checks:** Express refuses to boot (and CI fails the build) if any of the following automated checks fail:
   1. **Forced RLS Coverage:** Every table has `ENABLE ROW LEVEL SECURITY` and `FORCE ROW LEVEL SECURITY` plus an explicit policy or documented no-client-access entry.
   2. **Role Safety:** Connected database roles hold zero `BYPASSRLS`, zero `SUPERUSER`, and own zero tables.
