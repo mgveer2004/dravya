@@ -193,11 +193,13 @@ export function meRoutes(deps: MeDeps): RouteSpec[] {
     const actor = authOf(req);
     const body = parseInput(RegisterPushTokenRequestSchema, req.body);
 
+    let previousHolders: string[] = [];
     const updatedAt = await sessions.withActorAdminSession(actor, async (client) => {
-      await client.query(
-        "UPDATE public.users SET push_token = NULL, updated_at = now() WHERE push_token = $1 AND id <> $2",
+      const { rows: previous } = await client.query<{ id: string }>(
+        "UPDATE public.users SET push_token = NULL, updated_at = now() WHERE push_token = $1 AND id <> $2 RETURNING id",
         [body.push_token, actor.userId],
       );
+      previousHolders = previous.map((row) => row.id);
       const { rows } = await client.query<{ updated_at: Date | string }>(
         `UPDATE public.users
          SET push_token = $2, device_platform = $3::public.device_platform, updated_at = now()
@@ -209,6 +211,10 @@ export function meRoutes(deps: MeDeps): RouteSpec[] {
       if (!row) throw new HttpError(401, "UNAUTHORIZED");
       return row.updated_at;
     });
+    // Moving a device credential between accounts is security-relevant (shared handset or hijack); ids only, never the token.
+    for (const previousUserId of previousHolders) {
+      req.log.warn({ actor_user_id: actor.userId, previous_user_id: previousUserId }, "push token reassigned between users");
+    }
     res.status(200).json({
       registered: true,
       device_platform: body.device_platform,

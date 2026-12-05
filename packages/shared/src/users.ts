@@ -76,8 +76,11 @@ export type EmailDelivery = z.infer<typeof EmailDeliverySchema>;
 
 export const CreateUserResponseSchema = z.strictObject({
   user: SafeUserSchema,
-  /** Shown exactly once; the server keeps only the scrypt hash. */
-  temporary_password: z.string(),
+  /**
+   * Present ONLY when the welcome email could not be delivered (`email_delivery.sent === false`); it is then the
+   * sole way to hand the credential over. Shown exactly once; the server keeps only the scrypt hash.
+   */
+  temporary_password: z.string().optional(),
   email_delivery: EmailDeliverySchema,
 });
 export type CreateUserResponse = z.infer<typeof CreateUserResponseSchema>;

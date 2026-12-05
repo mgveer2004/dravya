@@ -9,7 +9,12 @@ import { pgConnectionParams } from "./connection.ts";
 
 const APP_ROLES = ["app_request", "app_import_matcher", "app_reporting", "app_admin"] as const;
 const API_ROLES = ["anon", "authenticated", "service_role"] as const;
-const EXPECTED_PUBLIC_TABLES = 36;
+const EXPECTED_PUBLIC_TABLES = 37;
+/** Zero-privilege runtime logins (migration 0012) and the single constrained role each may SET ROLE into. */
+const LOGIN_ROLES = [
+  { login: "dravya_api_request", target: "app_request" },
+  { login: "dravya_api_admin", target: "app_admin" },
+] as const;
 
 interface CheckResult {
   check: string;
@@ -96,6 +101,94 @@ async function main(): Promise<void> {
       "postgres can SET (but does not INHERIT) each app role",
       membership.length === APP_ROLES.length && membership.every((m) => m.can_set && !m.inherits),
       membership,
+    );
+
+    // 2b. Zero-privilege runtime LOGIN roles (migration 0012, H1): SET-only members of exactly one app_* role.
+    const loginRoles = await rows<{
+      rolname: string;
+      rolsuper: boolean;
+      rolbypassrls: boolean;
+      rolcanlogin: boolean;
+      rolinherit: boolean;
+      rolcreaterole: boolean;
+      rolcreatedb: boolean;
+      rolreplication: boolean;
+      owned: number;
+      member_of: string[] | null;
+    }>(
+      `SELECT r.rolname, r.rolsuper, r.rolbypassrls, r.rolcanlogin, r.rolinherit, r.rolcreaterole, r.rolcreatedb,
+              r.rolreplication,
+              (SELECT count(*)::int FROM pg_class AS c WHERE c.relowner = r.oid) AS owned,
+              (SELECT array_agg(g.rolname || ':set=' || m.set_option::text || ':inherit=' || m.inherit_option::text ORDER BY g.rolname)
+               FROM pg_auth_members AS m JOIN pg_roles AS g ON g.oid = m.roleid WHERE m.member = r.oid) AS member_of
+       FROM pg_roles AS r WHERE r.rolname = ANY($1::text[]) ORDER BY r.rolname`,
+      [LOGIN_ROLES.map((l) => l.login)],
+    );
+    record("both API login roles exist (dravya_api_request, dravya_api_admin)", loginRoles.length === LOGIN_ROLES.length, loginRoles.map((r) => r.rolname));
+    for (const { login, target } of LOGIN_ROLES) {
+      const r = loginRoles.find((row) => row.rolname === login);
+      record(
+        `${login}: LOGIN, no SUPERUSER / BYPASSRLS / INHERIT / CREATEROLE / CREATEDB / REPLICATION, owns 0 relations, member only of ${target} (SET, no INHERIT)`,
+        !!r &&
+          r.rolcanlogin &&
+          !r.rolsuper &&
+          !r.rolbypassrls &&
+          !r.rolinherit &&
+          !r.rolcreaterole &&
+          !r.rolcreatedb &&
+          !r.rolreplication &&
+          r.owned === 0 &&
+          r.member_of?.length === 1 &&
+          r.member_of[0] === `${target}:set=true:inherit=false`,
+        r ?? "missing",
+      );
+    }
+    const [loginPrivs] = await rows<{ table_privs: number; bootstrap_exec: boolean; schema_usage: boolean }>(
+      `SELECT (SELECT count(*)::int FROM pg_class AS c
+              CROSS JOIN LATERAL aclexplode(c.relacl) AS a
+              JOIN pg_roles AS g ON g.oid = a.grantee
+              WHERE g.rolname = ANY($1::text[])) AS table_privs,
+             bool_and(has_function_privilege(l, f, 'EXECUTE')) AS bootstrap_exec,
+             bool_and(has_schema_privilege(l, 'app', 'USAGE') AND has_schema_privilege(l, 'app_private', 'USAGE')) AS schema_usage
+       FROM unnest($1::text[]) AS l
+       CROSS JOIN unnest(ARRAY['app.begin_session(uuid, text)', 'app_private.bind_session_context(uuid, text)',
+                               'app.begin_service_session(text)']) AS f`,
+      [LOGIN_ROLES.map((l) => l.login)],
+    );
+    record(
+      "API login roles hold no table privileges of their own, and can execute only the session bootstrap",
+      !!loginPrivs && loginPrivs.table_privs === 0 && loginPrivs.bootstrap_exec && loginPrivs.schema_usage,
+      loginPrivs,
+    );
+
+    // 2c. Rotating refresh tokens + suspension provenance (migration 0012, H2 / M1).
+    const [refreshShape] = await rows<{
+      forced: boolean;
+      admin_only: boolean;
+      hash_unique: boolean;
+      status_columns: number;
+      closure_admin_select: boolean;
+    }>(`
+      SELECT (SELECT c.relrowsecurity AND c.relforcerowsecurity FROM pg_class AS c WHERE c.oid = 'public.refresh_tokens'::regclass) AS forced,
+             NOT (SELECT bool_or(has_table_privilege(r, 'public.refresh_tokens', 'SELECT'))
+                  FROM unnest(ARRAY['app_request', 'app_reporting', 'app_import_matcher', 'anon', 'authenticated']) AS r
+                  WHERE EXISTS (SELECT 1 FROM pg_roles WHERE rolname = r))
+               AND has_table_privilege('app_admin', 'public.refresh_tokens', 'INSERT')
+               AND has_table_privilege('app_admin', 'public.refresh_tokens', 'UPDATE') AS admin_only,
+             EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.refresh_tokens'::regclass
+                       AND contype = 'u' AND pg_get_constraintdef(oid) = 'UNIQUE (token_hash)') AS hash_unique,
+             (SELECT count(*)::int FROM pg_attribute WHERE attrelid = 'public.users'::regclass AND NOT attisdropped
+                AND attname IN ('status_changed_by', 'status_changed_by_role')) AS status_columns,
+             has_table_privilege('app_admin', 'public.user_hierarchy_closure', 'SELECT') AS closure_admin_select`);
+    record(
+      "refresh_tokens: FORCE RLS, app_admin-only, UNIQUE token_hash; users.status_changed_by(_role) present; app_admin reads the hierarchy closure",
+      !!refreshShape &&
+        refreshShape.forced &&
+        refreshShape.admin_only &&
+        refreshShape.hash_unique &&
+        refreshShape.status_columns === 2 &&
+        refreshShape.closure_admin_select,
+      refreshShape,
     );
 
     // 3. Supabase API roles hold nothing on our objects.

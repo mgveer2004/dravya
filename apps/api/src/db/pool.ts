@@ -14,12 +14,14 @@ export type RuntimePools = {
 };
 
 /**
- * Both pools log in as postgres over the Supavisor transaction pooler (6543) with verified
- * TLS 1.3, and drop to app_request / app_admin per transaction (src/db/session.ts). Queries are
- * never named, so nothing is server-side prepared across pooled backends.
+ * Both pools connect over the Supavisor transaction pooler (6543) with verified TLS 1.3 and drop to
+ * app_request / app_admin per transaction (src/db/session.ts). Production passes one zero-privilege login per pool
+ * (`dravya_api_request` / `dravya_api_admin`, migration 0012); a single URL (legacy `postgres` login, scripts,
+ * local development) serves both. Queries are never named, so nothing is server-side prepared across pooled backends.
  */
-export function createRuntimePools(databaseUrl: string): RuntimePools {
-  const make = (name: keyof typeof POOL_SIZES) => {
+export function createRuntimePools(urls: string | { request: string; admin: string }): RuntimePools {
+  const { request: requestUrl, admin: adminUrl } = typeof urls === "string" ? { request: urls, admin: urls } : urls;
+  const make = (name: keyof typeof POOL_SIZES, databaseUrl: string) => {
     const pool = new pg.Pool({
       ...pgConnectionParams(databaseUrl, "6543"),
       max: POOL_SIZES[name],
@@ -32,8 +34,8 @@ export function createRuntimePools(databaseUrl: string): RuntimePools {
     return pool;
   };
 
-  const request = make("request");
-  const admin = make("admin");
+  const request = make("request", requestUrl);
+  const admin = make("admin", adminUrl);
   return { request, admin, end: async () => void (await Promise.all([request.end(), admin.end()])) };
 }
 

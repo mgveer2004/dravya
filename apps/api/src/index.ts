@@ -1,8 +1,8 @@
-import { loadEnv } from "./config/env.ts";
+import { databaseUrls, loadEnv } from "./config/env.ts";
 import { createServer } from "node:http";
 import { createApp } from "./app.ts";
 import { createJwtService } from "./auth/jwt.ts";
-import { bootCheck } from "./db/boot-check.ts";
+import { bootCheck, BootCheckError, leastPrivilegeLoginFailures } from "./db/boot-check.ts";
 import { asDb, createRuntimePools, probeTls } from "./db/pool.ts";
 import { createSessions } from "./db/session.ts";
 import { logger } from "./logger.ts";
@@ -13,12 +13,25 @@ import { attachWebSocketServer } from "./ws.ts";
 const SHUTDOWN_GRACE_MS = 10_000;
 
 const env = loadEnv();
-const pools = createRuntimePools(env.DATABASE_URL);
+const database = databaseUrls(env);
+const pools = createRuntimePools({ request: database.request, admin: database.admin });
 
 // Fail closed: the port is never bound unless TLS, forced RLS, and the closed API surface all hold.
 try {
-  await bootCheck({ db: asDb(pools.request), probeTls: () => probeTls(pools.request) });
-  logger.info("boot check passed: TLS 1.3, forced RLS on every public table, Supabase API roles closed");
+  await bootCheck({
+    db: asDb(pools.request),
+    probeTls: () => probeTls(pools.request),
+    requireLeastPrivilegeLogin: database.leastPrivilege,
+  });
+  if (database.leastPrivilege) {
+    const adminFailures = await leastPrivilegeLoginFailures(asDb(pools.admin), "admin");
+    if (adminFailures.length > 0) throw new BootCheckError(adminFailures);
+  } else {
+    logger.warn("single DATABASE_URL in use: the API logs in as a privileged role (set DATABASE_URL_REQUEST / DATABASE_URL_ADMIN)");
+  }
+  logger.info(
+    "boot check passed: TLS 1.3, forced RLS on every public table, Supabase API roles closed, least-privilege logins verified",
+  );
 } catch (err) {
   logger.fatal({ err }, "boot check failed; refusing to start");
   logger.flush();

@@ -29,8 +29,8 @@ export type RouteSpec = {
 export const PUBLIC_ROUTES: ReadonlySet<string> = new Set([
   "GET /health",
   "GET /ready",
-  "GET /api/health",
   "POST /api/auth/login",
+  "POST /api/auth/refresh",
   "POST /api/auth/logout",
 ]);
 

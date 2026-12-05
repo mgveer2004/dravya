@@ -19,12 +19,39 @@ export const LoginRequestSchema = z.strictObject({
 });
 export type LoginRequest = z.output<typeof LoginRequestSchema>;
 
+/** Opaque rotating refresh credential (32 random bytes, base64url). */
+export const RefreshTokenValueSchema = z.string().min(32).max(128);
+
 export const LoginResponseSchema = z.strictObject({
   token: z.string(),
   expires_at: z.iso.datetime({ offset: true }),
+  /**
+   * Mobile only (no browser Origin on the request): the rotating refresh token travels in the body.
+   * Web dashboard sessions receive it exclusively as an HttpOnly cookie and this field is absent.
+   */
+  refresh_token: RefreshTokenValueSchema.optional(),
   user: SafeUserSchema,
 });
 export type LoginResponse = z.infer<typeof LoginResponseSchema>;
+
+/**
+ * Mobile submits `refresh_token` in the body; the web dashboard sends an empty body and the HttpOnly cookie.
+ */
+export const RefreshTokenRequestSchema = z.strictObject({
+  refresh_token: RefreshTokenValueSchema.optional(),
+});
+export type RefreshTokenRequest = z.output<typeof RefreshTokenRequestSchema>;
+
+export const RefreshTokenResponseSchema = z.strictObject({
+  token: z.string(),
+  expires_at: z.iso.datetime({ offset: true }),
+  /** Mobile only; web receives the rotated token as a cookie. */
+  refresh_token: RefreshTokenValueSchema.optional(),
+});
+export type RefreshTokenResponse = z.infer<typeof RefreshTokenResponseSchema>;
+
+export const LogoutRequestSchema = RefreshTokenRequestSchema;
+export type LogoutRequest = z.output<typeof LogoutRequestSchema>;
 
 export const ChangePasswordRequestSchema = z
   .strictObject({
@@ -52,6 +79,7 @@ export const AUTH_ERROR_CODES = [
   "USER_EXITED",
   "ROLE_MISMATCH",
   "PASSWORD_CHANGE_REQUIRED",
+  "SUSPENDED_BY_HIGHER_AUTHORITY",
 ] as const;
 export const AuthErrorCodeSchema = z.enum(AUTH_ERROR_CODES);
 export type AuthErrorCode = z.infer<typeof AuthErrorCodeSchema>;

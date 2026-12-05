@@ -60,6 +60,36 @@ type StockRow = {
   occurred_at: Date | string;
 };
 
+/** Fixed statements per entity kind: nothing about the SQL text is derived from the request. */
+const STOCK_HISTORY_SQL = {
+  doctor: {
+    visible: "SELECT 1 FROM public.doctors WHERE id = $1",
+    history: `SELECT sc.id, sc.visit_id, sc.product_id, pr.name AS product_name, pr.packaging, sc.quantity, sc.occurred_at
+         FROM public.visit_stock_checks AS sc
+         JOIN public.visits AS v ON v.id = sc.visit_id
+         JOIN public.products AS pr ON pr.id = sc.product_id
+         WHERE sc.doctor_id = $1::uuid
+           AND (v.deviation_status IS NULL OR v.deviation_status::text NOT IN ('REJECTED', 'INVALIDATED'))
+           AND ($2::uuid IS NULL OR sc.product_id = $2::uuid)
+           AND ($3::uuid IS NULL OR (sc.occurred_at, sc.id) < (SELECT x.occurred_at, x.id FROM public.visit_stock_checks AS x WHERE x.id = $3::uuid))
+         ORDER BY sc.occurred_at DESC, sc.id DESC
+         LIMIT $4`,
+  },
+  chemist: {
+    visible: "SELECT 1 FROM public.chemists WHERE id = $1",
+    history: `SELECT sc.id, sc.visit_id, sc.product_id, pr.name AS product_name, pr.packaging, sc.quantity, sc.occurred_at
+         FROM public.visit_stock_checks AS sc
+         JOIN public.visits AS v ON v.id = sc.visit_id
+         JOIN public.products AS pr ON pr.id = sc.product_id
+         WHERE sc.chemist_id = $1::uuid
+           AND (v.deviation_status IS NULL OR v.deviation_status::text NOT IN ('REJECTED', 'INVALIDATED'))
+           AND ($2::uuid IS NULL OR sc.product_id = $2::uuid)
+           AND ($3::uuid IS NULL OR (sc.occurred_at, sc.id) < (SELECT x.occurred_at, x.id FROM public.visit_stock_checks AS x WHERE x.id = $3::uuid))
+         ORDER BY sc.occurred_at DESC, sc.id DESC
+         LIMIT $4`,
+  },
+} as const;
+
 export function visitRoutes(deps: VisitDeps): RouteSpec[] {
   const { sessions } = deps;
 
@@ -191,27 +221,13 @@ export function visitRoutes(deps: VisitDeps): RouteSpec[] {
     const { id } = parseInput(StockHistoryParamsSchema, req.params);
     const query = parseInput(StockHistoryQuerySchema, req.query);
     const cursor = uuidCursor(query.cursor);
-    const table = entity === "doctor" ? "public.doctors" : "public.chemists";
-    const column = entity === "doctor" ? "doctor_id" : "chemist_id";
+    const sql = STOCK_HISTORY_SQL[entity];
 
     const page = await sessions.withSession(userId, role, async (client) => {
-      // `table` / `column` come from the closed set above, never from the request.
-      const { rows: visible } = await client.query(`SELECT 1 FROM ${table} WHERE id = $1`, [id]);
+      const { rows: visible } = await client.query(sql.visible, [id]);
       if (visible.length === 0) throw new HttpError(404, entity === "doctor" ? "DOCTOR_NOT_FOUND" : "CHEMIST_NOT_FOUND");
 
-      const { rows } = await client.query<StockRow>(
-        `SELECT sc.id, sc.visit_id, sc.product_id, pr.name AS product_name, pr.packaging, sc.quantity, sc.occurred_at
-         FROM public.visit_stock_checks AS sc
-         JOIN public.visits AS v ON v.id = sc.visit_id
-         JOIN public.products AS pr ON pr.id = sc.product_id
-         WHERE sc.${column} = $1::uuid
-           AND (v.deviation_status IS NULL OR v.deviation_status::text NOT IN ('REJECTED', 'INVALIDATED'))
-           AND ($2::uuid IS NULL OR sc.product_id = $2::uuid)
-           AND ($3::uuid IS NULL OR (sc.occurred_at, sc.id) < (SELECT x.occurred_at, x.id FROM public.visit_stock_checks AS x WHERE x.id = $3::uuid))
-         ORDER BY sc.occurred_at DESC, sc.id DESC
-         LIMIT $4`,
-        [id, query.productId ?? null, cursor, query.limit + 1],
-      );
+      const { rows } = await client.query<StockRow>(sql.history, [id, query.productId ?? null, cursor, query.limit + 1]);
       return toPage(rows, query.limit);
     });
     res.status(200).json({ items: page.items, nextCursor: page.next_cursor });

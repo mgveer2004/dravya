@@ -12,6 +12,7 @@ import { assertAllRoutesRegistered, registerRoutes } from "./http/routes.ts";
 import { logger } from "./logger.ts";
 import { DEFAULT_RATE_LIMITS, type RateLimitConfig } from "./middleware/rate-limit.ts";
 import { createLiveHub, type LiveHub } from "./realtime/live-hub.ts";
+import { adminRoutes } from "./routes/admin.ts";
 import { alertRoutes } from "./routes/alerts.ts";
 import { approvalRoutes } from "./routes/approvals.ts";
 import { areaRoutes } from "./routes/areas.ts";
@@ -54,7 +55,7 @@ export type AppDeps = {
   exportGate?: ExportGate;
 };
 
-const PROBE_PATHS = new Set(["/health", "/ready", "/api/health"]);
+const PROBE_PATHS = new Set(["/health", "/ready"]);
 
 export function createApp(deps: AppDeps): Express {
   const rateLimits: RateLimitConfig = { ...DEFAULT_RATE_LIMITS, ...deps.rateLimits };
@@ -87,6 +88,7 @@ export function createApp(deps: AppDeps): Express {
       ...healthRoutes({ sessions: deps.sessions, readiness: deps.readiness }),
       ...authRoutes({ sessions: deps.sessions, jwt: deps.jwt, webOrigin: deps.config.webOrigin, rateLimits }),
       ...userRoutes({ sessions: deps.sessions, email: deps.email, appLoginUrl: deps.config.appLoginUrl }),
+      ...adminRoutes({ sessions: deps.sessions }),
       ...geographyRoutes({ sessions: deps.sessions }),
       ...areaRoutes({ sessions: deps.sessions }),
       ...zoneRoutes({ sessions: deps.sessions }),

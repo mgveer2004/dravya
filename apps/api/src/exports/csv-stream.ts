@@ -73,18 +73,27 @@ export type ExportSpec<Row, Cursor> = {
   cells(row: Row): readonly unknown[];
 };
 
-type Outcome = "COMPLETED" | "CLIENT_ABORTED" | "FAILED";
+type Outcome = "COMPLETED" | "CLIENT_ABORTED" | "CLIENT_STALLED" | "FAILED";
 
-/** Backpressure: resolves when the socket buffer drains, or when the client goes away (nothing left to wait for). */
-function drained(res: Response): Promise<void> {
+/** A client that accepts no bytes for this long is dead weight: the export slot is server-wide, so it cannot be held hostage. */
+export const EXPORT_DRAIN_DEADLINE_MS = 30_000;
+
+/**
+ * Backpressure: resolves `true` when the socket buffer drains or the client goes away (nothing left to wait for), and
+ * `false` when neither happens within the deadline (a stalled client that never reads).
+ */
+export function drained(res: Pick<Response, "once" | "off">, deadlineMs: number = EXPORT_DRAIN_DEADLINE_MS): Promise<boolean> {
   return new Promise((resolve) => {
-    const done = () => {
-      res.off("drain", done);
-      res.off("close", done);
-      resolve();
+    const finish = (ok: boolean) => {
+      clearTimeout(timer);
+      res.off("drain", onDrain);
+      res.off("close", onDrain);
+      resolve(ok);
     };
-    res.once("drain", done);
-    res.once("close", done);
+    const onDrain = () => finish(true);
+    const timer = setTimeout(() => finish(false), deadlineMs);
+    res.once("drain", onDrain);
+    res.once("close", onDrain);
   });
 }
 
@@ -97,7 +106,7 @@ const AUDIT_INSERT = `
  * dataset is.
  *
  * - One export per process (`gate`); a second request gets 503 EXPORT_BUSY + Retry-After.
- * - Every page is its own short `app_request` transaction with `SET LOCAL statement_timeout = '60s'`. Holding one
+ * - Every page is its own short `app_request` transaction with a transaction-local `statement_timeout` of 60s. Holding one
  *   transaction across a slow client would trip the role's 15s `idle_in_transaction_session_timeout`, and a fresh
  *   `app.begin_session` per page also re-verifies ACTIVE status, so a suspended CEO's export stops mid-stream.
  * - The audit trail fails closed: a STARTED row in `pii_access_audit` is written before any data leaves, and a
@@ -135,7 +144,7 @@ export async function streamCsvExport<Row, Cursor>(options: {
     });
   const page = (after: Cursor | null) =>
     sessions.withSession(actor.userId, actor.role, async (client) => {
-      await client.query(`SET LOCAL statement_timeout = '${EXPORT_STATEMENT_TIMEOUT}'`);
+      await client.query("SELECT set_config('statement_timeout', $1, true)", [EXPORT_STATEMENT_TIMEOUT]);
       return spec.fetchPage(client, after, EXPORT_PAGE_SIZE);
     });
 
@@ -164,8 +173,16 @@ export async function streamCsvExport<Row, Cursor>(options: {
     for (;;) {
       for (const row of rows) chunk += csvLine(spec.cells(row));
       written += rows.length;
-      if (!res.write(chunk) && !clientGone) await drained(res);
+      let stalled = false;
+      if (!res.write(chunk) && !clientGone) stalled = !(await drained(res));
       chunk = "";
+      if (stalled) {
+        // Nothing is being read: drop the socket so the buffered CSV is freed and the export slot is released.
+        outcome = "CLIENT_STALLED";
+        req.log.warn({ resource: spec.resource, rows: written }, "export client stalled; stream destroyed");
+        res.destroy();
+        break;
+      }
       if (clientGone) {
         outcome = "CLIENT_ABORTED";
         break;

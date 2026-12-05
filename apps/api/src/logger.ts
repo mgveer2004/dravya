@@ -23,6 +23,11 @@ export const REDACT_PATHS = [
   "*.identifier",
   "*.notes",
   "*.personal_notes",
+  // node-postgres errors echo the offending row (`detail`), the statement context (`where`) and bound values.
+  "err.detail",
+  "err.where",
+  "err.parameters",
+  "*.detail",
 ];
 
 export const logger = pino({

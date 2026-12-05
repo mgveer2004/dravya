@@ -10,6 +10,8 @@ export type RateLimitConfig = {
   loginPerIp: Limit;
   /** Failed login attempts per account identifier, across all IPs. */
   loginPerIdentifier: Limit;
+  /** POST /api/auth/refresh per client IP, successes included (security standard: 60 / 15 min). */
+  refreshPerIp: Limit;
   /** Wrong current-password attempts per signed-in user. */
   changePasswordPerUser: Limit;
   /** Global authenticated budget per user. */
@@ -23,6 +25,7 @@ export type RateLimitConfig = {
 export const DEFAULT_RATE_LIMITS: RateLimitConfig = {
   loginPerIp: { limit: 10, windowMs: 15 * 60_000 },
   loginPerIdentifier: { limit: 10, windowMs: 15 * 60_000 },
+  refreshPerIp: { limit: 60, windowMs: 15 * 60_000 },
   changePasswordPerUser: { limit: 10, windowMs: 15 * 60_000 },
   authenticatedPerUser: { limit: 120, windowMs: 60_000 },
   syncBatchPerUser: { limit: 30, windowMs: 60_000 },
@@ -53,6 +56,11 @@ export function loginRateLimiters(config: RateLimitConfig): RequestHandler[] {
       },
     }),
   ];
+}
+
+/** Keyed by client IP; every request counts (a successful refresh is still a request an attacker could replay). */
+export function refreshRateLimiter(config: RateLimitConfig): RequestHandler {
+  return rateLimit({ ...BASE, ...config.refreshPerIp });
 }
 
 /** Keyed by user_id; must run after requireAuth. */

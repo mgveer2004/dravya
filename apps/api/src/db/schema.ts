@@ -170,6 +170,9 @@ export const users = pgTable(
     devicePlatform: devicePlatformEnum("device_platform"),
     pushToken: text("push_token"),
     statusChangedAt: timestamptz("status_changed_at"),
+    // Who last changed `status` and at which tier (migration 0012): a lower tier cannot undo a higher tier's suspension.
+    statusChangedBy: uuid("status_changed_by").references((): AnyPgColumn => users.id, { onDelete: "restrict" }),
+    statusChangedByRole: userRoleEnum("status_changed_by_role"),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -189,6 +192,29 @@ export const users = pgTable(
       "users_password_hash_format",
       sql`password_hash ~ '^scrypt\\$[0-9]+\\$[0-9]+\\$[0-9]+\\$[A-Za-z0-9+/=]+\\$[A-Za-z0-9+/=]+$'`,
     ),
+  ],
+).enableRLS();
+
+/**
+ * Rotating refresh tokens (migration 0012). Only the SHA-256 of the opaque token is stored. Every token descends from
+ * one login `family_id`; presenting an already-rotated token revokes the whole family. Reachable by app_admin only.
+ */
+export const refreshTokens = pgTable(
+  "refresh_tokens",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    familyId: uuid("family_id").notNull(),
+    tokenHash: text("token_hash").notNull().unique(),
+    expiresAt: timestamptz("expires_at").notNull(),
+    revokedAt: timestamptz("revoked_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("refresh_tokens_family_idx").on(t.familyId),
+    index("refresh_tokens_user_idx").on(t.userId),
   ],
 ).enableRLS();
 

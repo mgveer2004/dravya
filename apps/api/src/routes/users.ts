@@ -28,6 +28,9 @@ export type UserRouteDeps = {
 
 const MANAGER_ROLES: readonly Role[] = ["CEO", "SENIOR_MANAGER", "RBM", "ASM"];
 
+/** Seniority for the suspension lock: a status set by a higher tier cannot be undone by a lower one. */
+const ROLE_RANK: Readonly<Record<Role, number>> = { MR: 1, ASM: 2, RBM: 3, SENIOR_MANAGER: 4, CEO: 5 };
+
 export function userRoutes(deps: UserRouteDeps): RouteSpec[] {
   const { sessions } = deps;
 
@@ -67,9 +70,10 @@ export function userRoutes(deps: UserRouteDeps): RouteSpec[] {
       loginUrl: deps.appLoginUrl,
     });
 
+    // The credential is returned only when email could not carry it; once delivered, the API never echoes it.
     const response: CreateUserResponse = {
       user: toSafeUser(row),
-      temporary_password: temporaryPassword,
+      ...(emailDelivery.sent ? {} : { temporary_password: temporaryPassword }),
       email_delivery: emailDelivery,
     };
     res.set("Cache-Control", "no-store");
@@ -109,10 +113,12 @@ export function userRoutes(deps: UserRouteDeps): RouteSpec[] {
     if (id === actor.userId) throw new HttpError(403, "CANNOT_MODIFY_SELF");
 
     const row = await sessions.withActorAdminSession(actor, async (client) => {
-      const { rows: targets } = await client.query<{ role: Role; status: UserStatus; manager_id: string | null }>(
-        "SELECT role, status, manager_id FROM public.users WHERE id = $1 FOR UPDATE",
-        [id],
-      );
+      const { rows: targets } = await client.query<{
+        role: Role;
+        status: UserStatus;
+        manager_id: string | null;
+        status_changed_by_role: Role | null;
+      }>("SELECT role, status, manager_id, status_changed_by_role FROM public.users WHERE id = $1 FOR UPDATE", [id]);
       const target = targets[0];
 
       // Non-CEO callers get the same 403 for "not yours" and "does not exist" (no IDOR oracle).
@@ -121,14 +127,24 @@ export function userRoutes(deps: UserRouteDeps): RouteSpec[] {
       if (target.role === "CEO") throw new HttpError(403, "CANNOT_MODIFY_CEO");
       if (target.status === "EXITED" && status !== "EXITED") throw new HttpError(409, "USER_ALREADY_EXITED");
 
+      // A suspension placed by a more senior tier is theirs to lift: an ASM cannot reactivate an MR the CEO suspended.
+      const setterRank = target.status_changed_by_role ? ROLE_RANK[target.status_changed_by_role] : 0;
+      if (target.status === "SUSPENDED" && status === "ACTIVE" && ROLE_RANK[actor.role] < setterRank) {
+        throw new HttpError(403, "SUSPENDED_BY_HIGHER_AUTHORITY");
+      }
+      // Stamp on a real status change, and when a more senior tier re-affirms an existing suspension (it takes over the lock).
+      const stamp = target.status !== status || (status === "SUSPENDED" && ROLE_RANK[actor.role] > setterRank);
+
       const { rows } = await client.query<SafeUserRow>(
         `UPDATE public.users
          SET status = $2::public.user_status,
              status_changed_at = CASE WHEN status = $2::public.user_status THEN status_changed_at ELSE now() END,
+             status_changed_by = CASE WHEN $3::boolean THEN $4::uuid ELSE status_changed_by END,
+             status_changed_by_role = CASE WHEN $3::boolean THEN $5::public.user_role ELSE status_changed_by_role END,
              updated_at = now()
          WHERE id = $1
          RETURNING ${SAFE_USER_COLUMNS}`,
-        [id, status],
+        [id, status, stamp, actor.userId, actor.role],
       );
       return rows[0];
     });

@@ -3,7 +3,8 @@ import { RoleSchema, type Role } from "@dravya/shared";
 import { z } from "zod";
 import { HttpError } from "../http/errors.ts";
 
-export const ACCESS_TOKEN_TTL_SECONDS = 7 * 24 * 60 * 60;
+/** Short-lived: continuity comes from the rotating refresh token (src/routes/auth.ts), not a long access token. */
+export const ACCESS_TOKEN_TTL_SECONDS = 15 * 60;
 const ISSUER = "dravya-api";
 const AUDIENCE = "dravya";
 const CLOCK_SKEW_SECONDS = 60;

@@ -216,15 +216,48 @@ export function attachWebSocketServer(deps: RealtimeDeps): RealtimeServer {
   /* Fan-out                                                                  */
   /* ------------------------------------------------------------------------ */
 
-  /** Is this MR in the viewer's live subtree? `begin_session` also re-verifies status and role every time. */
-  const canSee = (userId: string, role: Role, mrUserId: string): Promise<boolean> =>
-    sessions.withSession(userId, role, async (client) => {
-      const { rows } = await client.query<{ visible: boolean }>(
-        "SELECT EXISTS (SELECT 1 FROM app.my_subtree_user_ids() AS s(id) WHERE s.id = $1::uuid) AS visible",
-        [mrUserId],
+  /**
+   * One query for every connected viewer: live status + role (the kill-switch, same verdicts as `begin_session`) and,
+   * when `mrUserId` is given, whether that MR is in the viewer's subtree. `user_hierarchy_closure` already makes the
+   * CEO an ancestor of everyone, so company-wide visibility needs no special case. Runs as app_admin (userless), so the
+   * cost per event is one short transaction instead of one per connected viewer.
+   */
+  type ViewerVerdict = { fatal: string | null; visible: boolean };
+  const checkViewers = async (viewers: ReadonlyMap<string, Role>, mrUserId: string | null): Promise<Map<string, ViewerVerdict>> => {
+    const rows = await sessions.withAdminSession(async (client) => {
+      const result = await client.query<{ user_id: string; status: string | null; role: string | null; visible: boolean }>(
+        `SELECT v.id AS user_id, u.status::text AS status, u.role::text AS role,
+                EXISTS (
+                  SELECT 1 FROM public.user_hierarchy_closure AS c
+                  WHERE c.ancestor_id = v.id AND c.descendant_id = $2::uuid
+                ) AS visible
+         FROM unnest($1::uuid[]) AS v(id)
+         LEFT JOIN public.users AS u ON u.id = v.id`,
+        [[...viewers.keys()], mrUserId],
       );
-      return rows[0]?.visible === true;
+      return result.rows;
     });
+
+    const verdicts = new Map<string, ViewerVerdict>();
+    for (const row of rows) {
+      const expectedRole = viewers.get(row.user_id);
+      let fatal: string | null = null;
+      if (row.status === null || row.status === "EXITED") fatal = "USER_EXITED";
+      else if (row.status !== "ACTIVE") fatal = "USER_SUSPENDED";
+      else if (row.role !== expectedRole) fatal = "ROLE_MISMATCH";
+      verdicts.set(row.user_id, { fatal, visible: fatal === null && row.visible === true });
+    }
+    return verdicts;
+  };
+
+  const viewersOf = (eligible: (role: Role) => boolean): Map<string, Role> => {
+    const viewers = new Map<string, Role>();
+    for (const [userId, userConns] of byUser) {
+      const role = [...userConns][0]?.role;
+      if (role && eligible(role)) viewers.set(userId, role);
+    }
+    return viewers;
+  };
 
   const messageFor = (event: LiveEvent): WsServerMessage => {
     switch (event.kind) {
@@ -242,27 +275,30 @@ export function attachWebSocketServer(deps: RealtimeDeps): RealtimeServer {
   const fanOut = async (event: LiveEvent): Promise<void> => {
     if (byUser.size === 0) return;
     const message = messageFor(event);
+    const viewers = viewersOf((role) => event.kind !== "bell_card" || BELL_ROLES.has(role));
+    if (viewers.size === 0) return;
 
-    await Promise.all(
-      [...byUser.entries()].map(async ([userId, userConns]) => {
-        const role = [...userConns][0]?.role;
-        if (!role) return;
-        if (event.kind === "bell_card" && !BELL_ROLES.has(role)) return;
-        try {
-          if (!(await canSee(userId, role, event.mrUserId))) return;
-        } catch (err) {
-          const code = failureCode(err);
-          if (code) closeUser(userId, code);
-          else logger.error({ err }, "websocket fan-out authorization failed");
-          return;
-        }
-        for (const conn of [...userConns]) {
-          // Never push after the token ran out, even if the expiry timer has not fired yet.
-          if (conn.expiresAtMs <= now()) closeConn(conn, WS_CLOSE_CODES.UNAUTHORIZED, "TOKEN_EXPIRED");
-          else send(conn, message);
-        }
-      }),
-    );
+    let verdicts: Map<string, ViewerVerdict>;
+    try {
+      verdicts = await checkViewers(viewers, event.mrUserId);
+    } catch (err) {
+      logger.error({ err }, "websocket fan-out authorization failed");
+      return;
+    }
+
+    for (const userId of viewers.keys()) {
+      const verdict = verdicts.get(userId) ?? { fatal: "USER_EXITED", visible: false };
+      if (verdict.fatal) {
+        closeUser(userId, verdict.fatal);
+        continue;
+      }
+      if (!verdict.visible) continue;
+      for (const conn of [...(byUser.get(userId) ?? [])]) {
+        // Never push after the token ran out, even if the expiry timer has not fired yet.
+        if (conn.expiresAtMs <= now()) closeConn(conn, WS_CLOSE_CODES.UNAUTHORIZED, "TOKEN_EXPIRED");
+        else send(conn, message);
+      }
+    }
   };
 
   const unsubscribe = hub.subscribe((event) => void fanOut(event).catch((err) => logger.error({ err }, "websocket fan-out failed")));
@@ -380,24 +416,17 @@ export function attachWebSocketServer(deps: RealtimeDeps): RealtimeServer {
       }
     }
 
-    // Idle sockets still honour the kill-switch: re-verify every distinct viewer once per beat.
+    // Idle sockets still honour the kill-switch: re-verify every distinct viewer once per beat, in one query.
     if (revalidating || byUser.size === 0) return;
     revalidating = true;
-    void Promise.all(
-      [...byUser.entries()].map(async ([userId, userConns]) => {
-        const role = [...userConns][0]?.role;
-        if (!role) return;
-        try {
-          await sessions.withSession(userId, role, async () => undefined);
-        } catch (err) {
-          const code = failureCode(err);
-          if (code) closeUser(userId, code);
-          else logger.warn({ err }, "websocket revalidation failed");
-        }
-      }),
-    ).finally(() => {
-      revalidating = false;
-    });
+    void checkViewers(viewersOf(() => true), null)
+      .then((verdicts) => {
+        for (const [userId, verdict] of verdicts) if (verdict.fatal) closeUser(userId, verdict.fatal);
+      })
+      .catch((err) => logger.warn({ err }, "websocket revalidation failed"))
+      .finally(() => {
+        revalidating = false;
+      });
   }, WS_LIMITS.heartbeatIntervalMs);
   heartbeat.unref();
 

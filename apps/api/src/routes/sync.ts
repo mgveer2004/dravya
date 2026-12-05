@@ -560,7 +560,7 @@ function validationCode(issues: readonly { message: string }[]): SyncErrorCode {
  * One SAVEPOINT per item inside the caller's single transaction: an item that throws is rolled back alone
  * (its partial writes vanish) while everything accepted before and after it commits together.
  */
-async function processItem(ctx: Ctx, raw: { client_uuid: string }, index: number): Promise<SyncItemResult> {
+async function processItem(ctx: Ctx, raw: { client_uuid: string }): Promise<SyncItemResult> {
   const clientUuid = raw.client_uuid;
   const parsed = SyncItemSchema.safeParse(raw);
   if (!parsed.success) return rejected(clientUuid, validationCode(parsed.error.issues));
@@ -569,16 +569,16 @@ async function processItem(ctx: Ctx, raw: { client_uuid: string }, index: number
   const allowed: readonly Role[] = ALLOWED_ROLES[item.event_type] ?? ["MR"];
   if (!allowed.includes(ctx.role)) return rejected(clientUuid, "FORBIDDEN");
 
-  const savepoint = `sync_item_${index}`;
+  // Items run strictly one after another and each savepoint is released before the next, so one fixed name suffices.
   const mark = markEffects(ctx.effects);
-  await ctx.client.query(`SAVEPOINT ${savepoint}`);
+  await ctx.client.query("SAVEPOINT sync_item");
   try {
     const outcome = await dispatch(ctx, item);
-    await ctx.client.query(`RELEASE SAVEPOINT ${savepoint}`);
+    await ctx.client.query("RELEASE SAVEPOINT sync_item");
     return outcome.ok ? { client_uuid: clientUuid, status: "ACCEPTED" } : rejected(clientUuid, outcome.code, outcome.retryable);
   } catch (err) {
-    await ctx.client.query(`ROLLBACK TO SAVEPOINT ${savepoint}`);
-    await ctx.client.query(`RELEASE SAVEPOINT ${savepoint}`);
+    await ctx.client.query("ROLLBACK TO SAVEPOINT sync_item");
+    await ctx.client.query("RELEASE SAVEPOINT sync_item");
     restoreEffects(ctx.effects, mark); // a rolled-back item must not leave phantom notifications behind
     const failure = failureOf(err);
     return rejected(clientUuid, failure.code, failure.retryable);
@@ -597,8 +597,8 @@ export function syncRoutes(deps: SyncDeps): RouteSpec[] {
       const effects = newEffects();
       const ctx: Ctx = { client, userId, role, effects };
       const out: SyncItemResult[] = [];
-      for (const [index, raw] of envelope.items.entries()) {
-        out.push(await processItem(ctx, raw, index));
+      for (const raw of envelope.items) {
+        out.push(await processItem(ctx, raw));
       }
       // Read what the live map needs while the (about to commit) data is still visible to this very session.
       const wantsPosition = role === "MR" && (effects.pingWritten || effects.liveTouched);

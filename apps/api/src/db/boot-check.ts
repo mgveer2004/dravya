@@ -38,7 +38,7 @@ export const API_ROLE_PRIVILEGES_SQL = `
   JOIN pg_roles AS g ON g.oid = a.grantee
   WHERE g.rolname = ANY($1::text[])`;
 
-/** The 36 tables declared in src/db/schema.ts. */
+/** The 37 tables declared in src/db/schema.ts. */
 export const EXPECTED_PUBLIC_TABLES: readonly string[] = (Object.values(schema) as unknown[])
   .filter((value): value is PgTable => is(value, PgTable))
   .map((table) => getTableConfig(table).name)
@@ -48,6 +48,11 @@ export type BootCheckOptions = {
   db: Db;
   /** Production passes a probe of a live pooled connection; tests against PGlite omit it. */
   probeTls?: () => Promise<TlsInfo>;
+  /**
+   * Production (split DATABASE_URL_REQUEST / DATABASE_URL_ADMIN): refuse to start when the pool logs in as a role
+   * that is a superuser, bypasses RLS, or owns any relation. Left off for PGlite, whose only role is a superuser.
+   */
+  requireLeastPrivilegeLogin?: boolean;
 };
 
 export class BootCheckError extends Error {
@@ -60,11 +65,42 @@ export class BootCheckError extends Error {
 }
 
 /**
+ * Failures for the role this connection actually logs in as (`session_user`, which `SET ROLE` never changes). A
+ * runtime login that is rolsuper / rolbypassrls / a table owner makes forced RLS meaningless, because the app role
+ * a transaction drops into is the only thing standing between a SQL bug and every row.
+ */
+export async function leastPrivilegeLoginFailures(db: Db, label: string): Promise<string[]> {
+  const client = await db.connect();
+  try {
+    const { rows } = await client.query<{ name: string; rolsuper: boolean; rolbypassrls: boolean; owns: boolean }>(
+      `SELECT r.rolname AS name, r.rolsuper, r.rolbypassrls,
+              EXISTS (SELECT 1 FROM pg_class AS c WHERE c.relowner = r.oid) AS owns
+       FROM pg_roles AS r
+       WHERE r.rolname = session_user`,
+    );
+    const login = rows[0];
+    if (!login) return [`${label} pool: session_user is not visible in pg_roles`];
+    const problems = [
+      login.rolsuper ? "is a superuser" : null,
+      login.rolbypassrls ? "has BYPASSRLS" : null,
+      login.owns ? "owns relations" : null,
+    ].filter((p): p is string => p !== null);
+    return problems.length === 0
+      ? []
+      : [`${label} pool logs in as "${login.name}", which ${problems.join(" and ")}; use a zero-privilege login role (migration 0012)`];
+  } finally {
+    client.release();
+  }
+}
+
+/**
  * Runs before the HTTP port is bound. Any failure means the database is not in the state the
  * request path's security model assumes, so the server must refuse to start.
  */
-export async function bootCheck({ db, probeTls }: BootCheckOptions): Promise<void> {
+export async function bootCheck({ db, probeTls, requireLeastPrivilegeLogin }: BootCheckOptions): Promise<void> {
   const failures: string[] = [];
+
+  if (requireLeastPrivilegeLogin) failures.push(...(await leastPrivilegeLoginFailures(db, "request")));
 
   if (probeTls) {
     const tls = await probeTls();

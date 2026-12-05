@@ -6,16 +6,19 @@ import type { Server } from "node:http";
 import { after, before, describe, it } from "node:test";
 import {
   CreateUserResponseSchema,
+  ErasureResponseSchema,
   ListUsersResponseSchema,
   LoginResponseSchema,
   MeResponseSchema,
   NewPasswordSchema,
+  RefreshTokenResponseSchema,
   type Role,
   type SafeUser,
 } from "@dravya/shared";
 import express from "express";
 import { createApp, type AppDeps } from "../src/app.ts";
 import { createJwtService } from "../src/auth/jwt.ts";
+import { hashRefreshToken } from "../src/auth/refresh-tokens.ts";
 import { generateTemporaryPassword, hashPassword, verifyPassword } from "../src/auth/password.ts";
 import { bootCheck, EXPECTED_PUBLIC_TABLES } from "../src/db/boot-check.ts";
 import { createSessions } from "../src/db/session.ts";
@@ -89,6 +92,7 @@ describe("auth, kill-switch and 5-tier user management (PGlite)", () => {
     });
     assert.equal(created.status, 201, JSON.stringify(created.body));
     const { user, temporary_password } = CreateUserResponseSchema.parse(created.body);
+    assert.ok(temporary_password, "email was not delivered, so the one-time password is returned");
     const session = await login(user.employee_code ?? user.email, temporary_password);
     const password = `${fullName.replace(/\W/g, "")}Pass123`;
     const changed = await call("POST", "/api/auth/change-password", {
@@ -136,8 +140,8 @@ describe("auth, kill-switch and 5-tier user management (PGlite)", () => {
   });
 
   describe("boot check and schema", () => {
-    it("passes on a freshly migrated database (36 tables, forced RLS, closed API roles)", async () => {
-      assert.equal(EXPECTED_PUBLIC_TABLES.length, 36);
+    it("passes on a freshly migrated database (37 tables, forced RLS, closed API roles)", async () => {
+      assert.equal(EXPECTED_PUBLIC_TABLES.length, 37);
       await bootCheck({ db: database.db });
     });
 
@@ -168,10 +172,12 @@ describe("auth, kill-switch and 5-tier user management (PGlite)", () => {
       );
     });
 
-    it("GET /api/health confirms server and database", async () => {
-      const res = await call("GET", "/api/health");
-      assert.equal(res.status, 200);
-      assert.deepEqual(res.body, { status: "ok", database: "ok" });
+    it("GET /health is liveness, GET /ready confirms the database, and /api/health no longer exists", async () => {
+      assert.deepEqual((await call("GET", "/health")).body, { status: "ok" });
+      const ready = await call("GET", "/ready");
+      assert.equal(ready.status, 200);
+      assert.deepEqual(ready.body, { status: "ok", database: "ok" });
+      assert.equal((await call("GET", "/api/health")).status, 404, "removed");
     });
   });
 
@@ -184,8 +190,9 @@ describe("auth, kill-switch and 5-tier user management (PGlite)", () => {
       assert.equal(session.user.employee_code, null);
       assert.equal(session.user.must_change_password, false);
       assert.ok(!JSON.stringify(session).includes("scrypt$"));
-      const days = (Date.parse(session.expires_at) - Date.now()) / 86_400_000;
-      assert.ok(days > 6.99 && days <= 7, `token lifetime ${days} days`);
+      const minutes = (Date.parse(session.expires_at) - Date.now()) / 60_000;
+      assert.ok(minutes > 14.9 && minutes <= 15, `access token lifetime ${minutes} minutes`);
+      assert.ok(session.refresh_token, "mobile (no Origin) receives the refresh token in the body");
     });
 
     it("rejects a wrong password and an unknown identifier with the same 401", async () => {
@@ -204,6 +211,125 @@ describe("auth, kill-switch and 5-tier user management (PGlite)", () => {
       });
       assert.equal(res.status, 400);
       assert.equal(errorCode(res), "VALIDATION_ERROR");
+    });
+  });
+
+  describe("rotating refresh tokens (H2)", () => {
+    const WEB_ORIGIN = "http://localhost:3000";
+
+    /** Like `call`, but exposes response headers (Set-Cookie) and sends raw header values. */
+    const raw = async (path: string, init: { body?: unknown; headers?: Record<string, string> } = {}) => {
+      const { port } = server.address() as AddressInfo;
+      const res = await fetch(`http://127.0.0.1:${port}${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/json", ...init.headers },
+        body: JSON.stringify(init.body ?? {}),
+      });
+      return { status: res.status, body: (await res.json().catch(() => null)) as Record<string, unknown> | null, cookies: res.headers.getSetCookie() };
+    };
+    const cookieValue = (cookies: string[]) => cookies.find((c) => c.startsWith("dravya_refresh="))?.split(";")[0] ?? "";
+
+    const mobileLogin = async () => {
+      const session = await login(CEO.email, CEO.password);
+      assert.ok(session.refresh_token);
+      return session.refresh_token;
+    };
+    const refresh = (refreshToken: string) => call("POST", "/api/auth/refresh", { body: { refresh_token: refreshToken } });
+
+    it("mobile: each refresh token works once and returns a fresh access + refresh pair", async () => {
+      const first = await mobileLogin();
+      const res = await refresh(first);
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+      const rotated = RefreshTokenResponseSchema.parse(res.body);
+      assert.ok(rotated.refresh_token && rotated.refresh_token !== first);
+      assert.equal((await call("GET", "/api/auth/me", { token: rotated.token })).status, 200);
+      assert.ok(!JSON.stringify(rotated).includes("scrypt$"));
+    });
+
+    it("reuse of an already-rotated token revokes the entire family (thief and victim both lose access)", async () => {
+      const first = await mobileLogin();
+      const second = RefreshTokenResponseSchema.parse((await refresh(first)).body).refresh_token!;
+      const third = RefreshTokenResponseSchema.parse((await refresh(second)).body).refresh_token!;
+
+      const replay = await refresh(first);
+      assert.equal(replay.status, 401);
+      assert.equal(errorCode(replay), "UNAUTHORIZED");
+
+      // The legitimate holder's newest token died with the family.
+      assert.equal((await refresh(third)).status, 401);
+      const { rows } = await database.pg.query<{ live: number }>(
+        `SELECT count(*)::int AS live FROM public.refresh_tokens rt
+         WHERE rt.revoked_at IS NULL AND rt.family_id = (SELECT family_id FROM public.refresh_tokens WHERE token_hash = $1)`,
+        [hashRefreshToken(first)],
+      );
+      assert.equal(rows[0]?.live, 0);
+
+      // A different login (another family) is untouched.
+      assert.equal((await refresh(await mobileLogin())).status, 200);
+    });
+
+    it("stores only a SHA-256 of the token, never the token itself", async () => {
+      const token = await mobileLogin();
+      const { rows } = await database.pg.query<{ token_hash: string }>("SELECT token_hash FROM public.refresh_tokens");
+      assert.ok(rows.length > 0);
+      assert.ok(rows.every((r) => r.token_hash !== token && /^[0-9a-f]{64}$/.test(r.token_hash)));
+    });
+
+    it("logout revokes the family; unknown tokens are a silent 200", async () => {
+      const token = await mobileLogin();
+      const out = await call("POST", "/api/auth/logout", { body: { refresh_token: token } });
+      assert.deepEqual(out.body, { ok: true });
+      assert.equal((await refresh(token)).status, 401);
+      assert.equal((await call("POST", "/api/auth/logout", { body: { refresh_token: "n".repeat(43) } })).status, 200);
+    });
+
+    it("rejects a missing, garbage, oversized or extra-key refresh request", async () => {
+      assert.equal((await call("POST", "/api/auth/refresh", { body: {} })).status, 401);
+      assert.equal((await refresh("n".repeat(43))).status, 401, "well-formed but unknown");
+      assert.equal((await refresh("garbage-token")).status, 400, "malformed");
+      assert.equal((await refresh("x".repeat(500))).status, 400, "oversized");
+      const extra = await call("POST", "/api/auth/refresh", { body: { refresh_token: "a".repeat(43), role: "CEO" } });
+      assert.equal(extra.status, 400);
+    });
+
+    it("web: the refresh token is an HttpOnly; Secure; SameSite=Lax cookie, never in the body, and Origin is enforced", async () => {
+      const loggedIn = await raw("/api/auth/login", { body: { identifier: CEO.email, password: CEO.password }, headers: { origin: WEB_ORIGIN } });
+      assert.equal(loggedIn.status, 200);
+      assert.equal(loggedIn.body?.refresh_token, undefined, "web never receives the refresh token in JSON");
+      const setCookie = loggedIn.cookies.find((c) => c.startsWith("dravya_refresh="))!;
+      assert.ok(setCookie, "cookie issued");
+      for (const attr of ["HttpOnly", "Secure", "SameSite=Lax", "Path=/api/auth"]) assert.ok(setCookie.includes(attr), `${attr} in ${setCookie}`);
+      const cookie = cookieValue(loggedIn.cookies);
+
+      const evil = await raw("/api/auth/refresh", { headers: { cookie, origin: "https://evil.example" } });
+      assert.equal(evil.status, 403);
+      const noOrigin = await raw("/api/auth/refresh", { headers: { cookie } });
+      assert.equal(noOrigin.status, 403);
+
+      const ok = await raw("/api/auth/refresh", { headers: { cookie, origin: WEB_ORIGIN } });
+      assert.equal(ok.status, 200);
+      assert.equal(ok.body?.refresh_token, undefined);
+      assert.equal(typeof ok.body?.token, "string");
+      const rotatedCookie = cookieValue(ok.cookies);
+      assert.ok(rotatedCookie && rotatedCookie !== cookie, "cookie rotated");
+
+      const replay = await raw("/api/auth/refresh", { headers: { cookie, origin: WEB_ORIGIN } });
+      assert.equal(replay.status, 401, "replaying the old cookie is reuse");
+      const afterTheft = await raw("/api/auth/refresh", { headers: { cookie: rotatedCookie, origin: WEB_ORIGIN } });
+      assert.equal(afterTheft.status, 401, "family revoked");
+    });
+
+    it("is IP rate-limited independently of login", async () => {
+      const limited = await startServer({ ...deps, rateLimits: { ...deps.rateLimits, refreshPerIp: { limit: 2, windowMs: 60_000 } } });
+      try {
+        const statuses: number[] = [];
+        for (let i = 0; i < 3; i += 1) {
+          statuses.push((await limited.call("POST", "/api/auth/refresh", { body: { refresh_token: "a".repeat(43) } })).status);
+        }
+        assert.deepEqual(statuses, [401, 401, 429]);
+      } finally {
+        limited.server.close();
+      }
     });
   });
 
@@ -228,16 +354,18 @@ describe("auth, kill-switch and 5-tier user management (PGlite)", () => {
       assert.equal(created.user.email, "sita@dravya.test");
       assert.equal(created.user.phone, "+919876543210");
       assert.equal(created.user.must_change_password, true);
-      assert.ok(NewPasswordSchema.safeParse(created.temporary_password).success);
+      const temporary = created.temporary_password;
+      assert.ok(temporary, "email not delivered, so the one-time password is returned");
+      assert.ok(NewPasswordSchema.safeParse(temporary).success);
       assert.deepEqual(created.email_delivery, { sent: false, mode: "dev_noop" });
 
       const message = email.sent.at(-1);
       assert.equal(message?.to, "sita@dravya.test");
-      assert.equal(message?.temporaryPassword, created.temporary_password);
+      assert.equal(message?.temporaryPassword, temporary);
       assert.equal(message?.employeeCode, created.user.employee_code);
 
       // The temporary password works by employee code, but only /me and change-password are reachable.
-      const session = await login(created.user.employee_code!, created.temporary_password);
+      const session = await login(created.user.employee_code!, temporary);
       assert.equal(session.user.must_change_password, true);
 
       for (const [method, path] of [
@@ -264,19 +392,19 @@ describe("auth, kill-switch and 5-tier user management (PGlite)", () => {
 
       const weak = await call("POST", "/api/auth/change-password", {
         token: session.token,
-        body: { current_password: created.temporary_password, new_password: "onlyletters" },
+        body: { current_password: temporary, new_password: "onlyletters" },
       });
       assert.equal(weak.status, 400);
 
       const changed = await call("POST", "/api/auth/change-password", {
         token: session.token,
-        body: { current_password: created.temporary_password, new_password: "SitaPass123" },
+        body: { current_password: temporary, new_password: "SitaPass123" },
       });
       assert.equal(changed.status, 200);
 
       const unblocked = await call("GET", "/api/users", { token: session.token });
       assert.equal(unblocked.status, 200);
-      assert.equal((await call("POST", "/api/auth/login", { body: { identifier: created.user.email, password: created.temporary_password } })).status, 401);
+      assert.equal((await call("POST", "/api/auth/login", { body: { identifier: created.user.email, password: temporary } })).status, 401);
 
       sm = { user: created.user, token: session.token, password: "SitaPass123" };
     });
@@ -379,7 +507,7 @@ describe("auth, kill-switch and 5-tier user management (PGlite)", () => {
       assert.equal((await setStatus(asm1.token, mr1.user.id, "ON_LEAVE")).status, 400);
     });
 
-    it("instant kill-switch: a suspended MR's valid 7-day JWT is refused on the very next request", async () => {
+    it("instant kill-switch: a suspended MR's still-valid access JWT is refused on the very next request", async () => {
       assert.equal((await call("GET", "/api/auth/me", { token: mr1.token })).status, 200);
 
       const suspended = await setStatus(asm1.token, mr1.user.id, "SUSPENDED");
@@ -397,6 +525,34 @@ describe("auth, kill-switch and 5-tier user management (PGlite)", () => {
       const reactivated = await setStatus(asm1.token, mr1.user.id, "ACTIVE");
       assert.equal(reactivated.status, 200);
       assert.equal((await call("GET", "/api/auth/me", { token: mr1.token })).status, 200);
+    });
+
+    it("M1: a suspension by a higher authority cannot be undone by the direct manager; only the CEO (or equal rank) can", async () => {
+      const refreshToken = (await login(mr1.user.email, mr1.password)).refresh_token!;
+
+      assert.equal((await setStatus(ceoToken, mr1.user.id, "SUSPENDED")).status, 200);
+      const { rows } = await database.pg.query<{ status_changed_by: string; status_changed_by_role: string }>(
+        "SELECT status_changed_by, status_changed_by_role FROM public.users WHERE id = $1",
+        [mr1.user.id],
+      );
+      assert.deepEqual(rows[0], { status_changed_by: ceoId, status_changed_by_role: "CEO" });
+
+      // The kill-switch also stops refresh: a suspended user can never mint another access token.
+      const refreshed = await call("POST", "/api/auth/refresh", { body: { refresh_token: refreshToken } });
+      assert.equal(refreshed.status, 401);
+      assert.equal(errorCode(refreshed), "USER_SUSPENDED");
+
+      const blocked = await setStatus(asm1.token, mr1.user.id, "ACTIVE");
+      assert.equal(blocked.status, 403);
+      assert.equal(errorCode(blocked), "SUSPENDED_BY_HIGHER_AUTHORITY");
+      assert.equal(errorCode(await call("GET", "/api/auth/me", { token: mr1.token })), "USER_SUSPENDED", "still suspended");
+
+      assert.equal((await setStatus(ceoToken, mr1.user.id, "ACTIVE")).status, 200);
+      assert.equal((await call("GET", "/api/auth/me", { token: mr1.token })).status, 200);
+
+      // Same-rank provenance is fine: the ASM suspended, so the ASM may reactivate.
+      assert.equal((await setStatus(asm1.token, mr1.user.id, "SUSPENDED")).status, 200);
+      assert.equal((await setStatus(asm1.token, mr1.user.id, "ACTIVE")).status, 200);
     });
 
     it("CEO override suspends any MR / ASM / RBM / SM, and suspended managers lose their powers", async () => {
@@ -491,8 +647,8 @@ describe("auth, kill-switch and 5-tier user management (PGlite)", () => {
         assert.equal(errorCode(res), "UNAUTHORIZED", label);
       }
 
-      const eightDaysAgo = Date.now() - 8 * 86_400_000;
-      const expired = createJwtService(JWT_SECRET, () => eightDaysAgo).sign({ userId: ceoId, role: "CEO" }).token;
+      const longAgo = Date.now() - 2 * 3_600_000;
+      const expired = createJwtService(JWT_SECRET, () => longAgo).sign({ userId: ceoId, role: "CEO" }).token;
       const res = await call("GET", "/api/auth/me", { token: expired });
       assert.equal(res.status, 401);
       assert.equal(errorCode(res), "TOKEN_EXPIRED");
@@ -507,6 +663,111 @@ describe("auth, kill-switch and 5-tier user management (PGlite)", () => {
       assert.equal(csrf.status, 403);
       const web = await call("POST", "/api/auth/logout", { headers: { cookie: "rt=x", origin: "http://localhost:3000" } });
       assert.equal(web.status, 200);
+    });
+  });
+
+  describe("DPDP erasure (M5)", () => {
+    let doctorId: string;
+    let chemistId: string;
+
+    before(async () => {
+      const pg = database.pg;
+      const [state] = (await pg.query<{ id: string }>("INSERT INTO public.states (code, name) VALUES ('ER', 'Erasure State') RETURNING id")).rows;
+      const [city] = (await pg.query<{ id: string }>("INSERT INTO public.cities (state_id, code, name) VALUES ($1, 'ERC', 'Erasure City') RETURNING id", [state!.id])).rows;
+      const [area] = (
+        await pg.query<{ id: string }>(
+          `INSERT INTO public.areas (city_id, name, code, area_code, sequence_number, created_by)
+           VALUES ($1, 'Erasure Area', 'ERC-ERA-01', 'ERA', 1, $2) RETURNING id`,
+          [city!.id, ceoId],
+        )
+      ).rows;
+      const [micro] = (
+        await pg.query<{ id: string }>(
+          "INSERT INTO public.micro_areas (area_id, name, created_by) VALUES ($1, 'Block 1', $2) RETURNING id",
+          [area!.id, ceoId],
+        )
+      ).rows;
+      const [doctor] = (
+        await pg.query<{ id: string }>(
+          `INSERT INTO public.doctors (full_name, facility_type, micro_area_id, latitude, longitude, pin_accuracy_meters,
+                                       pin_captured_at, status, created_by, approved_by, approved_at)
+           VALUES ('Dr Erase Me', 'FRONT_DOOR', $1, 12.93, 77.58, 8, now(), 'ACTIVE', $2, $2, now()) RETURNING id`,
+          [micro!.id, ceoId],
+        )
+      ).rows;
+      const [chemist] = (
+        await pg.query<{ id: string }>(
+          `INSERT INTO public.chemists (name, micro_area_id, latitude, longitude, pin_accuracy_meters, pin_captured_at,
+                                        status, created_by, approved_by, approved_at)
+           VALUES ('Erase Pharma', $1, 12.93, 77.58, 8, now(), 'ACTIVE', $2, $2, now()) RETURNING id`,
+          [micro!.id, ceoId],
+        )
+      ).rows;
+      doctorId = doctor!.id;
+      chemistId = chemist!.id;
+    });
+
+    const erase = (token: string | undefined, body: unknown) => call("POST", "/api/admin/erasure", { token, body });
+
+    it("is CEO-only and authenticated", async () => {
+      assert.equal((await erase(undefined, { entity_type: "DOCTOR", entity_id: doctorId })).status, 401);
+      const { rows } = await database.pg.query<{ id: string; role: Role }>(
+        "SELECT id, role FROM public.users WHERE role = 'MR' AND status = 'ACTIVE' ORDER BY created_at LIMIT 1",
+      );
+      assert.ok(rows[0], "an active MR exists");
+      const mrToken = createJwtService(JWT_SECRET).sign({ userId: rows[0].id, role: rows[0].role }).token;
+      const denied = await erase(mrToken, { entity_type: "DOCTOR", entity_id: doctorId });
+      assert.equal(denied.status, 403);
+      assert.equal((await database.pg.query("SELECT 1 FROM public.doctors WHERE id = $1", [doctorId])).rows.length, 1);
+    });
+
+    it("validates strictly: unknown keys, bad entity type and non-uuid ids are 400", async () => {
+      for (const body of [
+        { entity_type: "USER", entity_id: doctorId },
+        { entity_type: "DOCTOR", entity_id: "not-a-uuid" },
+        { entity_type: "DOCTOR", entity_id: doctorId, cascade: false },
+        {},
+      ]) {
+        assert.equal((await erase(ceoToken, body)).status, 400, JSON.stringify(body));
+      }
+    });
+
+    it("synchronously deletes a doctor and writes ERASURE_EXECUTED in the same transaction", async () => {
+      const res = await erase(ceoToken, { entity_type: "DOCTOR", entity_id: doctorId });
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+      const body = ErasureResponseSchema.parse(res.body);
+      assert.equal(body.entity_id, doctorId);
+
+      assert.equal((await database.pg.query("SELECT 1 FROM public.doctors WHERE id = $1", [doctorId])).rows.length, 0);
+      const { rows } = await database.pg.query<{ actor_user_id: string; actor_role: string; action: string; resource_type: string; resource_id: string; filters: string }>(
+        `SELECT actor_user_id, actor_role, action, resource_type, resource_id, request_filters::text AS filters
+         FROM public.pii_access_audit WHERE id = $1`,
+        [body.audit_id],
+      );
+      assert.equal(rows.length, 1);
+      assert.deepEqual(
+        [rows[0]!.actor_user_id, rows[0]!.actor_role, rows[0]!.action, rows[0]!.resource_type, rows[0]!.resource_id],
+        [ceoId, "CEO", "ERASURE_EXECUTED", "doctor", doctorId],
+      );
+      assert.ok(!rows[0]!.filters.includes("Dr Erase Me"), "the audit row never keeps the erased person's details");
+
+      const again = await erase(ceoToken, { entity_type: "DOCTOR", entity_id: doctorId });
+      assert.equal(again.status, 404);
+      assert.equal(errorCode(again), "DOCTOR_NOT_FOUND");
+    });
+
+    it("deletes a chemist, and a wrong entity_type cannot erase the other table's row", async () => {
+      const wrongType = await erase(ceoToken, { entity_type: "DOCTOR", entity_id: chemistId });
+      assert.equal(wrongType.status, 404);
+      assert.equal((await database.pg.query("SELECT 1 FROM public.chemists WHERE id = $1", [chemistId])).rows.length, 1);
+
+      const res = await erase(ceoToken, { entity_type: "CHEMIST", entity_id: chemistId });
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+      assert.equal((await database.pg.query("SELECT 1 FROM public.chemists WHERE id = $1", [chemistId])).rows.length, 0);
+      const { rows } = await database.pg.query<{ n: number }>(
+        "SELECT count(*)::int AS n FROM public.pii_access_audit WHERE action = 'ERASURE_EXECUTED'",
+      );
+      assert.equal(rows[0]?.n, 2);
     });
   });
 
@@ -542,6 +803,29 @@ describe("auth, kill-switch and 5-tier user management (PGlite)", () => {
         });
         assert.equal(res.status, 201, JSON.stringify(res.body));
         assert.deepEqual(CreateUserResponseSchema.parse(res.body).email_delivery, { sent: false, mode: "smtp" });
+      } finally {
+        app.server.close();
+      }
+    });
+
+    it("M2: temporary_password is returned only when the welcome email was NOT delivered", async () => {
+      const delivered: EmailService = {
+        mode: "smtp",
+        async sendWelcomeEmail() {
+          return { sent: true, mode: "smtp" };
+        },
+      };
+      const app = await startServer({ ...deps, email: delivered });
+      try {
+        const res = await app.call("POST", "/api/users", {
+          token: ceoToken,
+          body: { full_name: "Mail Up", email: "mailup@dravya.test", phone: "9876500021" },
+        });
+        assert.equal(res.status, 201, JSON.stringify(res.body));
+        const created = CreateUserResponseSchema.parse(res.body);
+        assert.deepEqual(created.email_delivery, { sent: true, mode: "smtp" });
+        assert.equal(created.temporary_password, undefined);
+        assert.ok(!JSON.stringify(res.body).includes("temporary_password"));
       } finally {
         app.server.close();
       }

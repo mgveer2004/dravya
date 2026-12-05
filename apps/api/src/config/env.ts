@@ -30,7 +30,12 @@ const EnvSchema = z
     PORT: z.coerce.number().int().min(1).max(65535).default(4000),
     WEB_ORIGIN: z.url().default("http://localhost:3000"),
     LOG_LEVEL: z.enum(LOG_LEVELS).default("info"),
-    DATABASE_URL: SupavisorTransactionUrl,
+    /** Legacy single login (`postgres`): non-production only. Production uses the two least-privilege URLs below. */
+    DATABASE_URL: optional(SupavisorTransactionUrl),
+    /** Pool logs in as `dravya_api_request` (migration 0012); can only SET ROLE app_request. */
+    DATABASE_URL_REQUEST: optional(SupavisorTransactionUrl),
+    /** Pool logs in as `dravya_api_admin` (migration 0012); can only SET ROLE app_admin. */
+    DATABASE_URL_ADMIN: optional(SupavisorTransactionUrl),
     JWT_SECRET: z.string().min(64, { message: "must be at least 64 characters" }),
     APP_LOGIN_URL: z.url().default("http://localhost:3000/login"),
     EMAIL_FROM: optional(z.string().min(3).max(320)),
@@ -42,6 +47,26 @@ const EnvSchema = z
     SMTP_PASS: optional(z.string().min(1)),
   })
   .superRefine((env, ctx) => {
+    const split = Boolean(env.DATABASE_URL_REQUEST) || Boolean(env.DATABASE_URL_ADMIN);
+    if (split && !(env.DATABASE_URL_REQUEST && env.DATABASE_URL_ADMIN)) {
+      ctx.addIssue({
+        code: "custom",
+        path: [env.DATABASE_URL_REQUEST ? "DATABASE_URL_ADMIN" : "DATABASE_URL_REQUEST"],
+        message: "DATABASE_URL_REQUEST and DATABASE_URL_ADMIN must be set together",
+      });
+    } else if (!split && !env.DATABASE_URL) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["DATABASE_URL_REQUEST"],
+        message: "set DATABASE_URL_REQUEST and DATABASE_URL_ADMIN (or DATABASE_URL outside production)",
+      });
+    } else if (!split && env.NODE_ENV === "production") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["DATABASE_URL_REQUEST"],
+        message: "required in production: the API must not log in as postgres (use the dravya_api_* login roles)",
+      });
+    }
     if ((env.RESEND_API_KEY || env.SMTP_HOST) && !env.EMAIL_FROM) {
       ctx.addIssue({ code: "custom", path: ["EMAIL_FROM"], message: "required when RESEND_API_KEY or SMTP_HOST is set" });
     }
@@ -51,6 +76,22 @@ const EnvSchema = z
   });
 
 export type Env = z.output<typeof EnvSchema>;
+
+export type DatabaseUrls = {
+  request: string;
+  admin: string;
+  /** True when both pools use the zero-privilege login roles, so boot must verify that role posture. */
+  leastPrivilege: boolean;
+};
+
+/** Split URLs win; otherwise the single legacy URL serves both pools (parseEnv guarantees one of the two). */
+export function databaseUrls(env: Env): DatabaseUrls {
+  if (env.DATABASE_URL_REQUEST && env.DATABASE_URL_ADMIN) {
+    return { request: env.DATABASE_URL_REQUEST, admin: env.DATABASE_URL_ADMIN, leastPrivilege: true };
+  }
+  if (!env.DATABASE_URL) throw new Error("No database URL configured");
+  return { request: env.DATABASE_URL, admin: env.DATABASE_URL, leastPrivilege: false };
+}
 
 /** Reports only variable names and rule violations, never values. */
 export function parseEnv(source: NodeJS.ProcessEnv): Env {

@@ -1,6 +1,7 @@
 import "./support/quiet.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, before, describe, it } from "node:test";
@@ -8,7 +9,7 @@ import { routeWeekStart } from "@dravya/shared";
 import express from "express";
 import type { Sessions } from "../src/db/session.ts";
 import type { DbClient } from "../src/db/types.ts";
-import { createExportGate, csvCell, streamCsvExport, type ExportSpec } from "../src/exports/csv-stream.ts";
+import { createExportGate, csvCell, drained, streamCsvExport, type ExportSpec } from "../src/exports/csv-stream.ts";
 import { HttpError } from "../src/http/errors.ts";
 import { exportSpecs } from "../src/routes/exports.ts";
 import {
@@ -906,7 +907,7 @@ describe("streamCsvExport engine (500-row keyset pages, backpressure, fail-close
           const filters = JSON.parse(params[4] as string) as { phase: string; outcome?: string };
           if (options.failFirstAudit && filters.phase === "STARTED") throw new Error("audit table unavailable");
           audits.push({ phase: filters.phase, rowCount: params[3] as number | null, outcome: filters.outcome, resource: params[2] as string });
-        } else statements.push(text);
+        } else statements.push(text.includes("set_config") ? `${text} :: ${String(params[0])}` : text);
         return { rows: [], rowCount: 0 };
       },
     } as unknown as DbClient;
@@ -967,7 +968,7 @@ describe("streamCsvExport engine (500-row keyset pages, backpressure, fail-close
       assert.equal(rows[7]![1], "'=SUM(A1)", "formula cells are neutralised mid-stream too");
       assert.deepEqual(t.afters, [null, 500, 1000], "keyset: each page starts after the previous page's last key");
       assert.deepEqual(t.limits, [500, 500, 500]);
-      assert.equal(t.statements.filter((s) => s === "SET LOCAL statement_timeout = '60s'").length, 3, "once per page transaction");
+      assert.equal(t.statements.filter((s) => s === "SELECT set_config('statement_timeout', $1, true) :: 60s").length, 3, "once per page transaction, bound as a parameter");
 
       await t.waitForFinish();
       assert.deepEqual(t.audits.map((a) => [a.phase, a.rowCount, a.outcome]), [["STARTED", null, undefined], ["FINISHED", ROWS, "COMPLETED"]]);
@@ -975,6 +976,24 @@ describe("streamCsvExport engine (500-row keyset pages, backpressure, fail-close
     } finally {
       await t.close();
     }
+  });
+
+  it("L5: drained() resolves true on drain/close and false once the stall deadline passes, leaving no listeners", async () => {
+    const make = () => new EventEmitter() as unknown as Parameters<typeof drained>[0] & EventEmitter;
+
+    const drain = make();
+    const onDrain = drained(drain, 1_000);
+    drain.emit("drain");
+    assert.equal(await onDrain, true);
+
+    const closing = make();
+    const onClose = drained(closing, 1_000);
+    closing.emit("close");
+    assert.equal(await onClose, true);
+
+    const stalled = make();
+    assert.equal(await drained(stalled, 20), false);
+    for (const event of ["drain", "close"]) assert.equal(stalled.listenerCount(event), 0, `${event} listener released`);
   });
 
   it("an exact multiple of 500 ends cleanly (no phantom empty page row)", async () => {
