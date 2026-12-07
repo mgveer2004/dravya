@@ -1,0 +1,148 @@
+import { SYNC_BATCH_MAX_ITEMS, type SyncBatchResponse, type SyncItem, type SyncItemResult } from "@dravya/shared";
+import { AccountSuspendedError, ApiError, NetworkError, SessionExpiredError } from "../api/errors";
+import type { SqlDatabase } from "../storage/sql";
+import {
+  calculateSyncJitterMs,
+  getPendingOutboxCount,
+  markOutboxInFlight,
+  markOutboxResult,
+  peekOutboxBatch,
+  releaseOutboxInFlight,
+  toSyncItem,
+} from "../storage/outbox";
+
+export type FlushStopReason = "DRAINED" | "ABORTED" | "NETWORK" | "AUTH" | "SERVER" | "BATCH_LIMIT";
+export type FlushResult = { sent: number; accepted: number; rejected: number; stopReason: FlushStopReason };
+
+export type OutboxFlusherDeps = {
+  getDb: () => Promise<SqlDatabase>;
+  postBatch: (items: SyncItem[], signal: AbortSignal) => Promise<SyncBatchResponse>;
+  random?: () => number;
+  now?: () => Date;
+  /** Upper bound on batches per flush so one flush never monopolizes the JS thread. */
+  maxBatchesPerFlush?: number;
+  onPendingCountChanged?: (pending: number) => void;
+};
+
+/**
+ * Drains local_outbox_queue to POST /api/sync/batch in priority order (1 → 4, oldest first), at most
+ * SYNC_BATCH_MAX_ITEMS per request. Single-flight: overlapping flush requests join the running one.
+ */
+export class OutboxFlusher {
+  private readonly deps: OutboxFlusherDeps;
+  private running: Promise<FlushResult> | null = null;
+  private controller: AbortController | null = null;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(deps: OutboxFlusherDeps) {
+    this.deps = deps;
+  }
+
+  flushNow(): Promise<FlushResult> {
+    this.running ??= this.flush().finally(() => {
+      this.running = null;
+    });
+    return this.running;
+  }
+
+  /** After connectivity returns: wait a random 1–5 s, then flush. Returns the chosen delay. */
+  scheduleReconnectFlush(): number {
+    const delay = calculateSyncJitterMs(this.deps.random);
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      void this.flushNow().catch(() => undefined);
+    }, delay);
+    return delay;
+  }
+
+  /** Cancels a scheduled flush and aborts the in-flight request (kill-switch, sign-out). */
+  abort(): void {
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = null;
+    this.controller?.abort();
+  }
+
+  private async publishCount(db: SqlDatabase) {
+    if (!this.deps.onPendingCountChanged) return;
+    try {
+      this.deps.onPendingCountChanged(await getPendingOutboxCount(db));
+    } catch {
+      // The database may have been wiped mid-flush.
+    }
+  }
+
+  private async flush(): Promise<FlushResult> {
+    const controller = new AbortController();
+    this.controller = controller;
+    const now = this.deps.now ?? (() => new Date());
+    const maxBatches = this.deps.maxBatchesPerFlush ?? 10;
+    const result: FlushResult = { sent: 0, accepted: 0, rejected: 0, stopReason: "DRAINED" };
+
+    let db: SqlDatabase;
+    try {
+      db = await this.deps.getDb();
+    } catch {
+      return { ...result, stopReason: "ABORTED" };
+    }
+
+    try {
+      for (let batch = 0; ; batch += 1) {
+        if (controller.signal.aborted) return { ...result, stopReason: "ABORTED" };
+        if (batch >= maxBatches) return { ...result, stopReason: "BATCH_LIMIT" };
+
+        const rows = await peekOutboxBatch(db, SYNC_BATCH_MAX_ITEMS, now());
+        if (rows.length === 0) return result;
+
+        const uuids = rows.map((r) => r.client_uuid);
+        await markOutboxInFlight(db, uuids);
+
+        // A row that no longer satisfies the shared contract can never be accepted: fail it locally.
+        const items: SyncItem[] = [];
+        const localRejects: SyncItemResult[] = [];
+        for (const row of rows) {
+          try {
+            items.push(toSyncItem(row));
+          } catch {
+            localRejects.push({ client_uuid: row.client_uuid, status: "REJECTED", error_code: "VALIDATION_FAILED", retryable: false });
+          }
+        }
+        if (localRejects.length > 0) {
+          await markOutboxResult(db, localRejects, now());
+          result.rejected += localRejects.length;
+        }
+        if (items.length === 0) continue;
+
+        let response: SyncBatchResponse;
+        try {
+          response = await this.deps.postBatch(items, controller.signal);
+        } catch (err) {
+          const sentUuids = items.map((i) => i.client_uuid);
+          if (err instanceof AccountSuspendedError) return { ...result, stopReason: "AUTH" };
+          await releaseOutboxInFlight(db, sentUuids, err instanceof Error ? err.name : "UNKNOWN").catch(() => undefined);
+          if (controller.signal.aborted) return { ...result, stopReason: "ABORTED" };
+          if (err instanceof SessionExpiredError) return { ...result, stopReason: "AUTH" };
+          if (err instanceof NetworkError) return { ...result, stopReason: "NETWORK" };
+          if (err instanceof ApiError && (err.status === 401 || err.status === 403)) return { ...result, stopReason: "AUTH" };
+          return { ...result, stopReason: "SERVER" };
+        }
+
+        result.sent += items.length;
+        const sent = new Set(items.map((i) => i.client_uuid));
+        const known = response.results.filter((r) => sent.has(r.client_uuid));
+        await markOutboxResult(db, known, now());
+        result.accepted += known.filter((r) => r.status === "ACCEPTED").length;
+        result.rejected += known.filter((r) => r.status === "REJECTED").length;
+
+        const answered = new Set(known.map((r) => r.client_uuid));
+        const unanswered = [...sent].filter((uuid) => !answered.has(uuid));
+        await releaseOutboxInFlight(db, unanswered, "NO_RESULT");
+
+        if (rows.length < SYNC_BATCH_MAX_ITEMS) return result;
+      }
+    } finally {
+      if (this.controller === controller) this.controller = null;
+      await this.publishCount(db);
+    }
+  }
+}

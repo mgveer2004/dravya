@@ -1,0 +1,204 @@
+import type { ClosableSqlDatabase, SqlDatabase } from "./sql";
+import { SQLCIPHER_KEY_PATTERN, type SecureVault } from "./secure-vault";
+
+export const DATABASE_NAME = "dravya.db";
+
+/** Platform hooks (src/platform/sqlite-driver.ts on device, node:sqlite in tests). */
+export type SqliteDriver = {
+  open(name: string): Promise<ClosableSqlDatabase>;
+  /** Deletes the database file and its -wal / -shm / -journal sidecars. Must succeed when nothing exists. */
+  deleteDatabaseFiles(name: string): Promise<void>;
+  /** Marks the database (and its directory) as excluded from device backups. */
+  excludeFromBackup(databasePath: string): Promise<void>;
+};
+
+/**
+ * Ordered, append-only migrations; index i upgrades PRAGMA user_version from i to i + 1.
+ *
+ * local_outbox_queue is append-only (TRD 5.1): rows are never deleted (the whole file goes on a kill-switch wipe),
+ * the item itself is immutable, and SYNCED / FAILED are terminal. Network failures and retryable rejections move an
+ * IN_FLIGHT row back to PENDING with a next_retry_at; only non-retryable server rejections become FAILED.
+ */
+export const MIGRATIONS: readonly string[] = [
+  `
+  CREATE TABLE app_meta (
+    key TEXT PRIMARY KEY NOT NULL,
+    value_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
+  CREATE TABLE local_outbox_queue (
+    client_uuid TEXT PRIMARY KEY NOT NULL,
+    priority INTEGER NOT NULL CHECK (priority BETWEEN 1 AND 4),
+    event_type TEXT NOT NULL,
+    occurred_at TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    sync_status TEXT NOT NULL DEFAULT 'PENDING' CHECK (sync_status IN ('PENDING', 'IN_FLIGHT', 'SYNCED', 'FAILED')),
+    attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count >= 0),
+    next_retry_at TEXT,
+    created_at TEXT NOT NULL,
+    last_error TEXT
+  );
+
+  CREATE INDEX local_outbox_queue_dispatch_idx
+    ON local_outbox_queue (sync_status, priority ASC, created_at ASC);
+
+  CREATE TRIGGER local_outbox_queue_no_delete
+    BEFORE DELETE ON local_outbox_queue
+  BEGIN
+    SELECT RAISE(ABORT, 'local_outbox_queue is append-only');
+  END;
+
+  CREATE TRIGGER local_outbox_queue_immutable_item
+    BEFORE UPDATE OF client_uuid, priority, event_type, occurred_at, payload_json, created_at ON local_outbox_queue
+  BEGIN
+    SELECT RAISE(ABORT, 'local_outbox_queue items are immutable');
+  END;
+
+  CREATE TRIGGER local_outbox_queue_terminal_status
+    BEFORE UPDATE ON local_outbox_queue
+    WHEN OLD.sync_status IN ('SYNCED', 'FAILED')
+  BEGIN
+    SELECT RAISE(ABORT, 'local_outbox_queue row is already terminal');
+  END;
+
+  CREATE TRIGGER local_outbox_queue_attempts_monotonic
+    BEFORE UPDATE OF attempt_count ON local_outbox_queue
+    WHEN NEW.attempt_count < OLD.attempt_count
+  BEGIN
+    SELECT RAISE(ABORT, 'local_outbox_queue attempt_count cannot decrease');
+  END;
+  `,
+];
+
+export async function getUserVersion(db: SqlDatabase): Promise<number> {
+  const row = await db.getFirstAsync<{ user_version: number }>("PRAGMA user_version", []);
+  return row?.user_version ?? 0;
+}
+
+/** Applies pending migrations, each in its own transaction together with its user_version bump. */
+export async function runMigrations(db: SqlDatabase): Promise<number> {
+  let version = await getUserVersion(db);
+  if (version > MIGRATIONS.length) {
+    throw new Error(`Local database schema v${version} is newer than this app (v${MIGRATIONS.length})`);
+  }
+  while (version < MIGRATIONS.length) {
+    const next = version + 1;
+    await db.execAsync("BEGIN IMMEDIATE");
+    try {
+      await db.execAsync(MIGRATIONS[version] ?? "");
+      await db.execAsync(`PRAGMA user_version = ${next}`);
+      await db.execAsync("COMMIT");
+    } catch (err) {
+      await db.execAsync("ROLLBACK").catch(() => undefined);
+      throw err;
+    }
+    version = next;
+  }
+  return version;
+}
+
+export class SqlcipherUnavailableError extends Error {
+  constructor() {
+    super("SQLCipher is not active in this build; refusing to store data unencrypted");
+    this.name = "SqlcipherUnavailableError";
+  }
+}
+
+export type DatabaseManager = {
+  /** Opens (once) and returns the unlocked, migrated database. */
+  get(): Promise<SqlDatabase>;
+  isOpen(): boolean;
+  close(): Promise<void>;
+  /** Closes the handle and deletes the database files. Safe to call when nothing was ever opened. */
+  destroy(): Promise<void>;
+};
+
+export type DatabaseManagerDeps = {
+  driver: SqliteDriver;
+  vault: Pick<SecureVault, "getOrCreateSqlcipherKey">;
+  name?: string;
+  /** True on device builds: verifies `PRAGMA cipher_version` so a misconfigured build never writes plaintext. */
+  requireSqlcipher: boolean;
+};
+
+export function createDatabaseManager(deps: DatabaseManagerDeps): DatabaseManager {
+  const name = deps.name ?? DATABASE_NAME;
+  let handle: ClosableSqlDatabase | null = null;
+  let opening: Promise<ClosableSqlDatabase> | null = null;
+  /** Bumped by destroy(); an open() that started before a destroy() must not publish its handle. */
+  let generation = 0;
+
+  const unlock = async (db: ClosableSqlDatabase, keyHex: string) => {
+    // PRAGMA cannot take bound parameters; the key is validated as exactly 64 hex chars before interpolation.
+    if (!SQLCIPHER_KEY_PATTERN.test(keyHex)) throw new Error("Invalid SQLCipher key format");
+    await db.execAsync(`PRAGMA key = "x'${keyHex}'"`);
+    if (deps.requireSqlcipher) {
+      const cipher = await db.getFirstAsync<{ cipher_version: string }>("PRAGMA cipher_version", []);
+      if (!cipher?.cipher_version) throw new SqlcipherUnavailableError();
+    }
+    // Forces SQLCipher to decrypt page 1; throws "file is not a database" on a wrong key or corrupt file.
+    await db.getFirstAsync("SELECT count(*) AS n FROM sqlite_master", []);
+  };
+
+  const openFresh = async (keyHex: string): Promise<ClosableSqlDatabase> => {
+    let db = await deps.driver.open(name);
+    try {
+      await unlock(db, keyHex);
+    } catch (err) {
+      await db.closeAsync().catch(() => undefined);
+      if (err instanceof SqlcipherUnavailableError) throw err;
+      // Undecryptable (key lost with the old install, or corrupt): there is no escrow, so start a fresh database.
+      await deps.driver.deleteDatabaseFiles(name);
+      db = await deps.driver.open(name);
+      await unlock(db, keyHex);
+    }
+    try {
+      await db.execAsync("PRAGMA foreign_keys = ON");
+      await db.execAsync("PRAGMA journal_mode = WAL");
+      await runMigrations(db);
+      await deps.driver.excludeFromBackup(db.databasePath);
+      return db;
+    } catch (err) {
+      await db.closeAsync().catch(() => undefined);
+      throw err;
+    }
+  };
+
+  const open = async (): Promise<ClosableSqlDatabase> => {
+    const startedAt = generation;
+    const keyHex = await deps.vault.getOrCreateSqlcipherKey();
+    const db = await openFresh(keyHex);
+    if (startedAt !== generation) {
+      await db.closeAsync().catch(() => undefined);
+      throw new Error("Local database was wiped while opening");
+    }
+    handle = db;
+    return db;
+  };
+
+  return {
+    async get() {
+      if (handle) return handle;
+      opening ??= open().finally(() => {
+        opening = null;
+      });
+      return opening;
+    },
+    isOpen: () => handle !== null,
+    async close() {
+      const current = handle;
+      handle = null;
+      if (current) await current.closeAsync();
+    },
+    async destroy() {
+      generation += 1;
+      const pending = opening;
+      if (pending) await pending.catch(() => undefined);
+      const current = handle;
+      handle = null;
+      if (current) await current.closeAsync().catch(() => undefined);
+      await deps.driver.deleteDatabaseFiles(name);
+    },
+  };
+}

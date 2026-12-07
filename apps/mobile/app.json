@@ -5,13 +5,39 @@
     "scheme": "dravya",
     "version": "0.0.0",
     "orientation": "portrait",
-    "userInterfaceStyle": "automatic",
+    "userInterfaceStyle": "light",
     "ios": {
       "bundleIdentifier": "in.dravya.app",
-      "supportsTablet": false
+      "supportsTablet": false,
+      "infoPlist": {
+        "NSLocationWhenInUseUsageDescription": "Dravya uses your location only during an active shift route or joint visit to verify doctor and chemist visits at the clinic or shop.",
+        "NSLocationAlwaysAndWhenInUseUsageDescription": "Dravya needs \"Always\" location during your active shift so visit check-ins and route tracking keep working when the phone is locked or in your pocket. Tracking stops when your route ends.",
+        "UIBackgroundModes": [
+          "location"
+        ],
+        "NSAppTransportSecurity": {
+          "NSAllowsArbitraryLoads": false,
+          "NSAllowsLocalNetworking": true
+        }
+      }
     },
     "android": {
-      "package": "in.dravya.app"
+      "package": "in.dravya.app",
+      "allowBackup": false,
+      "permissions": [
+        "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.ACCESS_COARSE_LOCATION",
+        "android.permission.ACCESS_BACKGROUND_LOCATION",
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.FOREGROUND_SERVICE_LOCATION"
+      ],
+      "blockedPermissions": [
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE",
+        "android.permission.SYSTEM_ALERT_WINDOW",
+        "android.permission.RECORD_AUDIO",
+        "android.permission.VIBRATE"
+      ]
     },
     "plugins": [
       "expo-router",
@@ -21,7 +47,23 @@
         {
           "useSQLCipher": true
         }
-      ]
+      ],
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Dravya uses your location only during an active shift route or joint visit to verify doctor and chemist visits at the clinic or shop.",
+          "locationAlwaysAndWhenInUsePermission": "Dravya needs \"Always\" location during your active shift so visit check-ins and route tracking keep working when the phone is locked or in your pocket. Tracking stops when your route ends.",
+          "locationAlwaysPermission": false,
+          "motionUsagePermission": false,
+          "locationFullAccuracyPermission": "Dravya needs your precise location to confirm you are at the doctor's clinic or chemist's shop.",
+          "isIosBackgroundLocationEnabled": true,
+          "isAndroidBackgroundLocationEnabled": false,
+          "isAndroidForegroundServiceEnabled": false
+        }
+      ],
+      "./plugins/with-android-flag-secure",
+      "expo-font",
+      "expo-background-task"
     ]
   }
 }

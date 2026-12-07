@@ -1,11 +1,5 @@
-import { Stack } from "expo-router";
-import { RoleHome } from "../../components/role-home";
+import { HomeShell } from "../../components/home-shell";
 
 export default function AsmHome() {
-  return (
-    <>
-      <Stack.Screen options={{ title: "ASM Home" }} />
-      <RoleHome role="ASM" />
-    </>
-  );
+  return <HomeShell role="ASM" />;
 }
