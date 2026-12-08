@@ -2,6 +2,7 @@ import { QueryClient } from "@tanstack/react-query";
 import * as Application from "expo-application";
 import * as Crypto from "expo-crypto";
 import { createApiClient } from "../api/client";
+import { createEndpoints } from "../api/endpoints";
 import { resolveApiBaseUrl } from "../config/env";
 import { checkAlwaysOnLocationStatus } from "../permissions/location-guard";
 import { stopAllBackgroundTasks } from "../platform/background-tasks";
@@ -12,6 +13,8 @@ import { createSessionStore, SIGNED_OUT_STATE } from "../session/session-store";
 import { createSignOutPreservingData, createWipeDeviceSession } from "../session/wipe";
 import { createDatabaseManager } from "../storage/database";
 import { createSecureVault } from "../storage/secure-vault";
+import { createHomeData } from "../sync/home-data";
+import { createMorningPrefetch } from "../sync/morning-prefetch";
 import { OutboxFlusher } from "../sync/outbox-flusher";
 
 /** Composition root: the single app-wide instance of every stateful service. */
@@ -48,6 +51,10 @@ export const api = createApiClient({
     sessionStore.set({ ...SIGNED_OUT_STATE, banner: "SESSION_EXPIRED" });
   },
 });
+
+export const endpoints = createEndpoints(api);
+export const morningPrefetch = createMorningPrefetch({ getDb: () => database.get(), endpoints });
+export const homeData = createHomeData({ getDb: () => database.get(), endpoints });
 
 export const flusher = new OutboxFlusher({
   getDb: () => database.get(),

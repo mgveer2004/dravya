@@ -1,0 +1,116 @@
+import {
+  JointVisitListResponseSchema,
+  MrSummaryResponseSchema,
+  ProductListResponseSchema,
+  TeamSummaryResponseSchema,
+  type JointVisitListResponse,
+  type MrSummaryResponse,
+  type ProductListResponse,
+  type TeamSummaryResponse,
+} from "@dravya/shared";
+import type { z } from "zod";
+import type { ApiClient } from "./client";
+import {
+  ApprovalListResponseSchema,
+  ChemistDetailResponseSchema,
+  DoctorDetailResponseSchema,
+  MarkNotificationReadResponseSchema,
+  MyTerritoriesResponseSchema,
+  NotificationListResponseSchema,
+  RoutePlanListResponseSchema,
+  type ApprovalListResponse,
+  type EntityDetail,
+  type MyTerritoriesResponse,
+  type NotificationItem,
+  type NotificationListResponse,
+  type RoutePlanListResponse,
+} from "./read-models";
+
+/** Query-string builder: drops undefined values and percent-encodes the rest (no token ever goes in a URL). */
+export function buildQuery(params: Record<string, string | number | undefined>): string {
+  const parts = Object.entries(params)
+    .filter((entry): entry is [string, string | number] => entry[1] !== undefined)
+    .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(String(value))}`);
+  return parts.length === 0 ? "" : `?${parts.join("&")}`;
+}
+
+export type Endpoints = ReturnType<typeof createEndpoints>;
+
+/**
+ * Every typed GET the Step 4.2 screens need. Each response is validated by the @dravya/shared schema where one
+ * exists, otherwise by the tolerant read model in ./read-models (the API builds those bodies inline).
+ */
+export function createEndpoints(api: Pick<ApiClient, "request">) {
+  const get = <S extends z.ZodType>(path: string, schema: S, signal?: AbortSignal) =>
+    api.request(path, { schema, signal });
+
+  return {
+    /** GET /api/routes: the MR's own PUBLISHED plans (managers also see drafts), stops and targets included. */
+    getRoutes: (
+      query: { from: string; to: string; limit?: number; cursor?: string },
+      signal?: AbortSignal,
+    ): Promise<RoutePlanListResponse> =>
+      get(`/api/routes${buildQuery({ from: query.from, to: query.to, limit: query.limit, cursor: query.cursor })}`, RoutePlanListResponseSchema, signal),
+
+    /** GET /api/products: the ACTIVE catalog, keyset-paginated (`nextCursor`, camelCase). */
+    getProductsPage: (query: { limit?: number; cursor?: string } = {}, signal?: AbortSignal): Promise<ProductListResponse> =>
+      get(`/api/products${buildQuery({ limit: query.limit, cursor: query.cursor })}`, ProductListResponseSchema, signal),
+
+    /** GET /api/my-territories: MR = assigned Areas + Micro-Areas, ASM = Zones -> Areas -> assigned MR. */
+    getMyTerritories: (signal?: AbortSignal): Promise<MyTerritoriesResponse> =>
+      get("/api/my-territories", MyTerritoriesResponseSchema, signal),
+
+    /** GET /api/doctors/:id, reduced to what route cards need (the rest of the DTO is dropped at parse time). */
+    getDoctorDetail: async (id: string, signal?: AbortSignal): Promise<EntityDetail> => {
+      const { doctor } = await get(`/api/doctors/${encodeURIComponent(id)}`, DoctorDetailResponseSchema, signal);
+      return { area_name: doctor.territory.area?.name ?? null, micro_area_name: doctor.territory.micro_area.name, customer_status: null };
+    },
+
+    /** GET /api/chemists/:id, including the NEW / EXISTING `customer_status`. */
+    getChemistDetail: async (id: string, signal?: AbortSignal): Promise<EntityDetail> => {
+      const { chemist } = await get(`/api/chemists/${encodeURIComponent(id)}`, ChemistDetailResponseSchema, signal);
+      return {
+        area_name: chemist.territory.area?.name ?? null,
+        micro_area_name: chemist.territory.micro_area.name,
+        customer_status: chemist.customer_status,
+      };
+    },
+
+    /** GET /api/reports/mr-summary?from&to. An MR with no `mrId` gets their own KPIs. */
+    getMrSummary: (query: { from: string; to: string }, signal?: AbortSignal): Promise<MrSummaryResponse> =>
+      get(`/api/reports/mr-summary${buildQuery(query)}`, MrSummaryResponseSchema, signal),
+
+    /** GET /api/reports/team-summary?from&to. Per-MR rows are keyset-paginated (limit <= 100). */
+    getTeamSummary: (query: { from: string; to: string; limit?: number }, signal?: AbortSignal): Promise<TeamSummaryResponse> =>
+      get(`/api/reports/team-summary${buildQuery(query)}`, TeamSummaryResponseSchema, signal),
+
+    /** GET /api/approvals: pending Doctor / Chemist submissions (snake_case `next_cursor`). */
+    getApprovals: (
+      query: { status?: "PENDING_APPROVAL" | "PIN_REDROP_REQUIRED"; limit?: number; cursor?: string },
+      signal?: AbortSignal,
+    ): Promise<ApprovalListResponse> => get(`/api/approvals${buildQuery(query)}`, ApprovalListResponseSchema, signal),
+
+    /** GET /api/joint-visits: the ASM's joint-visit bell cards (camelCase `nextCursor`). */
+    getJointVisits: (
+      query: { status?: "PENDING" | "NO" | "EXPIRED" | "JOINT_VISIT"; limit?: number; cursor?: string },
+      signal?: AbortSignal,
+    ): Promise<JointVisitListResponse> => get(`/api/joint-visits${buildQuery(query)}`, JointVisitListResponseSchema, signal),
+
+    /** GET /api/notifications: own notifications, newest first, plus the total unread count. */
+    getNotifications: (
+      query: { limit?: number; cursor?: string; unread?: "true" | "false" } = {},
+      signal?: AbortSignal,
+    ): Promise<NotificationListResponse> => get(`/api/notifications${buildQuery(query)}`, NotificationListResponseSchema, signal),
+
+    /** PATCH /api/notifications/:id/read: idempotent (the original read time is kept). */
+    markNotificationRead: async (id: string, signal?: AbortSignal): Promise<NotificationItem> => {
+      const { notification } = await api.request(`/api/notifications/${encodeURIComponent(id)}/read`, {
+        method: "PATCH",
+        body: {},
+        schema: MarkNotificationReadResponseSchema,
+        signal,
+      });
+      return notification;
+    },
+  };
+}

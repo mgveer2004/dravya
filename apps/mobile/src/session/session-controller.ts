@@ -192,6 +192,20 @@ export function createSessionController(deps: SessionControllerDeps) {
       signedOut(code === "USER_EXITED" ? "ACCOUNT_EXITED" : "ACCOUNT_SUSPENDED");
     },
 
+    /** Pull-to-refresh: re-reads GET /api/me (territory, unread count) and re-saves the encrypted snapshot. */
+    async refreshBootstrap(): Promise<void> {
+      const current = store.getState();
+      if (current.phase !== "authenticated" || !current.authUser || current.authUser.must_change_password) return;
+      try {
+        const bootstrap = await api.getBootstrap();
+        await saveSnapshot(current.authUser, bootstrap);
+        if (store.getState().phase === "authenticated") store.patch({ bootstrap, fromOfflineCache: false });
+      } catch (err) {
+        if (isOfflineFailure(err) || handleAuthFailure(err)) return;
+        throw err;
+      }
+    },
+
     async changePassword(currentPassword: string, newPassword: string): Promise<void> {
       const { user } = await api.changePassword({ current_password: currentPassword, new_password: newPassword });
       let bootstrap = store.getState().bootstrap;

@@ -1,0 +1,253 @@
+import type { JointVisitCard, MrSummaryResponse, TeamSummaryResponse } from "@dravya/shared";
+import type { Endpoints } from "../api/endpoints";
+import { AccountSuspendedError, SessionExpiredError } from "../api/errors";
+import type {
+  ApprovalListResponse,
+  AsmHomeSource,
+  BellCard,
+  MrKpiSnapshot,
+  MyTerritoriesResponse,
+  NotificationsSnapshot,
+  RoutePlanListResponse,
+  TerritorySnapshot,
+} from "../api/read-models";
+import { bestEffort, mapWithConcurrency } from "../api/resilience";
+import { loadSnapshot, saveSnapshot, type SnapshotType, type SnapshotValue } from "../storage/home-cache";
+import type { SqlDatabase } from "../storage/sql";
+import { getCurrentIstDateString, getIstMonthStartString } from "../utils/ist-date";
+
+export const NOTIFICATIONS_PAGE_SIZE = 50;
+const APPROVAL_PAGE_SIZE = 100;
+const BELL_CARD_LIMIT = 100;
+const BELL_MICRO_AREA_LOOKUPS = 10;
+
+export type Loaded<T> = {
+  data: T;
+  /** ISO instant the data was downloaded (server fetch time, or the time the cached snapshot was saved). */
+  fetchedAt: string;
+  fromCache: boolean;
+};
+
+type HomeDataEndpoints = Pick<
+  Endpoints,
+  | "getMrSummary"
+  | "getTeamSummary"
+  | "getRoutes"
+  | "getApprovals"
+  | "getJointVisits"
+  | "getMyTerritories"
+  | "getDoctorDetail"
+  | "getChemistDetail"
+  | "getNotifications"
+>;
+
+export type HomeDataDeps = {
+  getDb: () => Promise<SqlDatabase>;
+  endpoints: HomeDataEndpoints;
+  now?: () => Date;
+};
+
+/* -------------------------------------------------------------------------- */
+/* Pure builders (unit-tested): server responses -> encrypted snapshot payloads */
+/* -------------------------------------------------------------------------- */
+
+export function buildMrKpiSnapshot(summary: MrSummaryResponse, istDate: string): MrKpiSnapshot {
+  const today = summary.days.find((day) => day.date === istDate);
+  return {
+    ist_date: istDate,
+    today_planned: today?.planned ?? 0,
+    today_completed: today?.completed ?? 0,
+    mtd_visits: summary.totals.completed,
+    mtd_did_not_meet: summary.totals.did_not_meet,
+  };
+}
+
+/** Drops the ASM GPS proof, pins and private coaching note: only what the bell card UI needs is ever persisted. */
+export function toBellCard(card: JointVisitCard, microAreaName: string | null): BellCard {
+  return {
+    id: card.id,
+    mr_user_id: card.mr_user_id,
+    mr_name: card.mr_name,
+    target_type: card.target_type,
+    target_name: card.target_name,
+    micro_area_name: microAreaName,
+    status: card.status,
+    window_started_at: card.window_started_at,
+    window_expires_at: card.window_expires_at,
+  };
+}
+
+/** Area names per MR id from the ASM's zones. */
+export function mrAreasFromTerritory(territory: MyTerritoriesResponse | null): Record<string, string[]> {
+  const byMr: Record<string, string[]> = {};
+  if (territory?.role !== "ASM") return byMr;
+  for (const zone of territory.zones) {
+    for (const area of zone.areas) {
+      if (!area.mr) continue;
+      byMr[area.mr.id] = [...(byMr[area.mr.id] ?? []), area.name];
+    }
+  }
+  return byMr;
+}
+
+export type AsmHomeSourceInput = {
+  istDate: string;
+  teamToday: TeamSummaryResponse;
+  teamMtd: TeamSummaryResponse;
+  routes: RoutePlanListResponse;
+  approvals: ApprovalListResponse;
+  jointCards: readonly JointVisitCard[];
+  microAreaByCardId: ReadonlyMap<string, string | null>;
+  territory: MyTerritoriesResponse | null;
+};
+
+export function buildAsmHomeSource(input: AsmHomeSourceInput): AsmHomeSource {
+  const { teamToday, teamMtd, routes, approvals } = input;
+  const asmMrCount = teamToday.asms.reduce((sum, asm) => sum + asm.mr_count, 0);
+
+  return {
+    ist_date: input.istDate,
+    team_today: {
+      planned: teamToday.totals.kpi.planned,
+      completed: teamToday.totals.kpi.completed,
+      ad_hoc_pending: teamToday.totals.kpi.ad_hoc_pending,
+      mr_count: Math.max(asmMrCount, teamToday.mrs.length),
+      mrs: teamToday.mrs.map((row) => ({
+        mr_id: row.mr.id,
+        full_name: row.mr.full_name,
+        employee_code: row.mr.employee_code,
+        assigned_area_count: row.assigned_area_count,
+        planned: row.kpi.planned,
+        completed: row.kpi.completed,
+      })),
+      mrs_truncated: teamToday.next_cursor !== null,
+    },
+    team_mtd: { completed: teamMtd.totals.kpi.completed, did_not_meet: teamMtd.totals.kpi.did_not_meet },
+    mr_areas: mrAreasFromTerritory(input.territory),
+    routes_today: routes.items.map((plan) => {
+      const planned = plan.stops.filter((stop) => stop.origin !== "MR_AD_HOC");
+      return {
+        mr_id: plan.mr.id,
+        day_type: plan.day_type,
+        published: plan.status === "PUBLISHED",
+        route_started_at: plan.route_started_at,
+        route_ended_at: plan.route_ended_at,
+        stop_total: planned.length,
+        stop_completed: planned.filter((stop) => stop.status === "COMPLETED").length,
+      };
+    }),
+    routes_truncated: routes.next_cursor !== null,
+    // Only PENDING_APPROVAL counts as "awaiting a decision"; PIN_REDROP_REQUIRED waits on the MR, not the ASM.
+    entity_approvals: {
+      pending: approvals.items.filter((item) => item.status === "PENDING_APPROVAL").length,
+      has_more: approvals.next_cursor !== null,
+    },
+    bell_cards: input.jointCards.map((card) => toBellCard(card, input.microAreaByCardId.get(card.id) ?? null)),
+  };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Loaders with encrypted offline fallback                                    */
+/* -------------------------------------------------------------------------- */
+
+export function createHomeData(deps: HomeDataDeps) {
+  const now = deps.now ?? (() => new Date());
+
+  /**
+   * Fresh server data when reachable (and cached for next time); otherwise the encrypted snapshot, so a screen
+   * never turns into a blank error wall in a zero-signal clinic. Account / session failures always propagate.
+   */
+  const loadWithCache = async <T extends SnapshotType>(
+    userId: string,
+    type: T,
+    fetchFresh: () => Promise<SnapshotValue<T>>,
+  ): Promise<Loaded<SnapshotValue<T>>> => {
+    const db = await deps.getDb();
+    try {
+      const data = await fetchFresh();
+      const fetchedAt = now();
+      await saveSnapshot(db, userId, type, data, fetchedAt).catch(() => undefined);
+      return { data, fetchedAt: fetchedAt.toISOString(), fromCache: false };
+    } catch (err) {
+      if (err instanceof AccountSuspendedError || err instanceof SessionExpiredError) throw err;
+      const cached = await loadSnapshot(db, userId, type);
+      if (cached) return { data: cached.data, fetchedAt: cached.fetchedAt, fromCache: true };
+      throw err;
+    }
+  };
+
+  /** Reads a snapshot without any network (instant first paint before the refresh lands). */
+  const peek = async <T extends SnapshotType>(userId: string, type: T): Promise<Loaded<SnapshotValue<T>> | null> => {
+    const cached = await loadSnapshot(await deps.getDb(), userId, type);
+    return cached ? { data: cached.data, fetchedAt: cached.fetchedAt, fromCache: true } : null;
+  };
+
+  return {
+    peek,
+
+    loadMrKpi: (userId: string) =>
+      loadWithCache(userId, "MR_KPI", async () => {
+        const today = getCurrentIstDateString(now());
+        const summary = await deps.endpoints.getMrSummary({ from: getIstMonthStartString(now()), to: today });
+        return buildMrKpiSnapshot(summary, today);
+      }),
+
+    loadTerritory: (userId: string) =>
+      loadWithCache(userId, "TERRITORY", (): Promise<TerritorySnapshot> => deps.endpoints.getMyTerritories()),
+
+    loadNotifications: (userId: string) =>
+      loadWithCache(userId, "NOTIFICATIONS", async (): Promise<NotificationsSnapshot> => {
+        const page = await deps.endpoints.getNotifications({ limit: NOTIFICATIONS_PAGE_SIZE });
+        return { items: page.items, unread_count: page.unread_count, next_cursor: page.next_cursor };
+      }),
+
+    loadAsmHome: (userId: string) =>
+      loadWithCache(userId, "ASM_HOME", async () => {
+        const instant = now();
+        const istDate = getCurrentIstDateString(instant);
+        const e = deps.endpoints;
+
+        const [teamToday, teamMtd, routes, approvals, joint, territory] = await Promise.all([
+          e.getTeamSummary({ from: istDate, to: istDate, limit: 100 }),
+          e.getTeamSummary({ from: getIstMonthStartString(instant), to: istDate, limit: 1 }),
+          e.getRoutes({ from: istDate, to: istDate, limit: 100 }),
+          bestEffort<ApprovalListResponse>(e.getApprovals({ status: "PENDING_APPROVAL", limit: APPROVAL_PAGE_SIZE }), {
+            items: [],
+            next_cursor: null,
+          }),
+          bestEffort(e.getJointVisits({ status: "PENDING", limit: BELL_CARD_LIMIT }), { items: [], nextCursor: null }),
+          bestEffort<MyTerritoriesResponse | null>(e.getMyTerritories(), null),
+        ]);
+
+        // The card carries only ids; look up the Micro-Area for the few live ones (best effort).
+        const live = joint.items.filter((card) => Date.parse(card.window_expires_at) > instant.getTime()).slice(0, BELL_MICRO_AREA_LOOKUPS);
+        const lookups = await mapWithConcurrency(live, 4, (card) =>
+          bestEffort<string | null>(
+            (card.target_type === "DOCTOR" && card.doctor_id
+              ? e.getDoctorDetail(card.doctor_id)
+              : card.chemist_id
+                ? e.getChemistDetail(card.chemist_id)
+                : Promise.resolve(null)
+            ).then((detail) => detail?.micro_area_name ?? null),
+            null,
+          ),
+        );
+        const microAreaByCardId = new Map(live.map((card, index) => [card.id, lookups[index] ?? null] as const));
+
+        if (territory) await saveSnapshot(await deps.getDb(), userId, "TERRITORY", territory, instant).catch(() => undefined);
+
+        return buildAsmHomeSource({
+          istDate,
+          teamToday,
+          teamMtd,
+          routes,
+          approvals,
+          jointCards: joint.items,
+          microAreaByCardId,
+          territory,
+        });
+      }),
+  };
+}
+
+export type HomeData = ReturnType<typeof createHomeData>;

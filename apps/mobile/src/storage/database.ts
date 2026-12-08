@@ -69,6 +69,25 @@ export const MIGRATIONS: readonly string[] = [
     SELECT RAISE(ABORT, 'local_outbox_queue attempt_count cannot decrease');
   END;
   `,
+  // v2 (Step 4.2): encrypted read caches. Both are mutable, rebuildable server mirrors (never the source of truth),
+  // so unlike the outbox they are overwritten in place and pruned freely. Every row dies with the database file.
+  `
+  CREATE TABLE IF NOT EXISTS cached_morning_prefetch (
+    ist_date TEXT NOT NULL CHECK (length(ist_date) = 10),
+    user_id TEXT NOT NULL,
+    fetched_at TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    PRIMARY KEY (user_id, ist_date)
+  );
+
+  CREATE TABLE IF NOT EXISTS cached_home_snapshots (
+    user_id TEXT NOT NULL,
+    snapshot_type TEXT NOT NULL CHECK (snapshot_type IN ('MR_KPI', 'ASM_HOME', 'NOTIFICATIONS', 'TERRITORY')),
+    fetched_at TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    PRIMARY KEY (user_id, snapshot_type)
+  );
+  `,
 ];
 
 export async function getUserVersion(db: SqlDatabase): Promise<number> {

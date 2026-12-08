@@ -1,0 +1,27 @@
+---
+description: Dravya monorepo folder boundaries and clean file organization
+alwaysApply: true
+---
+
+# Dravya Code Organization Rules
+
+Keep every workspace strictly modular so files stay small, single-purpose, and easy to locate:
+
+## `apps/mobile/src/` Layout
+- `src/app/` — Expo Router screens and layouts ONLY (`(auth)`, `(onboarding)`, `(mr)`, `(asm)`). Keep screens thin; extract business logic and state machines out of UI files.
+- `src/features/<domain>/` — Domain-isolated feature logic, state resolvers, and feature-specific components (`home`, `entities`, `approvals`, `route-tracking`, `visits`, `joint-visits`, `planner`).
+  - The existing `src/home/` (MR/ASM home state resolvers) stays as-is. New Steps 4.3–4.10 code goes in `src/features/{entities,approvals,route-tracking,visits,joint-visits,planner}/`, not in `src/home/`.
+- `src/components/` — Shared reusable UI primitives (`button`, `text-field`, `banner`, `home-header`, etc.).
+- `src/api/` — Typed HTTP fetchers validated against `@dravya/shared`.
+- `src/storage/` — Encrypted SQLCipher database, versioned `PRAGMA user_version` migrations, and priority outbox.
+- `src/sync/` — Outbox flusher and morning route prefetch engine.
+- `src/session/` — Auth store, session controller, onboarding gate, and kill-switch wipe.
+- `src/permissions/` — Location guard and OEM battery helpers.
+- `src/security/` — DLP screen capture, privacy curtain, and backup exclusion.
+- `src/theme/` & `src/utils/` — Design tokens and pure helpers (IST dates, Haversine distance).
+- `apps/mobile/test/` — Unit tests (`*.test.ts`) mirroring every pure module.
+
+## General Cleanliness
+- Never dump multiple unrelated helpers or screens into one large file.
+- Never commit generated native folders (`apps/mobile/android/`, `apps/mobile/ios/`).
+- Never modify `apps/api` or database migrations unless a task explicitly asks for backend changes.
