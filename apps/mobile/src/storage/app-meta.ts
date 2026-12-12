@@ -1,6 +1,28 @@
-import { MeBootstrapResponseSchema, SafeUserSchema } from "@dravya/shared";
+import {
+  ChemistLinkTierSchema,
+  CustomerStatusSchema,
+  DoctorCategorySchema,
+  DoctorGenderSchema,
+  DoctorQualificationSchema,
+  MAX_INITIAL_LINKS,
+  MeBootstrapResponseSchema,
+  OpdWindowSchema,
+  SafeUserSchema,
+} from "@dravya/shared";
 import { z } from "zod";
 import type { SqlDatabase } from "./sql";
+
+const territoryDraftShape = {
+  state_id: z.string().max(64).nullable(),
+  city_id: z.string().max(64).nullable(),
+  area_id: z.string().max(64).nullable(),
+  micro_area_id: z.string().max(64).nullable(),
+  saved_at: z.iso.datetime({ offset: true }),
+};
+
+/** Fields added with the 5-section forms default, so a draft saved by an older build still restores. */
+const draftText = (max: number) => z.string().max(max).default("");
+const draftLinks = z.array(z.strictObject({ partner_id: z.string().max(64), tier: ChemistLinkTierSchema })).max(MAX_INITIAL_LINKS).default([]);
 
 /** Keys in the encrypted app_meta table, each with the schema its value must satisfy on read and write. */
 export const APP_META = {
@@ -23,6 +45,53 @@ export const APP_META = {
       user_id: z.uuid(),
       notice_version: z.string().min(1).max(32),
       accepted_at: z.iso.datetime({ offset: true }),
+    }),
+  },
+  /**
+   * Unsaved "+ Add Doctor" / "+ Add Chemist" form text and choices. Deliberately never holds any coordinates (the live
+   * GPS pin or a joined hospital's pin) nor the DPDP consent ticks: a pin must be captured live
+   * and consent must be freshly given by the person, so both are re-done on restore.
+   */
+  addDoctorDraft: {
+    key: "add_doctor_draft",
+    schema: z.strictObject({
+      ...territoryDraftShape,
+      full_name: z.string().max(120),
+      gender: DoctorGenderSchema.nullable().default(null),
+      qualification: DoctorQualificationSchema.nullable().default(null),
+      specialty: z.string().max(120),
+      facility_name: z.string().max(160),
+      medical_reg_number: draftText(40),
+      is_dispensing: z.boolean().nullable().default(null),
+      opd_window: OpdWindowSchema.nullable().default(null),
+      phone: draftText(24),
+      whatsapp_number: draftText(24),
+      email: draftText(254),
+      facility_type: z.enum(["FRONT_DOOR", "MAIN_GATE"]).nullable(),
+      gate_mode: z.enum(["NEW", "JOIN"]).default("NEW"),
+      /** Only the id: the hospital (and its shared pin) is re-resolved from the live list on restore. */
+      joined_hospital_id: z.string().max(64).nullable().default(null),
+      address: draftText(300),
+      linked_chemists: draftLinks,
+      /** Optional Clinic Tier (Class A / B / C). */
+      category: DoctorCategorySchema.nullable().default(null),
+    }),
+  },
+  addChemistDraft: {
+    key: "add_chemist_draft",
+    schema: z.strictObject({
+      ...territoryDraftShape,
+      name: z.string().max(120),
+      owner_name: draftText(120),
+      customer_status: CustomerStatusSchema.nullable().default(null),
+      drug_license_number: draftText(40),
+      phone: draftText(24),
+      whatsapp_number: draftText(24),
+      email: draftText(254),
+      address: draftText(300),
+      linked_doctors: draftLinks,
+      /** Written by builds before tiered links; read and ignored. */
+      linked_doctor_id: z.string().max(64).nullable().optional(),
     }),
   },
 } as const;

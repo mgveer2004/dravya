@@ -177,7 +177,8 @@ describe("entities API: doctors, chemists, approvals, matching, notifications, r
     fails(await call("MR1", "GET", "/api/doctor-matches"), 403, "FORBIDDEN");
     fails(await call("ASM1", "GET", "/api/doctor-matches"), 403, "FORBIDDEN");
     fails(await call("RBM1", "GET", "/api/reports/monthly-entity-additions"), 403, "FORBIDDEN");
-    fails(await call("MR1", "PATCH", `/api/doctors/${crypto.randomUUID()}`, { phone: "+919800000000" }), 403, "FORBIDDEN");
+    fails(await call("RBM1", "PATCH", `/api/doctors/${crypto.randomUUID()}`, { phone: "+919800000000" }), 403, "FORBIDDEN");
+    fails(await call("MR1", "PATCH", `/api/doctors/${crypto.randomUUID()}`, { phone: "+919800000000" }), 404, "DOCTOR_NOT_FOUND");
 
     for (const protectedColumn of [{ status: "ACTIVE" }, { code: "DHC26HCPA9999" }, { approved_by: users.ASM1!.id }, { created_by: users.CEO!.id }, { total_visit_count: 9 }, { submitted_by_role: "CEO" }, { identity_group_id: crypto.randomUUID() }]) {
       const error = fails(await call("MR1", "POST", "/api/doctors", doctorBody("BLR_M1", { full_name: "Dr. Mass Assign", ...protectedColumn })), 400, "VALIDATION_ERROR");
@@ -196,7 +197,7 @@ describe("entities API: doctors, chemists, approvals, matching, notifications, r
 
     const a = await submitDoctor("MR1", "BLR_M1", {
       full_name: "Dr. Anil Sharma", clinic_name: "Sharma Clinic", medical_reg_number: "KMC-12345", date_of_birth: "1975-03-02",
-      specialty: "Cardiology", qualification: "MD", category: "A", phone: "+91 98450 11111",
+      specialty: "Cardiologist", qualification: "MD", category: "A", phone: "+91 98450 11111",
     });
     docs.A = a;
     assert.equal(a.status, "PENDING_APPROVAL");
@@ -347,13 +348,15 @@ describe("entities API: doctors, chemists, approvals, matching, notifications, r
     assert.match(ok(await approve("ASM1", "chemist", chem.id)).code, CHEMIST_CODE);
   });
 
-  it("4. Approved entities are locked: name, pin, code and visit count cannot change; only the ASM edits the rest", async () => {
+  it("4. Approved entities are locked: name, pin, code and visit count cannot change; the MR edits only profile fields", async () => {
     const a = docs.A!;
     for (const locked of [{ full_name: "Dr. Someone Else" }, { latitude: 13.1 }, { longitude: 77.1 }, { code: "DHC26HCPA9999" }, { total_visit_count: 50 }, { status: "PENDING_APPROVAL" }]) {
       fails(await call("ASM1", "PATCH", `/api/doctors/${a.id}`, locked), 400, "VALIDATION_ERROR");
+      fails(await call("MR1", "PATCH", `/api/doctors/${a.id}`, locked), 400, "VALIDATION_ERROR");
     }
     fails(await call("ASM1", "PATCH", `/api/doctors/${a.id}`, {}), 400, "VALIDATION_ERROR");
-    fails(await call("MR1", "PATCH", `/api/doctors/${a.id}`, { phone: "+919845099999" }), 403, "FORBIDDEN");
+    fails(await call("MR1", "PATCH", `/api/doctors/${a.id}`, { clinic_name: "MR Renamed Clinic" }), 400, "VALIDATION_ERROR");
+    fails(await call("MR3", "PATCH", `/api/doctors/${a.id}`, { phone: "+919845099999" }), 404, "DOCTOR_NOT_FOUND");
     fails(await call("RBM1", "PATCH", `/api/doctors/${a.id}`, { phone: "+919845099999" }), 403, "FORBIDDEN");
     fails(await call("CEO", "PATCH", `/api/doctors/${a.id}`, { phone: "+919845099999" }), 403, "FORBIDDEN");
     fails(await call("ASM2", "PATCH", `/api/doctors/${a.id}`, { phone: "+919845099999" }), 404, "DOCTOR_NOT_FOUND");
@@ -377,10 +380,14 @@ describe("entities API: doctors, chemists, approvals, matching, notifications, r
     for (const [sql, params] of attempts) {
       await assert.rejects(as("ASM1", (c) => c.query(sql, params)), /permission denied|Locked column|immutable|row-level security|Illegal status|cannot be/, sql);
     }
-    // For an MR the UPDATE policy matches no row of an ACTIVE doctor, so RLS makes the statement a
-    // silent no-op (0 rows) rather than an error: assert the enforcement result, not an exception.
-    const mrAttempt = await as("MR1", (c) => c.query("UPDATE public.doctors SET phone = '+919845000000' WHERE id = $1", [a.id]));
-    assert.equal(mrAttempt.rowCount, 0, "RLS hides the approved row from an MR's UPDATE");
+    // An MR of the Area reaches the row but the guard locks everything outside the profile tiers; an MR of another
+    // Area matches no row at all (RLS: a silent 0-row no-op rather than an error).
+    await assert.rejects(
+      as("MR1", (c) => c.query("UPDATE public.doctors SET clinic_name = 'MR Hijack' WHERE id = $1", [a.id])),
+      /Locked column\(s\) for the MR/,
+    );
+    const mrAttempt = await as("MR3", (c) => c.query("UPDATE public.doctors SET phone = '+919845000000' WHERE id = $1", [a.id]));
+    assert.equal(mrAttempt.rowCount, 0, "RLS hides another Area's row from an MR's UPDATE");
     assert.equal((await owner<{ phone: string }>("SELECT phone FROM public.doctors WHERE id = $1", [a.id]))[0]!.phone, "+919845012345");
     const row = (await owner<{ full_name: string; latitude: number; code: string; total_visit_count: number }>("SELECT full_name, latitude, code, total_visit_count FROM public.doctors WHERE id = $1", [a.id]))[0]!;
     assert.deepEqual(row, { full_name: "Dr. Anil Sharma", latitude: 12.9716, code: a.code, total_visit_count: 0 });
@@ -398,8 +405,8 @@ describe("entities API: doctors, chemists, approvals, matching, notifications, r
 
     // A pending MR submission may still be corrected by their ASM, including the name; not the pin.
     const f = await submitDoctor("MR1", "BLR_M2", { full_name: "Dr. Typo Name", clinic_name: "Typo Clinic" });
-    const fixed = ok(await call("ASM1", "PATCH", `/api/doctors/${f.id}`, { full_name: "Dr. Correct Name", specialty: "ENT" })).doctor;
-    assert.deepEqual([fixed.full_name, fixed.specialty, fixed.status, fixed.code], ["Dr. Correct Name", "ENT", "PENDING_APPROVAL", null]);
+    const fixed = ok(await call("ASM1", "PATCH", `/api/doctors/${f.id}`, { full_name: "Dr. Correct Name", specialty: "ENT Specialist" })).doctor;
+    assert.deepEqual([fixed.full_name, fixed.specialty, fixed.status, fixed.code], ["Dr. Correct Name", "ENT Specialist", "PENDING_APPROVAL", null]);
     fails(await call("ASM1", "PATCH", `/api/doctors/${f.id}`, { latitude: 13.2 }), 400, "VALIDATION_ERROR");
     docs.F = fixed;
     ok(await call("ASM1", "POST", `/api/approvals/doctor/${f.id}/reject`, { reason: "Duplicate of another record" }));
@@ -688,8 +695,13 @@ describe("entities API: doctors, chemists, approvals, matching, notifications, r
   it("11. Chemist customer lifecycle: NEW by default; the ASM approves as EXISTING or flips NEW -> EXISTING once; the date is server-stamped", async () => {
     const first = await submitChemist("MR1", "BLR_M1", { name: "Lifecycle Pharmacy One" });
     assert.deepEqual([first.customer_status, first.converted_to_existing_at], ["NEW", null]);
-    fails(await call("MR1", "POST", "/api/chemists", chemistBody("BLR_M1", { name: "Lifecycle Mass Assign", customer_status: "EXISTING" })), 400, "VALIDATION_ERROR");
-    fails(await call("MR1", "PATCH", `/api/chemists/${first.id}`, { customer_status: "EXISTING" }), 403, "FORBIDDEN");
+    // Add Chemist Section 1 declares NEW / EXISTING (0014): persisted as sent, the conversion date is server-stamped.
+    const declared = await submitChemist("MR1", "BLR_M1", { name: "Lifecycle Declared Existing", customer_status: "EXISTING" });
+    assert.equal(declared.customer_status, "EXISTING");
+    assert.ok(declared.converted_to_existing_at, "the database stamps the conversion date");
+    fails(await call("MR1", "POST", "/api/chemists", chemistBody("BLR_M1", { name: "Lifecycle Hand Stamp", converted_to_existing_at: "2026-01-01T00:00:00Z" })), 400, "VALIDATION_ERROR");
+    fails(await call("MR1", "POST", "/api/chemists", chemistBody("BLR_M1", { name: "Lifecycle Bad Status", customer_status: "LOYAL" })), 400, "VALIDATION_ERROR");
+    fails(await call("MR1", "PATCH", `/api/chemists/${first.id}`, { customer_status: "EXISTING" }), 400, "VALIDATION_ERROR");
     fails(await call("ASM1", "PATCH", `/api/chemists/${first.id}`, { converted_to_existing_at: "2026-01-01T00:00:00Z" }), 400, "VALIDATION_ERROR");
     fails(await call("ASM1", "PATCH", `/api/chemists/${first.id}`, { customer_status: "LOYAL" }), 400, "VALIDATION_ERROR");
 

@@ -1,4 +1,4 @@
-import type { MeBootstrapResponse, SafeUser } from "@dravya/shared";
+import type { ConsentRecordPayload, MeBootstrapResponse, SafeUser } from "@dravya/shared";
 import type { ApiClient } from "../api/client";
 import { AccountSuspendedError, ApiError, SessionExpiredError, type AccountTerminatedCode } from "../api/errors";
 import { APP_META, getMeta, setMeta } from "../storage/app-meta";
@@ -263,6 +263,21 @@ export function createSessionController(deps: SessionControllerDeps) {
         },
         { newUuid: deps.newUuid, now },
       );
+      store.patch({ pendingOutboxCount: await getPendingOutboxCount(db) });
+      void deps.flusher.flushNow().catch(() => undefined);
+      return true;
+    },
+
+    /**
+     * Queues DPDP consent rows captured from a doctor / chemist (priority 3, append-only on the server) and tries to
+     * send them right away; offline they simply wait in the outbox. Resolves false when nothing could be queued.
+     */
+    async queueConsentRecords(records: readonly ConsentRecordPayload[]): Promise<boolean> {
+      if (store.getState().phase !== "authenticated" || records.length === 0) return false;
+      const db = await database.get();
+      for (const payload of records) {
+        await enqueueOutboxItem(db, { event_type: "CONSENT_RECORD", occurred_at: now().toISOString(), payload }, { newUuid: deps.newUuid, now });
+      }
       store.patch({ pendingOutboxCount: await getPendingOutboxCount(db) });
       void deps.flusher.flushNow().catch(() => undefined);
       return true;

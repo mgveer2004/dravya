@@ -1,4 +1,16 @@
 import { z } from "zod";
+import {
+  DoctorGenderSchema,
+  DoctorQualificationSchema,
+  isPinOnAnchor,
+  LinkedChemistInputSchema,
+  LinkedDoctorInputSchema,
+  MAX_INITIAL_LINKS,
+  MAX_PIN_ANCHOR_OFFSET_METERS,
+  MAX_PIN_SAVE_ACCURACY_METERS,
+  OpdWindowSchema,
+  SpecialtySchema,
+} from "./entity-links.ts";
 import { CustomerStatusSchema, DoctorCategorySchema, EntityStatusSchema, FacilityTypeSchema } from "./enums.ts";
 import { CursorPaginationQuerySchema } from "./pagination.ts";
 
@@ -75,12 +87,56 @@ const dateOfBirthSchema = z.iso.date().refine((value) => value >= "1900-01-01" &
   message: "Must be a past date",
 });
 
+/** Master Guide: a pin is only ever saved from a live fix of <= 20 m. */
 const pinFields = {
   latitude: latitudeSchema,
   longitude: longitudeSchema,
-  pin_accuracy_meters: z.number().min(0).max(5000),
+  pin_accuracy_meters: z.number().min(0).max(MAX_PIN_SAVE_ACCURACY_METERS),
   pin_captured_at: z.iso.datetime({ offset: true }).optional(),
 };
+
+/**
+ * The raw live fix the pin was dropped from. All three or none (legacy callers send the raw fix as the pin itself);
+ * when present the pin must be that exact fix: any offset beyond floating-point tolerance is a moved pin.
+ */
+const anchorFields = {
+  gps_anchor_lat: latitudeSchema.optional(),
+  gps_anchor_lng: longitudeSchema.optional(),
+  gps_accuracy_meters: z.number().min(0).max(MAX_PIN_SAVE_ACCURACY_METERS).optional(),
+};
+
+type PinShape = {
+  latitude?: number | undefined;
+  longitude?: number | undefined;
+  gps_anchor_lat?: number | undefined;
+  gps_anchor_lng?: number | undefined;
+  gps_accuracy_meters?: number | undefined;
+};
+
+function checkAnchor(value: PinShape, ctx: z.RefinementCtx): void {
+  const present = [value.gps_anchor_lat, value.gps_anchor_lng, value.gps_accuracy_meters].filter((v) => v !== undefined).length;
+  if (present !== 0 && present !== 3) {
+    ctx.addIssue({ code: "custom", path: ["gps_anchor_lat"], message: "Send gps_anchor_lat, gps_anchor_lng and gps_accuracy_meters together" });
+    return;
+  }
+  if (present === 3 && value.latitude !== undefined && value.longitude !== undefined) {
+    const onAnchor = isPinOnAnchor(
+      { latitude: value.gps_anchor_lat!, longitude: value.gps_anchor_lng! },
+      { latitude: value.latitude, longitude: value.longitude },
+    );
+    if (!onAnchor) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["latitude"],
+        message: `Pin must be the live GPS fix itself (within ${MAX_PIN_ANCHOR_OFFSET_METERS} m); pins cannot be moved`,
+      });
+    }
+  }
+}
+
+function checkUniqueIds(ids: readonly string[], path: string, ctx: z.RefinementCtx): void {
+  if (new Set(ids).size !== ids.length) ctx.addIssue({ code: "custom", path: [path], message: "Each entity may be linked once" });
+}
 
 const nonEmpty = <T extends Record<string, unknown>>(value: T) => Object.values(value).some((v) => v !== undefined);
 const NON_EMPTY_MESSAGE = { message: "Provide at least one field to change" };
@@ -89,23 +145,68 @@ const NON_EMPTY_MESSAGE = { message: "Provide at least one field to change" };
 /* Doctors                                                                    */
 /* -------------------------------------------------------------------------- */
 
-/** POST /api/doctors (MR, ASM). Always starts PENDING_APPROVAL with code NULL. */
-export const CreateDoctorRequestSchema = z.strictObject({
-  micro_area_id: z.uuid(),
-  full_name: entityNameSchema,
-  facility_type: FacilityTypeSchema,
-  clinic_name: shortTextSchema(160).optional(),
-  specialty: shortTextSchema(120).optional(),
-  qualification: shortTextSchema(160).optional(),
-  category: DoctorCategorySchema.optional(),
-  phone: phoneSchema.optional(),
-  email: emailSchema.optional(),
-  timings: shortTextSchema(200).optional(),
-  address: shortTextSchema(300).optional(),
-  date_of_birth: dateOfBirthSchema.optional(),
-  medical_reg_number: medicalRegNumberSchema.optional(),
-  ...pinFields,
-});
+/**
+ * POST /api/doctors (MR, ASM). Always starts PENDING_APPROVAL with code NULL; replaying the same
+ * `client_uuid` returns the row it created (offline outbox retries).
+ *
+ *   - New pin: latitude / longitude / pin_accuracy_meters (<= 20 m), equal to the live GPS anchor when sent.
+ *   - `specialty` is select-only (SPECIALTIES); free text is 400.
+ *   - Join Existing Hospital: `existing_facility_id` of an ACTIVE MAIN_GATE in the same Micro-Area, no pin at
+ *     all (the gate's shared pin is reused).
+ *   - `is_dispensing: true` => no `linked_chemists`; otherwise at most one PRIMARY and each chemist once.
+ */
+export const CreateDoctorRequestSchema = z
+  .strictObject({
+    client_uuid: z.uuid().optional(),
+    micro_area_id: z.uuid(),
+    full_name: entityNameSchema,
+    gender: DoctorGenderSchema.optional(),
+    facility_type: FacilityTypeSchema,
+    existing_facility_id: z.uuid().optional(),
+    clinic_name: shortTextSchema(160).optional(),
+    specialty: SpecialtySchema.optional(),
+    qualification: DoctorQualificationSchema.optional(),
+    category: DoctorCategorySchema.optional(),
+    is_dispensing: z.boolean().optional(),
+    opd_window: OpdWindowSchema.optional(),
+    phone: phoneSchema.optional(),
+    whatsapp_number: phoneSchema.optional(),
+    email: emailSchema.optional(),
+    timings: shortTextSchema(200).optional(),
+    address: shortTextSchema(300).optional(),
+    date_of_birth: dateOfBirthSchema.optional(),
+    medical_reg_number: medicalRegNumberSchema.optional(),
+    latitude: latitudeSchema.optional(),
+    longitude: longitudeSchema.optional(),
+    pin_accuracy_meters: pinFields.pin_accuracy_meters.optional(),
+    pin_captured_at: pinFields.pin_captured_at,
+    ...anchorFields,
+    linked_chemists: z.array(LinkedChemistInputSchema).max(MAX_INITIAL_LINKS).optional(),
+  })
+  .superRefine((value, ctx) => {
+    if (value.existing_facility_id !== undefined) {
+      if (value.facility_type !== "MAIN_GATE") {
+        ctx.addIssue({ code: "custom", path: ["existing_facility_id"], message: "Only a Main Gate hospital can be joined" });
+      }
+      const pinKeys = ["latitude", "longitude", "pin_accuracy_meters", "pin_captured_at", "gps_anchor_lat", "gps_anchor_lng", "gps_accuracy_meters"] as const;
+      for (const key of pinKeys) {
+        if (value[key] !== undefined) ctx.addIssue({ code: "custom", path: [key], message: "A joined hospital reuses the gate pin" });
+      }
+    } else {
+      for (const key of ["latitude", "longitude", "pin_accuracy_meters"] as const) {
+        if (value[key] === undefined) ctx.addIssue({ code: "custom", path: [key], message: "Required" });
+      }
+      checkAnchor(value, ctx);
+    }
+    const links = value.linked_chemists ?? [];
+    if (value.is_dispensing === true && links.length > 0) {
+      ctx.addIssue({ code: "custom", path: ["linked_chemists"], message: "A dispensing doctor has no linked chemists" });
+    }
+    if (links.filter((link) => link.link_tier === "PRIMARY").length > 1) {
+      ctx.addIssue({ code: "custom", path: ["linked_chemists"], message: "At most one Primary chemist" });
+    }
+    checkUniqueIds(links.map((link) => link.chemist_id), "linked_chemists", ctx);
+  });
 export type CreateDoctorRequest = z.output<typeof CreateDoctorRequestSchema>;
 
 /** PATCH while PENDING_APPROVAL (the ASM fixes typos; the pin is never editable here). */
@@ -113,9 +214,13 @@ export const UpdatePendingDoctorRequestSchema = z
   .strictObject({
     full_name: entityNameSchema.optional(),
     clinic_name: shortTextSchema(160).optional(),
-    specialty: shortTextSchema(120).optional(),
-    qualification: shortTextSchema(160).optional(),
+    specialty: SpecialtySchema.optional(),
+    qualification: DoctorQualificationSchema.optional(),
+    category: DoctorCategorySchema.optional(),
+    gender: DoctorGenderSchema.optional(),
+    opd_window: OpdWindowSchema.optional(),
     phone: phoneSchema.optional(),
+    whatsapp_number: phoneSchema.optional(),
     email: emailSchema.optional(),
     timings: shortTextSchema(200).optional(),
     date_of_birth: dateOfBirthSchema.optional(),
@@ -128,9 +233,13 @@ export type UpdatePendingDoctorRequest = z.output<typeof UpdatePendingDoctorRequ
 export const UpdateActiveDoctorRequestSchema = z
   .strictObject({
     clinic_name: shortTextSchema(160).optional(),
-    specialty: shortTextSchema(120).optional(),
-    qualification: shortTextSchema(160).optional(),
+    specialty: SpecialtySchema.optional(),
+    qualification: DoctorQualificationSchema.optional(),
+    category: DoctorCategorySchema.optional(),
+    gender: DoctorGenderSchema.optional(),
+    opd_window: OpdWindowSchema.optional(),
     phone: phoneSchema.optional(),
+    whatsapp_number: phoneSchema.optional(),
     email: emailSchema.optional(),
     timings: shortTextSchema(200).optional(),
     date_of_birth: dateOfBirthSchema.optional(),
@@ -139,23 +248,78 @@ export const UpdateActiveDoctorRequestSchema = z
   .refine(nonEmpty, NON_EMPTY_MESSAGE);
 export type UpdateActiveDoctorRequest = z.output<typeof UpdateActiveDoctorRequestSchema>;
 
+/**
+ * MR profile edits (PATCH /api/doctors/:id and /api/chemists/:id as an MR), three tiers enforced by the API and by
+ * guard_entity_update (drizzle/0015):
+ *   - Always editable: contact channels (and the doctor's OPD window); `null` clears one.
+ *   - Fill-once: may be set only while the stored value is empty; once set, only the ASM changes it (409 FIELD_ALREADY_SET).
+ *   - Everything else (name, specialty, clinic, territory, pin mode, address, pin, dispensing, customer status, code,
+ *     status) is locked: not in these schemas, so an unknown key is a 400.
+ */
+export const MR_DOCTOR_EDITABLE_FIELDS = ["phone", "whatsapp_number", "email", "opd_window"] as const;
+export const MR_DOCTOR_FILL_ONCE_FIELDS = ["category", "gender", "medical_reg_number"] as const;
+export const MR_CHEMIST_EDITABLE_FIELDS = ["phone", "whatsapp_number", "email"] as const;
+export const MR_CHEMIST_FILL_ONCE_FIELDS = ["drug_license_number"] as const;
+export type MrDoctorField = (typeof MR_DOCTOR_EDITABLE_FIELDS)[number] | (typeof MR_DOCTOR_FILL_ONCE_FIELDS)[number];
+export type MrChemistField = (typeof MR_CHEMIST_EDITABLE_FIELDS)[number] | (typeof MR_CHEMIST_FILL_ONCE_FIELDS)[number];
+
+export const MrUpdateDoctorRequestSchema = z
+  .strictObject({
+    phone: phoneSchema.nullable().optional(),
+    whatsapp_number: phoneSchema.nullable().optional(),
+    email: emailSchema.nullable().optional(),
+    opd_window: OpdWindowSchema.nullable().optional(),
+    category: DoctorCategorySchema.optional(),
+    gender: DoctorGenderSchema.optional(),
+    medical_reg_number: medicalRegNumberSchema.optional(),
+  })
+  .refine(nonEmpty, NON_EMPTY_MESSAGE);
+export type MrUpdateDoctorRequest = z.output<typeof MrUpdateDoctorRequestSchema>;
+
+export const MrUpdateChemistRequestSchema = z
+  .strictObject({
+    phone: phoneSchema.nullable().optional(),
+    whatsapp_number: phoneSchema.nullable().optional(),
+    email: emailSchema.nullable().optional(),
+    drug_license_number: drugLicenseSchema.optional(),
+  })
+  .refine(nonEmpty, NON_EMPTY_MESSAGE);
+export type MrUpdateChemistRequest = z.output<typeof MrUpdateChemistRequestSchema>;
+
 /* -------------------------------------------------------------------------- */
 /* Chemists                                                                   */
 /* -------------------------------------------------------------------------- */
 
-/** POST /api/chemists (MR, ASM). `linked_doctor_id: null` (or omitted) = independent chemist. */
-export const CreateChemistRequestSchema = z.strictObject({
-  micro_area_id: z.uuid(),
-  name: entityNameSchema,
-  owner_name: shortTextSchema(120).optional(),
-  linked_doctor_id: z.uuid().nullable().optional(),
-  phone: phoneSchema.optional(),
-  email: emailSchema.optional(),
-  timings: shortTextSchema(200).optional(),
-  address: shortTextSchema(300).optional(),
-  drug_license_number: drugLicenseSchema.optional(),
-  ...pinFields,
-});
+/**
+ * POST /api/chemists (MR, ASM). No links (or `linked_doctor_id: null`) = independent chemist. `linked_doctors`
+ * files tiered links (each <= 200 m, non-dispensing doctors only); the legacy single `linked_doctor_id` is
+ * accepted as one link and cannot be combined with `linked_doctors`. `customer_status` defaults to NEW.
+ */
+export const CreateChemistRequestSchema = z
+  .strictObject({
+    client_uuid: z.uuid().optional(),
+    micro_area_id: z.uuid(),
+    name: entityNameSchema,
+    owner_name: shortTextSchema(120).optional(),
+    customer_status: CustomerStatusSchema.optional(),
+    linked_doctor_id: z.uuid().nullable().optional(),
+    linked_doctors: z.array(LinkedDoctorInputSchema).max(MAX_INITIAL_LINKS).optional(),
+    phone: phoneSchema.optional(),
+    whatsapp_number: phoneSchema.optional(),
+    email: emailSchema.optional(),
+    timings: shortTextSchema(200).optional(),
+    address: shortTextSchema(300).optional(),
+    drug_license_number: drugLicenseSchema.optional(),
+    ...pinFields,
+    ...anchorFields,
+  })
+  .superRefine((value, ctx) => {
+    checkAnchor(value, ctx);
+    if (value.linked_doctor_id && value.linked_doctors && value.linked_doctors.length > 0) {
+      ctx.addIssue({ code: "custom", path: ["linked_doctor_id"], message: "Use linked_doctors only" });
+    }
+    checkUniqueIds((value.linked_doctors ?? []).map((link) => link.doctor_id), "linked_doctors", ctx);
+  });
 export type CreateChemistRequest = z.output<typeof CreateChemistRequestSchema>;
 
 export const UpdatePendingChemistRequestSchema = z
@@ -164,6 +328,7 @@ export const UpdatePendingChemistRequestSchema = z
     owner_name: shortTextSchema(120).optional(),
     linked_doctor_id: z.uuid().nullable().optional(),
     phone: phoneSchema.optional(),
+    whatsapp_number: phoneSchema.optional(),
     email: emailSchema.optional(),
     timings: shortTextSchema(200).optional(),
     address: shortTextSchema(300).optional(),
@@ -179,6 +344,7 @@ export const UpdateActiveChemistRequestSchema = z
     owner_name: shortTextSchema(120).optional(),
     linked_doctor_id: z.uuid().nullable().optional(),
     phone: phoneSchema.optional(),
+    whatsapp_number: phoneSchema.optional(),
     email: emailSchema.optional(),
     timings: shortTextSchema(200).optional(),
     address: shortTextSchema(300).optional(),
@@ -194,6 +360,17 @@ export const ChemistCustomerLifecycleSchema = z.strictObject({
   converted_to_existing_at: z.iso.datetime({ offset: true }).nullable(),
 });
 export type ChemistCustomerLifecycle = z.output<typeof ChemistCustomerLifecycleSchema>;
+
+/**
+ * Visit summary every doctor / chemist response carries (read-only, counted through RLS): completed KPI visits this IST
+ * month and all time, and when the latest of them happened (`null` = never visited).
+ */
+export const EntityVisitSummarySchema = z.strictObject({
+  visits_this_month: z.number().int().nonnegative(),
+  total_career_visits: z.number().int().nonnegative(),
+  last_visited_at: z.iso.datetime({ offset: true }).nullable(),
+});
+export type EntityVisitSummary = z.output<typeof EntityVisitSummarySchema>;
 
 /* -------------------------------------------------------------------------- */
 /* Pin re-drop, status toggle, approval actions                               */

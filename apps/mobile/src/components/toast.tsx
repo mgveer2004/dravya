@@ -59,7 +59,7 @@ export function useToast(): ToastContextValue {
 const styles = StyleSheet.create({
   host: { position: "absolute", left: spacing.md, right: spacing.md, alignItems: "center" },
   toast: { paddingVertical: spacing.sm, paddingHorizontal: spacing.md, borderRadius: radii.md, maxWidth: 480 },
-  warning: { backgroundColor: colors.warning },
-  info: { backgroundColor: colors.text },
+  warning: { backgroundColor: colors.status.warning.fg },
+  info: { backgroundColor: colors.action },
   text: { ...typography.bodyStrong, color: colors.textInverse, textAlign: "center" },
 });

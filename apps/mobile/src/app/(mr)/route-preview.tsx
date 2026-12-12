@@ -22,7 +22,7 @@ export default function RoutePreview() {
     <SafeAreaView style={styles.safe} edges={["top", "left", "right"]}>
       <View style={styles.titleBar}>
         <Pressable accessibilityRole="button" accessibilityLabel="Back" onPress={goBack} style={styles.backButton}>
-          <Ionicons name="arrow-back" size={26} color={colors.brand} />
+          <Ionicons name="arrow-back" size={24} color={colors.text} />
         </Pressable>
         <Text style={styles.title} accessibilityRole="header">
           {summaryMode ? "Today's Summary" : "Today's Stop List"}
@@ -78,10 +78,10 @@ export default function RoutePreview() {
 
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: colors.background },
-  titleBar: { flexDirection: "row", alignItems: "center", gap: spacing.xs, paddingHorizontal: spacing.md, minHeight: touchTarget.min + spacing.xs, backgroundColor: colors.surface, borderBottomWidth: 1, borderBottomColor: colors.border },
+  titleBar: { flexDirection: "row", alignItems: "center", gap: spacing.xs, paddingHorizontal: spacing.md, minHeight: touchTarget.min + spacing.xs, backgroundColor: colors.background },
   backButton: { width: touchTarget.min, height: touchTarget.min, alignItems: "center", justifyContent: "center", marginLeft: -spacing.xs },
   title: { ...typography.title, color: colors.text, flex: 1 },
-  list: { padding: spacing.md, paddingBottom: spacing.xl },
+  list: { padding: spacing.screen, paddingBottom: spacing.xxl + spacing.xl },
   header: { gap: spacing.sm, marginBottom: spacing.md },
   summary: { flexDirection: "row", alignItems: "flex-start", justifyContent: "space-between", gap: spacing.xs },
   summaryText: { flex: 1, minWidth: 0 },

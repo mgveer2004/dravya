@@ -10,13 +10,19 @@ import {
   releaseOutboxInFlight,
   toSyncItem,
 } from "../storage/outbox";
+import type { EntityFlushResult } from "./entity-flusher";
 
 export type FlushStopReason = "DRAINED" | "ABORTED" | "NETWORK" | "AUTH" | "SERVER" | "BATCH_LIMIT";
-export type FlushResult = { sent: number; accepted: number; rejected: number; stopReason: FlushStopReason };
+export type FlushResult = { sent: number; accepted: number; rejected: number; stopReason: FlushStopReason; entitiesSynced?: number };
 
 export type OutboxFlusherDeps = {
   getDb: () => Promise<SqlDatabase>;
   postBatch: (items: SyncItem[], signal: AbortSignal) => Promise<SyncBatchResponse>;
+  /**
+   * Queued Add Doctor / Add Chemist submissions, replayed to their own endpoints before the sync batch drains (their
+   * DPDP consent rows are sync items written once the entity exists, so they go out in the same cycle).
+   */
+  flushEntities?: (db: SqlDatabase, signal: AbortSignal) => Promise<EntityFlushResult>;
   random?: () => number;
   now?: () => Date;
   /** Upper bound on batches per flush so one flush never monopolizes the JS thread. */
@@ -87,6 +93,19 @@ export class OutboxFlusher {
     }
 
     try {
+      if (this.deps.flushEntities) {
+        let entities: EntityFlushResult;
+        try {
+          entities = await this.deps.flushEntities(db, controller.signal);
+        } catch {
+          entities = { sent: 0, synced: 0, failed: 0, stopReason: "SERVER" };
+        }
+        result.entitiesSynced = entities.synced;
+        if (entities.stopReason === "AUTH" || entities.stopReason === "NETWORK" || entities.stopReason === "ABORTED") {
+          return { ...result, stopReason: entities.stopReason };
+        }
+      }
+
       for (let batch = 0; ; batch += 1) {
         if (controller.signal.aborted) return { ...result, stopReason: "ABORTED" };
         if (batch >= maxBatches) return { ...result, stopReason: "BATCH_LIMIT" };

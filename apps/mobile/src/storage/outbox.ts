@@ -1,6 +1,7 @@
 import {
   SYNC_BATCH_MAX_ITEMS,
   SYNC_EVENT_PRIORITY,
+  SYNC_EVENT_TYPES,
   SyncItemSchema,
   type SyncEventType,
   type SyncItem,
@@ -71,7 +72,10 @@ export async function enqueueOutboxItem<T extends SyncEventType>(
   return parsed.client_uuid;
 }
 
-/** Due PENDING rows in dispatch order: priority 1 → 4, then oldest first. At most SYNC_BATCH_MAX_ITEMS. */
+/**
+ * Due PENDING sync-batch rows in dispatch order: priority 1 → 4, then oldest first. At most SYNC_BATCH_MAX_ITEMS.
+ * Only the TRD sync event types qualify: entity submissions in the same table flush to their own endpoints.
+ */
 export async function peekOutboxBatch(
   db: SqlDatabase,
   limit: number = SYNC_BATCH_MAX_ITEMS,
@@ -83,9 +87,10 @@ export async function peekOutboxBatch(
             next_retry_at, created_at, last_error
      FROM local_outbox_queue
      WHERE sync_status = 'PENDING' AND (next_retry_at IS NULL OR next_retry_at <= ?)
+       AND event_type IN (${placeholders(SYNC_EVENT_TYPES.length)})
      ORDER BY priority ASC, created_at ASC, rowid ASC
      LIMIT ?`,
-    [now.toISOString(), capped],
+    [now.toISOString(), ...SYNC_EVENT_TYPES, capped],
   );
 }
 

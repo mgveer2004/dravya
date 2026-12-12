@@ -16,6 +16,7 @@ import { isPgError, type DbClient } from "../db/types.ts";
 import { HttpError, parseInput } from "../http/errors.ts";
 import type { RouteSpec } from "../http/routes.ts";
 import { authOf } from "../middleware/require-auth.ts";
+import { queueManagerPush, type PushService } from "../services/push.ts";
 import { loadDoctorsByIds } from "./doctors.ts";
 import {
   SUBMITTER_SELECT,
@@ -29,7 +30,7 @@ import {
 } from "./entity-common.ts";
 import { likeContains, toPage, translateDbError } from "./territory-common.ts";
 
-export type ApprovalDeps = { sessions: Sessions };
+export type ApprovalDeps = { sessions: Sessions; push: PushService };
 
 const DECIDERS: readonly Role[] = ["ASM", "RBM"];
 const QUEUE_READERS: readonly Role[] = ["ASM", "RBM", "SENIOR_MANAGER", "CEO"];
@@ -39,6 +40,7 @@ const MATCH_READERS: readonly Role[] = ["RBM", "SENIOR_MANAGER", "CEO"];
 
 /** Identifiers below come from this map (keyed by a validated enum), never from the request. */
 const ENTITY_TABLE: Record<EntityType, string> = { doctor: "public.doctors", chemist: "public.chemists" };
+const NAME_COLUMN: Record<EntityType, string> = { doctor: "full_name", chemist: "name" };
 
 type QueueRow = TerritoryRow &
   SubmitterRow & {
@@ -50,12 +52,14 @@ type QueueRow = TerritoryRow &
     status: string;
     submitted_by_role: string;
     rejection_reason: string | null;
+    nearest_duplicate_distance_m: number | null;
+    pending_link_count: number;
     can_decide: boolean;
     created_at: Date | string;
   };
 
 export function approvalRoutes(deps: ApprovalDeps): RouteSpec[] {
-  const { sessions } = deps;
+  const { sessions, push } = deps;
 
   const listApprovals: RequestHandler = async (req, res) => {
     const { userId, role } = authOf(req);
@@ -70,13 +74,19 @@ export function approvalRoutes(deps: ApprovalDeps): RouteSpec[] {
         `WITH q AS (
            SELECT 'doctor'::text AS entity_type, d.id, d.code, d.full_name AS name, d.clinic_name AS detail,
                   d.status::text AS status, d.submitted_by_role::text AS submitted_by_role, d.created_by,
-                  d.micro_area_id, d.rejection_reason, d.created_at
+                  d.micro_area_id, d.rejection_reason, d.nearest_duplicate_distance_m,
+                  (SELECT count(*)::int FROM public.doctor_chemist_links AS l
+                   WHERE l.doctor_id = d.id AND l.status = 'PENDING_APPROVAL') AS pending_link_count,
+                  d.created_at
            FROM public.doctors AS d
            WHERE d.status::text IN ('PENDING_APPROVAL', 'PIN_REDROP_REQUIRED')
            UNION ALL
            SELECT 'chemist'::text, h.id, h.code, h.name, h.owner_name,
                   h.status::text, h.submitted_by_role::text, h.created_by,
-                  h.micro_area_id, h.rejection_reason, h.created_at
+                  h.micro_area_id, h.rejection_reason, h.nearest_duplicate_distance_m,
+                  (SELECT count(*)::int FROM public.doctor_chemist_links AS l
+                   WHERE l.chemist_id = h.id AND l.status = 'PENDING_APPROVAL'),
+                  h.created_at
            FROM public.chemists AS h
            WHERE h.status::text IN ('PENDING_APPROVAL', 'PIN_REDROP_REQUIRED')
          )
@@ -119,6 +129,9 @@ export function approvalRoutes(deps: ApprovalDeps): RouteSpec[] {
       status: row.status,
       submitted_by: submitterOf(row, row.submitted_by_role),
       rejection_reason: row.rejection_reason,
+      /** Server-measured distance to the nearest same-Micro-Area entity within 100 m (possible duplicate). */
+      nearest_duplicate_distance_m: row.nearest_duplicate_distance_m === null ? null : Math.round(row.nearest_duplicate_distance_m * 10) / 10,
+      pending_link_count: Number(row.pending_link_count),
       can_decide: row.can_decide,
       territory: territoryOf(row),
       created_at: row.created_at,
@@ -174,16 +187,18 @@ export function approvalRoutes(deps: ApprovalDeps): RouteSpec[] {
       throw new HttpError(400, "CUSTOMER_STATUS_CHEMIST_ONLY");
     }
 
+    let pushId: string | null = null;
     try {
-      return await sessions.withSession(actor.userId, actor.role, async (client) => {
+      const result = await sessions.withSession(actor.userId, actor.role, async (client) => {
         const target = await loadTarget(client, params.entityType, params.id);
         assertOwnsDecision(target, actor.userId, actor.role);
         if (target.status !== "PENDING_APPROVAL") throw new HttpError(409, "NOT_PENDING_APPROVAL");
 
         // Approval stamps the permanent code inside this UPDATE (assign_entity_code trigger): no
         // number is ever drawn for a row that is rejected or sent back. The status predicate makes a
-        // double-click or a racing second decider a clean 409.
-        const { rows } = await client.query<{ code: string | null }>(
+        // double-click or a racing second decider a clean 409. The same status change activates (approve:
+        // re-measured <= 200 m, max one PRIMARY) or rejects (reject) the entity's pending initial links.
+        const { rows } = await client.query<{ code: string | null; name: string }>(
           `UPDATE ${ENTITY_TABLE[params.entityType]}
            SET status = $2::text::public.entity_status,
                approved_by = CASE WHEN $2::text = 'ACTIVE' THEN $3::uuid ELSE approved_by END,
@@ -192,7 +207,7 @@ export function approvalRoutes(deps: ApprovalDeps): RouteSpec[] {
                ${customerStatus !== null ? "customer_status = $5::text," : ""}
                updated_at = now()
            WHERE id = $1 AND status::text = 'PENDING_APPROVAL'
-           RETURNING code`,
+           RETURNING code, ${NAME_COLUMN[params.entityType]} AS name`,
           [
             params.id, decision.newStatus, actor.userId, decision.newStatus === "ACTIVE" ? null : note,
             ...(customerStatus !== null ? [customerStatus] : []),
@@ -208,8 +223,22 @@ export function approvalRoutes(deps: ApprovalDeps): RouteSpec[] {
           next: { status: decision.newStatus, code: rows[0]!.code },
           reason: note,
         });
+
+        // The in-app ENTITY_ASM_APPROVED notice comes from notify_entity_event; the RBM's phone push is queued in
+        // this transaction (exists iff the approval commits) and sent after commit.
+        if (decision.newStatus === "ACTIVE" && actor.role === "ASM") {
+          const label = params.entityType === "doctor" ? "doctor" : "chemist";
+          pushId = await queueManagerPush(client, actor.userId, {
+            notificationType: "ENTITY_ASM_APPROVED",
+            title: `ASM approved new ${label}`,
+            body: `"${rows[0]!.name}" (${rows[0]!.code}) is now active.`,
+            payload: { entity_type: params.entityType, entity_id: params.id, code: rows[0]!.code },
+          });
+        }
         return { entity_type: params.entityType, id: params.id, status: decision.newStatus, code: rows[0]!.code };
       });
+      if (pushId) push.dispatch(pushId);
+      return result;
     } catch (err) {
       throw translateDbError(err);
     }

@@ -1,0 +1,174 @@
+import { useRouter } from "expo-router";
+import { useMemo, useState } from "react";
+import { Alert, Linking, RefreshControl, ScrollView, StyleSheet, useWindowDimensions, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { GoldenHeaderBand } from "../../../components/golden-header-band";
+import { useToast } from "../../../components/toast";
+import { resolveAreaPills } from "../../../features/home/area-pills";
+import { GreetingRow } from "../../../features/home/greeting-row";
+import { HeroCard } from "../../../features/home/hero-card";
+import { resolveHeroModel } from "../../../features/home/hero-model";
+import { HomeTopBar } from "../../../features/home/home-top-bar";
+import { isJointVisitDay, jointVisitBannerText } from "../../../features/home/joint-visit";
+import { JointVisitBanner } from "../../../features/home/joint-visit-banner";
+import { MetricCards } from "../../../features/home/metric-cards";
+import { resolvePlannerSubtitle } from "../../../features/home/planner-subtitle";
+import { QuickActions } from "../../../features/home/quick-actions";
+import { resolveTodayMetrics } from "../../../features/home/today-metrics";
+import { UpcomingButton } from "../../../features/home/upcoming-button";
+import { useRefreshNow } from "../../../features/home/use-refresh-now";
+import { firstName } from "../../../home/territory-label";
+import { resolveMrKpi, type RouteStatus } from "../../../home/mr-home-state";
+import { useIsOnline, useMrKpi, useUnreadCount } from "../../../home/use-home-data";
+import { useMrHome } from "../../../home/use-mr-home";
+import { ensureAlwaysOnLocation, getAlwaysOnLocationBlocker, type AlwaysOnLocationBlocker } from "../../../permissions/location-guard";
+import { useSession } from "../../../session/session-context";
+import { colors, getScreenPadding, spacing } from "../../../theme/tokens";
+import { getCurrentIstDateString, getIstGreeting } from "../../../utils/ist-date";
+
+const BLOCKER_COPY: Record<AlwaysOnLocationBlocker, string> = {
+  SERVICES_DISABLED: "Location Services are turned off. Turn them on in your phone settings so Dravya can verify your visits.",
+  FOREGROUND_DENIED: "Dravya needs location access to run your route.",
+  FOREGROUND_BLOCKED: "Location access is blocked. Open Settings and allow location for Dravya.",
+  BACKGROUND_DENIED: "Choose \"Allow all the time\" (Android) or \"Always\" (iOS) so your route keeps working with the screen off.",
+  BACKGROUND_BLOCKED: "Location is not set to \"Allow all the time\". Open Settings, then Location, and choose \"Allow all the time\" for Dravya.",
+};
+
+export default function MrHome() {
+  const router = useRouter();
+  const toast = useToast();
+  const insets = useSafeAreaInsets();
+  const { width } = useWindowDimensions();
+  const { state } = useSession();
+  const { home, prefetch } = useMrHome();
+  const isOnline = useIsOnline();
+  const kpi = useMrKpi();
+  const unread = useUnreadCount();
+  const { refreshNow, refreshing } = useRefreshNow();
+  const [pullRefreshing, setPullRefreshing] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const gutter = getScreenPadding(width);
+  const todayIst = getCurrentIstDateString();
+  const payload = prefetch.result?.payload ?? null;
+  const pending = state.pendingOutboxCount;
+
+  const areas = useMemo(() => resolveAreaPills((state.bootstrap?.territory.areas ?? []).map((a) => ({ code: a.code, name: a.name }))), [state.bootstrap]);
+  const hero = resolveHeroModel({
+    home,
+    hydrating: prefetch.result === null && !prefetch.error,
+    isOnline,
+    prefetchStatus: prefetch.result?.status ?? null,
+  });
+  const metrics = resolveTodayMetrics(payload, todayIst);
+  const monthVisits = resolveMrKpi(kpi.loaded?.data ?? null, todayIst).mtdVisits;
+  const jointVisit = isJointVisitDay(payload, todayIst);
+
+  const onPullRefresh = async () => {
+    setPullRefreshing(true);
+    try {
+      await refreshNow({ isOnline, pending });
+    } finally {
+      setPullRefreshing(false);
+    }
+  };
+
+  const download = async () => {
+    setDownloading(true);
+    try {
+      const result = await prefetch.refresh();
+      if (!result?.payload) toast.show("No connection. Connect to the internet to download today's route.", "warning");
+      else toast.show("Today's route is ready offline.", "info");
+    } catch {
+      toast.show("Couldn't download today's route. Try again in a moment.", "warning");
+    } finally {
+      setDownloading(false);
+    }
+  };
+
+  const openPreview = () => router.push("/(mr)/route-preview");
+
+  const onHeroPress = async (status: RouteStatus) => {
+    if (status === "COMPLETED") return openPreview();
+    setStarting(true);
+    try {
+      if (status === "PLANNED") {
+        const location = await ensureAlwaysOnLocation();
+        const blocker = getAlwaysOnLocationBlocker(location);
+        if (blocker) {
+          Alert.alert("Location needed to start your route", BLOCKER_COPY[blocker], [
+            { text: "Not Now", style: "cancel" },
+            { text: "Open Settings", onPress: () => void Linking.openSettings() },
+          ]);
+          return;
+        }
+      }
+      if (!payload) {
+        const result = await prefetch.refresh();
+        if (!result?.payload) {
+          Alert.alert("Route not downloaded", "Internet connection required once at shift start to download today's route and visit questions.");
+          return;
+        }
+      }
+      openPreview();
+    } catch {
+      toast.show("Couldn't start the route. Try again.", "warning");
+    } finally {
+      setStarting(false);
+    }
+  };
+
+  return (
+    <View style={styles.root}>
+      <ScrollView
+        style={styles.safe}
+        contentContainerStyle={styles.content}
+        showsVerticalScrollIndicator={false}
+        refreshControl={<RefreshControl refreshing={pullRefreshing} onRefresh={() => void onPullRefresh()} colors={[colors.goldText]} tintColor={colors.goldText} />}
+    >
+        <View style={[styles.top, { paddingTop: insets.top + spacing.xxs, paddingHorizontal: gutter }]}>
+          {/* Luminous champagne glow: from the top edge down ~72% of the viewport, dissolving into the porcelain canvas. */}
+          <GoldenHeaderBand />
+
+          <HomeTopBar pending={pending} isOnline={isOnline} unread={unread} refreshing={refreshing} onRefreshNow={() => void refreshNow({ isOnline, pending })} />
+
+          <GreetingRow greeting={getIstGreeting()} name={firstName(state.authUser?.full_name)} areas={areas} />
+
+          {jointVisit ? <JointVisitBanner text={jointVisitBannerText(null)} /> : null}
+
+        <View style={styles.heroGroup}>
+          <HeroCard
+            model={hero}
+            starting={starting}
+            downloading={downloading}
+            onPress={() => (hero.kind === "ACTIVE" ? void onHeroPress(hero.status) : undefined)}
+            onDownload={() => void download()}
+          />
+          {home.kind !== "BENCHED" ? <UpcomingButton onPress={() => router.push("/(mr)/schedule")} /> : null}
+        </View>
+
+        <MetricCards metrics={metrics} monthVisits={monthVisits} />
+        </View>
+
+        <QuickActions
+          planner={resolvePlannerSubtitle(null)}
+          eodPending={home.kind === "ROUTE" && home.status !== "COMPLETED"}
+          onActivityLogs={() => router.push("/(mr)/activity-logs")}
+          onPlanner={() => router.push("/(mr)/planner")}
+          onPerformance={() => router.push("/(mr)/performance")}
+          onEodReports={() => router.push("/(mr)/eod-reports")}
+        />
+      </ScrollView>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: { flex: 1, backgroundColor: colors.porcelain },
+  safe: { flex: 1 },
+  /** Lets the Quick Actions sheet stretch to the bottom of short screens. */
+  content: { flexGrow: 1 },
+  top: { gap: spacing.md },
+  /** 16 (stack gap) + 4 = 20 of clean breathing room under `Rooted in Knowledge.`. */
+  heroGroup: { gap: spacing.sm, marginTop: spacing.xxs },
+});

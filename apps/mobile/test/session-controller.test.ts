@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import { AccountSuspendedError, NetworkError } from "../src/api/errors";
+import { buildConsentRecords } from "../src/features/directory/add-entity";
 import { createSessionController, type SessionControllerDeps } from "../src/session/session-controller";
 import { createSessionStore } from "../src/session/session-store";
 import { createWipeDeviceSession } from "../src/session/wipe";
@@ -212,6 +213,22 @@ describe("session controller", () => {
     assert.equal((await getMeta(db, APP_META.dpdpNoticeAcceptance))?.user_id, safeUser().id);
     assert.equal(await getMeta(db, APP_META.batteryGuideCompleted), true);
     assert.equal(ctx.sessionStore.getState().dpdpAccepted, true);
+    await ctx.database.close();
+  });
+
+  it("queues entity DPDP consent rows into the outbox only while authenticated", async () => {
+    const records = buildConsentRecords({ kind: "chemist", id: newUuid() }, { dataProcessing: true, whatsappMedicalUpdates: false });
+    const signedOut = setup({}, false);
+    await signedOut.controller.hydrate();
+    assert.equal(await signedOut.controller.queueConsentRecords(records), false);
+
+    const ctx = setup({});
+    await ctx.controller.hydrate();
+    assert.equal(await ctx.controller.queueConsentRecords([]), false);
+    assert.equal(await ctx.controller.queueConsentRecords(records), true);
+    const db = await ctx.database.get();
+    assert.equal(await getPendingOutboxCount(db), 2);
+    assert.equal(ctx.sessionStore.getState().pendingOutboxCount, 2);
     await ctx.database.close();
   });
 });

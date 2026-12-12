@@ -1,56 +1,52 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { StyleSheet, Text, View } from "react-native";
 import type { StopView } from "../home/mr-home-state";
-import { colors, radii, spacing, typography } from "../theme/tokens";
-import { Badge, type Tone } from "./home-ui";
+import { colors, radii, shadows, tabularNums, typography, type StatusTone } from "../theme/tokens";
+import { Badge } from "./home-ui";
 
-const STATUS_BADGE: Record<string, { label: string; tone: Tone } | undefined> = {
-  ARRIVED: { label: "Arrived", tone: "info" },
-  COMPLETED: { label: "Done", tone: "success" },
-  MR_DIVERTED: { label: "Diverted", tone: "warning" },
-  EOD_AUTO_DIVERT: { label: "Not visited", tone: "warning" },
+const PLANNED_TONE: StatusTone = { fg: colors.textSecondary, bg: colors.surfaceMuted, border: colors.border };
+
+const STATUS_PILL: Record<string, { label: string; tone: StatusTone }> = {
+  PLANNED: { label: "Planned", tone: PLANNED_TONE },
+  ARRIVED: { label: "Arrived", tone: colors.status.info },
+  COMPLETED: { label: "Completed", tone: colors.status.success },
+  MR_DIVERTED: { label: "Diverted", tone: colors.status.warning },
+  EOD_AUTO_DIVERT: { label: "Not visited", tone: colors.status.warning },
 };
 
-/** One stop as the Home "Next Up" list and Today's Stop List show it. */
+/** One stop as Home "Today's Stops" and the Stop List show it: white card, champagne sequence badge, soft status pill. */
 export function StopRow({ stop }: { stop: StopView }) {
-  const status = STATUS_BADGE[stop.status];
+  const pill = STATUS_PILL[stop.status] ?? STATUS_PILL.PLANNED!;
   const typeLabel = stop.entityType === "DOCTOR" ? "Doctor" : "Chemist";
+  const detail = stop.microAreaName ?? typeLabel;
   return (
     <View
       style={styles.row}
       accessible
-      accessibilityLabel={`Stop ${stop.sequence}, ${stop.entityName}, ${typeLabel}${stop.customerStatus ? `, ${stop.customerStatus === "NEW" ? "new" : "existing"}` : ""}${stop.microAreaName ? `, ${stop.microAreaName}` : ""}`}
+      accessibilityLabel={`Stop ${stop.sequence}, ${stop.entityName}, ${typeLabel}${stop.customerStatus ? `, ${stop.customerStatus === "NEW" ? "new" : "existing"}` : ""}${stop.microAreaName ? `, ${stop.microAreaName}` : ""}, ${pill.label}`}
     >
-      <View style={[styles.seq, stop.closed && styles.seqDone]}>
-        {stop.status === "COMPLETED" ? (
-          <Ionicons name="checkmark" size={18} color={colors.onBrand} />
-        ) : (
-          <Text style={styles.seqText}>{stop.sequence}</Text>
-        )}
+      <View style={styles.seq}>
+        {stop.status === "COMPLETED" ? <Ionicons name="checkmark" size={16} color={colors.goldText} /> : <Text style={styles.seqText}>{stop.sequence}</Text>}
       </View>
       <View style={styles.body}>
-        <Text style={styles.name} numberOfLines={2}>
+        <Text style={styles.name} numberOfLines={1}>
           {stop.entityName}
         </Text>
-        <View style={styles.badges}>
-          <Badge label={typeLabel} tone={stop.entityType === "DOCTOR" ? "brand" : "info"} icon={stop.entityType === "DOCTOR" ? "medkit-outline" : "storefront-outline"} />
-          {stop.customerStatus ? <Badge label={stop.customerStatus === "NEW" ? "NEW" : "EXISTING"} tone={stop.customerStatus === "NEW" ? "warning" : "slate"} /> : null}
-          {stop.adHoc ? <Badge label="Ad-hoc" tone="warning" /> : null}
-          {status ? <Badge label={status.label} tone={status.tone} /> : null}
-        </View>
-        {stop.microAreaName ? (
-          <View style={styles.micro}>
-            <Ionicons name="location-outline" size={14} color={colors.textMuted} />
-            <Text style={styles.microText} numberOfLines={1}>
-              {stop.microAreaName}
-            </Text>
+        <Text style={styles.detail} numberOfLines={1}>
+          {detail}
+          {stop.linkedChemistCount > 0 ? ` • +${stop.linkedChemistCount} linked chemist${stop.linkedChemistCount === 1 ? "" : "s"}` : ""}
+        </Text>
+        {stop.customerStatus || stop.adHoc ? (
+          <View style={styles.badges}>
+            {stop.customerStatus ? <Badge label={stop.customerStatus === "NEW" ? "NEW" : "EXISTING"} tone={stop.customerStatus === "NEW" ? "warning" : "neutral"} /> : null}
+            {stop.adHoc ? <Badge label="Ad-hoc" tone="warning" /> : null}
           </View>
         ) : null}
-        {stop.linkedChemistCount > 0 ? (
-          <Text style={styles.caption}>
-            + {stop.linkedChemistCount} linked chemist{stop.linkedChemistCount === 1 ? "" : "s"}
-          </Text>
-        ) : null}
+      </View>
+      <View style={[styles.pill, { backgroundColor: pill.tone.bg, borderColor: pill.tone.border }]}>
+        <Text style={[styles.pillText, { color: pill.tone.fg }]} numberOfLines={1}>
+          {pill.label}
+        </Text>
       </View>
     </View>
   );
@@ -59,19 +55,21 @@ export function StopRow({ stop }: { stop: StopView }) {
 const styles = StyleSheet.create({
   row: {
     flexDirection: "row",
-    gap: spacing.sm,
-    alignItems: "flex-start",
-    backgroundColor: colors.surfaceMuted,
-    borderRadius: radii.md,
-    padding: spacing.sm,
+    alignItems: "center",
+    gap: 12,
+    padding: 14,
+    borderRadius: radii.row,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    ...shadows.card,
   },
-  seq: { width: 32, height: 32, borderRadius: 16, backgroundColor: colors.brand, alignItems: "center", justifyContent: "center" },
-  seqDone: { backgroundColor: colors.success },
-  seqText: { color: colors.onBrand, fontWeight: "800", fontSize: 15 },
-  body: { flex: 1, minWidth: 0, gap: spacing.xxs },
-  name: { ...typography.bodyStrong, color: colors.text },
-  badges: { flexDirection: "row", flexWrap: "wrap", gap: spacing.xxs },
-  micro: { flexDirection: "row", alignItems: "center", gap: 4 },
-  microText: { ...typography.caption, color: colors.textMuted, flexShrink: 1 },
-  caption: { ...typography.caption, color: colors.textMuted },
+  seq: { width: 32, height: 32, borderRadius: radii.pill, backgroundColor: colors.surfaceTint, borderWidth: 1, borderColor: colors.goldBorder, alignItems: "center", justifyContent: "center" },
+  seqText: { ...typography.bodyStrong, ...tabularNums, color: colors.goldText },
+  body: { flex: 1, minWidth: 0, gap: 2 },
+  name: { ...typography.cardTitle, color: colors.text },
+  detail: { ...typography.caption, color: colors.textMuted },
+  badges: { flexDirection: "row", flexWrap: "wrap", gap: 4, marginTop: 2 },
+  pill: { borderWidth: 1, borderRadius: radii.pill, paddingHorizontal: 10, height: 24, justifyContent: "center", flexShrink: 0 },
+  pillText: { fontSize: 11, lineHeight: 14, fontWeight: "700" },
 });

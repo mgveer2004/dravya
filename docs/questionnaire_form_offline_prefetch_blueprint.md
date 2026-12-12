@@ -237,6 +237,8 @@ When the MR taps **Submit**, the app marks `local_questionnaire_instances.is_sub
 * `retry_count` (`Integer`, default `0`) — Counts failed upload retries.
 * `created_at` (`Text`) — Timestamp used to upload `PENDING` items in strict FIFO (oldest-first) order.
 
+The same queue also stores offline **Add Doctor / Add Chemist** submissions as `CREATE_DOCTOR` / `CREATE_CHEMIST` rows. They are never part of `POST /api/sync/batch`: a separate flusher replays each one to `POST /api/doctors` or `POST /api/chemists` with its `client_uuid` after a 1–5 s jitter (see `TRD.md §5.2`). The 10 sync-batch event types above are unchanged.
+
 ### 4. `local_products` (Offline Shelf Stock Catalog)
 
 Downloaded in the prefetch bundle so Section B (Shelf Stock Check) works with zero internet. Mutable cache table (not part of the append-only outbox).

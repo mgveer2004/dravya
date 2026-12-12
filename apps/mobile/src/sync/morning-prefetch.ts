@@ -2,6 +2,7 @@ import type { Product } from "@dravya/shared";
 import type { Endpoints } from "../api/endpoints";
 import type { EntityDetail, MorningPrefetchPayload, MyTerritoriesResponse, RoutePlan } from "../api/read-models";
 import { loadMorningPrefetch, saveMorningPrefetch } from "../storage/home-cache";
+import { ApiError } from "../api/errors";
 import { bestEffort, isServerUnreachable, mapWithConcurrency } from "../api/resilience";
 import type { SqlDatabase } from "../storage/sql";
 import { getCurrentIstDateString } from "../utils/ist-date";
@@ -78,7 +79,11 @@ export function createMorningPrefetch(deps: MorningPrefetchDeps) {
   /** Everything Home and Route Preview need, composed from the live read endpoints. */
   const download = async (istDate: string): Promise<MorningPrefetchPayload> => {
     const [routes, products, territory] = await Promise.all([
-      deps.endpoints.getRoutes({ from: istDate, to: istDate, limit: 100 }),
+      // The server answering 404 means "no route published for this day": a successful, empty answer, not a failure.
+      deps.endpoints.getRoutes({ from: istDate, to: istDate, limit: 100 }).catch((err: unknown) => {
+        if (err instanceof ApiError && err.status === 404) return { from: istDate, to: istDate, items: [], next_cursor: null };
+        throw err;
+      }),
       fetchAllProducts(),
       bestEffort<MyTerritoriesResponse | null>(deps.endpoints.getMyTerritories(), null),
     ]);

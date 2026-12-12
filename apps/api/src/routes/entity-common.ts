@@ -1,5 +1,6 @@
 import type { EntityApprovalAction, EntityType } from "@dravya/shared";
 import type { DbClient } from "../db/types.ts";
+import { HttpError } from "../http/errors.ts";
 
 /** Everything an entity DTO needs to place a doctor / chemist under Region → Zone → Area → Micro-Area. */
 export const TERRITORY_SELECT = `
@@ -14,6 +15,73 @@ export const territoryJoins = (microAreaRef: string) => `
   LEFT JOIN public.areas AS a ON a.id = m.area_id
   LEFT JOIN public.cities AS c ON c.id = a.city_id
   LEFT JOIN public.zones AS z ON z.id = a.zone_id`;
+
+/**
+ * Real visit counts for a profile: completed visits (the MR met the person, on site or via the
+ * watermark submit) that count toward the KPI. "This month" is the IST calendar month; `last_visited_at` is the
+ * latest of those visits. Counted through RLS, so each caller sees the visits they are allowed to see.
+ * `column` / `ref` are constants chosen by the doctor / chemist routes, never request input.
+ */
+export const visitCountsSelect =
+  "COALESCE(vc.visits_this_month, 0) AS visits_this_month, COALESCE(vc.total_career_visits, 0) AS total_career_visits, vc.last_visited_at";
+
+export const visitCountsJoin = (column: "doctor_id" | "chemist_id", ref: string) => `
+  LEFT JOIN LATERAL (
+    SELECT count(*)::int AS total_career_visits,
+           max(v.occurred_at) AS last_visited_at,
+           count(*) FILTER (
+             WHERE v.occurred_at >= (date_trunc('month', now() AT TIME ZONE 'Asia/Kolkata') AT TIME ZONE 'Asia/Kolkata')
+               AND v.occurred_at < ((date_trunc('month', now() AT TIME ZONE 'Asia/Kolkata') + interval '1 month') AT TIME ZONE 'Asia/Kolkata')
+           )::int AS visits_this_month
+    FROM public.visits AS v
+    WHERE v.${column} = ${ref}
+      AND v.met IS TRUE
+      AND v.status::text IN ('ON_SITE', 'SUBMITTED_VIA_WATERMARK')
+      AND v.counts_toward_kpi IS TRUE
+  ) AS vc ON true`;
+
+export type VisitCountsRow = { visits_this_month: number; total_career_visits: number; last_visited_at: Date | string | null };
+
+export const visitCountsOf = (row: VisitCountsRow) => ({
+  visits_this_month: Number(row.visits_this_month),
+  total_career_visits: Number(row.total_career_visits),
+  last_visited_at: row.last_visited_at === null ? null : new Date(row.last_visited_at).toISOString(),
+});
+
+/**
+ * An MR edits approved rows of their Areas (RLS already hides the rest) and their own pending / re-drop submissions.
+ * REJECTED is never editable. Mirrors the 0015 update policy and guard_entity_update.
+ */
+export function mrMayEdit(row: { status: string; submitted_by_id: string | null }, actorId: string): boolean {
+  if (row.status === "ACTIVE" || row.status === "INACTIVE") return true;
+  return (row.status === "PENDING_APPROVAL" || row.status === "PIN_REDROP_REQUIRED") && row.submitted_by_id === actorId;
+}
+
+const isBlank = (value: unknown) => value === null || value === undefined || (typeof value === "string" && value.trim() === "");
+
+/**
+ * Fill-once MR fields: may be set while the stored value is empty; once set, only the ASM changes them. Checked against
+ * the row loaded inside the same transaction (guard_entity_update re-checks it in the database).
+ */
+export function assertFillOnce(current: Record<string, unknown>, body: Record<string, unknown>, fields: readonly string[]): void {
+  const taken = fields.filter((field) => body[field] !== undefined && !isBlank(current[field]));
+  if (taken.length > 0) {
+    throw new HttpError(
+      409,
+      "FIELD_ALREADY_SET",
+      taken.map((path) => ({ path, message: "Already set. Only your ASM can change it now." })),
+    );
+  }
+}
+
+/** guard_entity_update raises SQLSTATE DV409 when a fill-once field was filled by a concurrent edit. */
+export const FILL_ONCE_DB_ERROR = { DV409: new HttpError(409, "FIELD_ALREADY_SET") } as const;
+
+export type PendingLinkRow = { pending_links: unknown };
+
+/** Pending link requests visible to the caller, as `[{ id, created_at, <partner> }]` ordered oldest first. */
+export const pendingLinksOf = <T extends Record<string, unknown>>(row: PendingLinkRow): T[] =>
+  Array.isArray(row.pending_links) ? (row.pending_links as T[]) : [];
 
 export type TerritoryRow = {
   micro_area_id: string;

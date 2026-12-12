@@ -98,7 +98,18 @@ Geographic location and business details are separate. Every doctor and every ch
 ### Who creates an entity
 
 * An MR or an ASM can create a doctor or a chemist.
-* A draft (name, phone, specialty) can be saved from anywhere.
+* **Add Doctor** and **Add Chemist** are one form each, in five sections:
+
+| Section | Add Doctor | Add Chemist |
+| :--- | :--- | :--- |
+| 1 · Basic info | Full name, gender, qualification, specialty (select-only list), clinic / hospital name, medical registration number | Shop name, chemist / owner name, `NEW` / `EXISTING` status, drug license number |
+| 2 · Territory | State and City (read-only, from the Area), Area (locked when the MR has one), Micro-Area, **Dispensing Doctor** Yes / No, preferred OPD window | State and City (read-only), Area, Micro-Area |
+| 3 · Contact | Mobile, WhatsApp, email | Store number, WhatsApp, email |
+| 4 · Pin | Front Door / Main Gate, live GPS lock with read-only map preview, landmark / street address, nearby-duplicate warning | Live GPS lock with read-only map preview, landmark / street address, nearby-duplicate warning |
+| 5 · Links | Nearby chemists (hidden for a Dispensing Doctor) | Nearby doctors |
+
+* DPDP processing consent is mandatory before **Submit for Approval**. WhatsApp medical updates consent is optional.
+* A draft auto-saves (600ms after the last edit, on leaving, or with **Save Draft**). A draft never stores GPS coordinates or consent ticks.
 * The final save requires a pin dropped while the person is standing at the place.
 
 ### Save Pin accuracy
@@ -108,6 +119,32 @@ When an MR or ASM taps **Save Pin**, including an ASM re-drop:
 1. The app reads the live GPS accuracy.
 2. Accuracy **≤ 20m** saves the pin.
 3. Accuracy **worse than 20m** blocks the save. The popup says: *"GPS signal too weak (Accuracy: [X]m). To prevent future visit check-in errors, please step outside, move closer to a doorway, window, or open area with a clear view of the sky, and try again."*
+4. A mock location is rejected.
+
+### Direct live pin drop (no dragging)
+
+Add Doctor and Add Chemist use **direct live ≤ 20m GPS pin capture only**. There is no manual pin dragging or map tapping.
+
+1. The MR taps **Lock Live GPS Pin** while standing at the entrance.
+2. The app checks for a mock location and for accuracy ≤ 20m (the weak-signal popup above applies).
+3. Once locked, a **read-only map preview** shows the pin exactly at the live fix, with a green **GPS Verified · Xm** pill. The map cannot be dragged, zoomed or tapped.
+4. If the pin looks wrong, the MR walks closer to the entrance and taps **Re-lock Live GPS**. That takes a fresh ≤ 20m fix and replaces the pin.
+
+The server stores the live fix (`gps_anchor_lat` / `gps_anchor_lng` / `gps_accuracy_meters`) and requires the saved pin to sit on it: accuracy ≤ 20m, and the pin within 0.5m of the fix (rounding tolerance only). A pin shifted any real distance from the live fix is rejected.
+
+Every geofence below (arrival circle, doorstep lock, watermark, joint visit) uses that saved pin with its thresholds unchanged.
+
+### Select-only specialty
+
+A doctor's specialty is chosen from the fixed Dravya list (General Physician, Cardiologist, Pediatrician, and so on). There is no free-text or "Other" entry, so filters and reports always group doctors cleanly. The server rejects any specialty that is not on the list.
+
+### Nearby duplicate warning (≤ 100m)
+
+While the MR fills the form, the app checks the cached directory of the same Micro-Area. A doctor or chemist within **100m**, or one with a similar name, raises an amber warning listing the existing name and its distance. The warning never blocks the save. The server records `nearest_duplicate_distance_m`, and the ASM sees it in **Pending Approvals**. Doctors who join the same hospital gate pin are not flagged as duplicates of each other.
+
+### Offline submission
+
+With no signal, **Submit for Approval** stores the validated entity in the encrypted on-phone outbox. It appears in the MR's directory immediately, marked **Pending Sync**. When the network returns, the phone sends it to `POST /api/doctors` or `POST /api/chemists` after a 1–5 second random delay. A `client_uuid` makes every retry safe: the server never creates the same entity twice. If the server refuses it, the row is marked **Sync failed** with the reason.
 
 ### Approval
 
@@ -122,8 +159,8 @@ The direct ASM has a **Pending Approvals** queue and can:
 * Convert a Front Door into a Main Gate without deleting the entity.
 * Re-drop the pin. The ASM must be physically at the new location, and the new fix must be ≤ 20m. Remote pin edits are blocked. Pin edits belong to the direct ASM only.
 * Unlink a chemist and link the correct one. The system re-measures the distance.
-* **Approve.** Status becomes `ACTIVE`. The backend notifies the assigned RBM.
-* **Reject.** Status becomes `REJECTED`. The entity stays off the master list and cannot be added to a route.
+* **Approve.** Status becomes `ACTIVE`. The links the MR picked on the form activate with it (re-checked against the 200m and one-Primary rules). The backend notifies the assigned RBM in-app and by push.
+* **Reject.** A reason is required. Status becomes `REJECTED`, and the links picked on the form are rejected with it. The entity stays off the master list and cannot be added to a route.
 
 ### Facility types (doctors)
 
@@ -139,11 +176,27 @@ Every chemist also carries a customer lifecycle status:
 * **`customer_status`** (`NEW` | `EXISTING`). Required on creation. The ASM can edit it while approving the chemist.
 * **`converted_to_existing_at`** (timestamp, set when a chemist becomes `EXISTING`). In Phase 1 the ASM sets it manually with **Mark as Existing**. In Phase 2 it flips automatically on the chemist's first approved Stockist PDF bill.
 
+**Join Existing Hospital.** When **Main Gate** is chosen, Add Doctor offers **New Hospital Main Gate** or **Join Existing Hospital**. Joining lists only `ACTIVE` Main Gate hospitals in the selected Micro-Area and reuses that hospital's gate pin, so no new pin is captured. A Front Door pin can never be joined.
+
+### Dispensing Doctors
+
+A doctor marked **Dispensing Doctor = Yes** dispenses medicines from the clinic and has **zero linked chemists**. The form hides the chemist links, the server rejects any link to that doctor, and the doctor gets the optional Shelf Stock Check (Section B). A doctor with no linked chemist at all is treated the same way.
+
 ### Linking
 
-* **Add Doctor**, when joining an existing facility, lists **Main Gate** entries only.
-* **Add Chemist**, when linking to a doctor, lists **Front Door and Main Gate** doctors.
-* Either profile can be linked later with the **Link** action.
+Doctors and chemists are linked many-to-many. Each link has a tier:
+
+| Tier | Meaning |
+| :--- | :--- |
+| **Primary** | The doctor's main dispensing chemist. At most **one** active Primary per doctor. |
+| **Secondary** | Another regular chemist for this doctor. |
+| **Territory** | A chemist in the doctor's catchment. |
+
+* Every tier requires the two pins to be **within 200m**. A candidate farther away is shown as `> 200m (Out of range)` and cannot be picked.
+* A chemist can be linked to several doctors.
+* Links chosen on Add Doctor / Add Chemist wait for the entity's approval. Links added later with **+ Link** on a profile are requests the direct ASM approves.
+* **Add Chemist**, when linking to a doctor, lists non-dispensing **Front Door and Main Gate** doctors.
+* Linked chemists are always listed Primary first, then Secondary, then Territory.
 
 A doctor and a linked chemist on the same route form one stop.
 

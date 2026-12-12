@@ -23,6 +23,7 @@ import { exportRoutes } from "./routes/exports.ts";
 import { geographyRoutes } from "./routes/geography.ts";
 import { healthRoutes, type Readiness } from "./routes/health.ts";
 import { jointVisitRoutes } from "./routes/joint-visits.ts";
+import { linkRequestRoutes } from "./routes/link-requests.ts";
 import { liveMapRoutes } from "./routes/live-map.ts";
 import { meRoutes } from "./routes/me.ts";
 import { microAreaRoutes } from "./routes/micro-areas.ts";
@@ -39,6 +40,7 @@ import { userRoutes } from "./routes/users.ts";
 import { visitRoutes } from "./routes/visits.ts";
 import { zoneRoutes } from "./routes/zones.ts";
 import type { EmailService } from "./services/email.ts";
+import { createPushService, type PushService } from "./services/push.ts";
 
 export type { Readiness } from "./routes/health.ts";
 
@@ -53,6 +55,8 @@ export type AppDeps = {
   liveHub?: LiveHub;
   /** Server-wide single-export slot. Defaults to a private gate; injectable so tests can hold it. */
   exportGate?: ExportGate;
+  /** Post-commit Expo push dispatcher. Defaults to the real Expo endpoint; injectable so tests can observe sends. */
+  push?: PushService;
 };
 
 const PROBE_PATHS = new Set(["/health", "/ready"]);
@@ -60,6 +64,7 @@ const PROBE_PATHS = new Set(["/health", "/ready"]);
 export function createApp(deps: AppDeps): Express {
   const rateLimits: RateLimitConfig = { ...DEFAULT_RATE_LIMITS, ...deps.rateLimits };
   const hub = deps.liveHub ?? createLiveHub({ sessions: deps.sessions });
+  const push = deps.push ?? createPushService({ sessions: deps.sessions, logger });
   const app = express();
 
   // Exactly one reverse-proxy hop (Railway/Render) so rate limiters see the real client IP.
@@ -97,7 +102,8 @@ export function createApp(deps: AppDeps): Express {
       ...territorySplitRoutes({ sessions: deps.sessions }),
       ...doctorRoutes({ sessions: deps.sessions }),
       ...chemistRoutes({ sessions: deps.sessions }),
-      ...approvalRoutes({ sessions: deps.sessions }),
+      ...approvalRoutes({ sessions: deps.sessions, push }),
+      ...linkRequestRoutes({ sessions: deps.sessions }),
       ...notificationRoutes({ sessions: deps.sessions }),
       ...reportRoutes({ sessions: deps.sessions }),
       ...exportRoutes({ sessions: deps.sessions, limit: rateLimits.exportPerUser, ...(deps.exportGate ? { gate: deps.exportGate } : {}) }),

@@ -67,7 +67,10 @@ In the Dravya field-force system, pharmacies (chemists) are handled in two disti
 
 ## 1. The Two Types of Chemists
 
-* **Linked Chemists:** These are pharmacies permanently tied to a specific doctor or hospital (e.g., *Balaji Medicals* linked to *Dr. Sharma*). Because they are part of the same medical ecosystem, they do not need to be scheduled separately as standalone stops.
+* **Linked Chemists:** These are pharmacies tied to a doctor or hospital (e.g., *Balaji Medicals* linked to *Dr. Sharma*). Because they are part of the same medical ecosystem, they do not need to be scheduled separately as standalone stops.
+  * Links are many-to-many rows in `doctor_chemist_links`, each with a tier: **Primary** (at most one active per doctor), **Secondary**, or **Territory**. Every tier requires the doctor pin and the chemist pin to be **within 200m** (checked by the server on creation, on `+ Link` requests and again on ASM approval). A chemist may be linked to several doctors.
+  * Only `ACTIVE` links count. Links picked on Add Doctor / Add Chemist stay `PENDING_APPROVAL` until the ASM approves the new entity; `PENDING_APPROVAL` doctors and chemists never appear in route planning or ad-hoc additions.
+  * A **Dispensing Doctor** has zero linked chemists, so it is always planned alone and carries the optional Shelf Stock Check (Section B).
 * **Independent Chemists:** These are standalone retail pharmacies (e.g., *Apollo Pharmacy on Main Street*) that operate entirely on their own, with no permanent link to any single doctor. They must be planned and visited as dedicated route stops.
 
 ## 2. ASM Route Planning Logic (The Default-Checked Dropdown Rule)
@@ -77,7 +80,7 @@ When the Area Sales Manager (ASM) opens the **"+ Assign"** modal on their dashbo
 * **Standalone Visibility:** The modal displays all independent chemists and standalone doctors (Front Doors/Main Gates).
 * **Hiding Clutter:** Chemists that are already permanently linked to a doctor are automatically hidden from the main standalone assignment checklist, saving the ASM from redundant searching.
 * **The Automatic Bundle & Default Dropdown:**
-  * When the ASM selects and assigns a doctor who has one or more linked chemists (e.g., Dr. Sharma, who has two linked pharmacies), a clean, lightweight sub-list or dropdown expands underneath the doctor's card showing the linked chemist names **already checked by default**.
+  * When the ASM selects and assigns a doctor who has one or more linked chemists (e.g., Dr. Sharma, who has two linked pharmacies), a clean, lightweight sub-list or dropdown expands underneath the doctor's card showing the linked chemist names **already checked by default**, ordered Primary → Secondary → Territory.
   * **The Flexibility Rule:** If the ASM wants a standard, full-scope visit, they leave them checked. If they know the MR only needs to visit one specific pharmacy today (and skip the other), they can simply uncheck the unwanted chemist(s) right there in the planning modal.
   * When submitted, only the doctor and the actively checked chemists lock into the MR's route for that day.
 
@@ -87,7 +90,7 @@ When the MR goes out into the field, their app treats these two scenarios accord
 
 * **Scenario A: A Linked Chemist Visit (Inside a Hospital/Clinic Stop)**
   * When the MR arrives at Dr. Sharma's clinic, entering the geofence marks the whole stop **`ARRIVED`**.
-  * Tapping **Visit Complete** opens the **Modal Hub**, which lists both Dr. Sharma and the Linked Chemist(s) approved by the ASM for today.
+  * Tapping **Visit Complete** opens the **Modal Hub**, which lists both Dr. Sharma and the Linked Chemist(s) approved by the ASM for today. The morning prefetch carries each linked chemist's `link_tier` (from its `ACTIVE` `doctor_chemist_links` row), so the Primary chemist is listed first, fully offline. Progressive questionnaire selection (Visit 1–9 from `question_bank`) is unchanged.
   * **The Dwell Enforcement:** The doctor form and the chemist form are separate. The MR cannot submit the chemist from the doctor's desk; the app enforces a separate **50m / 60-second doorstep dwell** right at the chemist's pin to unlock their form.
 
 * **Scenario B: An Independent Chemist Visit (A Standalone Stop)**

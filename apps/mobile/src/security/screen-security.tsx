@@ -3,9 +3,11 @@ import { usePathname } from "expo-router";
 import * as ScreenCapture from "expo-screen-capture";
 import { useEffect, useRef, useState } from "react";
 import { AppState, Platform, StyleSheet, Text, View, type AppStateStatus } from "react-native";
+import { DravyaLogo } from "../components/dravya-logo";
 import { useToast } from "../components/toast";
 import { useSession } from "../session/session-context";
 import { colors, spacing, typography } from "../theme/tokens";
+import { useSafeScreenProtection } from "./use-safe-screen-protection";
 
 const CAPTURE_KEY = "dravya-global";
 
@@ -15,7 +17,7 @@ const CAPTURE_KEY = "dravya-global";
  * - iOS: capture prevention, native App Switcher blur, and screenshot detection → DLP_INCIDENT via the outbox.
  */
 export function ScreenSecurity() {
-  ScreenCapture.usePreventScreenCapture(CAPTURE_KEY);
+  useSafeScreenProtection(true, CAPTURE_KEY);
   const { actions } = useSession();
   const toast = useToast();
   const pathname = usePathname();
@@ -68,7 +70,8 @@ export function PrivacyCurtain() {
     <View style={StyleSheet.absoluteFill} pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
       <BlurView intensity={100} tint="light" style={StyleSheet.absoluteFill} />
       <View style={styles.curtain}>
-        <Text style={styles.wordmark}>DRAVYA</Text>
+        <DravyaLogo size={56} halo />
+        <Text style={styles.wordmark}>DRAVYA HEALTHCARE</Text>
         <Text style={styles.caption}>Content hidden for privacy</Text>
       </View>
     </View>
@@ -78,11 +81,11 @@ export function PrivacyCurtain() {
 const styles = StyleSheet.create({
   curtain: {
     ...StyleSheet.absoluteFill,
-    backgroundColor: "rgba(244, 246, 245, 0.88)",
+    backgroundColor: colors.curtain,
     alignItems: "center",
     justifyContent: "center",
     gap: spacing.xs,
   },
-  wordmark: { ...typography.display, color: colors.brand, letterSpacing: 6 },
-  caption: { ...typography.bodyStrong, color: colors.textMuted },
+  wordmark: { ...typography.heading, color: colors.text, letterSpacing: 0.6, marginTop: spacing.xs },
+  caption: { ...typography.caption, color: colors.textSecondary },
 });

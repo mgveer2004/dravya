@@ -1,15 +1,23 @@
-import Ionicons from "@expo/vector-icons/Ionicons";
 import * as Application from "expo-application";
 import * as Device from "expo-device";
 import * as IntentLauncher from "expo-intent-launcher";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AppState, Linking, StyleSheet, Text, View } from "react-native";
+import { AppState, Linking, StyleSheet, Text } from "react-native";
 import { Banner } from "../../components/banner";
 import { Button } from "../../components/button";
 import { FormScreen } from "../../components/form-screen";
-import { getBatteryGuideForDevice } from "../../permissions/battery-oem";
+import { NumberedRow, SettingsPath, SetupCard, SetupHero, StepIndicator } from "../../components/setup-ui";
+import { getBatteryGuideForDevice, type BatteryOem } from "../../permissions/battery-oem";
 import { useSession } from "../../session/session-context";
-import { colors, radii, spacing, typography } from "../../theme/tokens";
+import { colors, typography } from "../../theme/tokens";
+
+const OEM_SHORT_NAME: Record<BatteryOem, string> = {
+  XIAOMI: "Xiaomi",
+  VIVO: "Vivo",
+  OPPO_FAMILY: "OPPO",
+  SAMSUNG: "Samsung",
+  GENERIC: "App",
+};
 
 async function openAppDetailsSettings(): Promise<void> {
   const packageName = Application.applicationId;
@@ -68,98 +76,52 @@ export default function BatteryGuideScreen() {
     }
   };
 
+  const openLabel = guide.oem === "GENERIC" ? "Open Battery Settings" : `Open ${OEM_SHORT_NAME[guide.oem]} Battery Settings`;
+
   return (
     <FormScreen
       footer={
         <>
-          <Button label="Open App Settings" variant={openedSettings ? "secondary" : "primary"} onPress={openSettings} />
+          <Button label={openLabel} variant={openedSettings ? "secondary" : "primary"} onPress={openSettings} />
           <Button
             label="I've Enabled It — Continue"
+            variant={openedSettings ? "primary" : "secondary"}
             onPress={finish}
             disabled={!openedSettings}
             loading={saving}
-            accessibilityHint={openedSettings ? undefined : "Open App Settings first"}
+            accessibilityHint={openedSettings ? undefined : "Open battery settings first"}
           />
         </>
       }
     >
-      <View style={styles.header}>
-        <View style={styles.iconCircle}>
-          <Ionicons name="battery-charging-outline" size={48} color={colors.brand} />
-        </View>
-        <Text style={styles.title} accessibilityRole="header">
-          Keep Dravya running
-        </Text>
-        <Text style={styles.body}>
-          {guide.label} phones can stop apps in the background to save battery. That would pause your visit check-ins
-          mid-shift. Make these two changes once:
-        </Text>
-      </View>
+      <StepIndicator step={2} total={2} label="Battery Reliability" />
+
+      <SetupHero icon="battery-charging-outline" title="Keep Dravya running">
+        {guide.label} phones can stop apps in the background to save battery. That would pause your route tracking
+        while the phone is in your pocket. Set Dravya to <Text style={styles.strong}>&quot;Unrestricted&quot;</Text>{" "}
+        once so active routes never stop.
+      </SetupHero>
 
       {error ? <Banner tone="warning" message={error} /> : null}
 
-      {guide.steps.map((step, index) => (
-        <View key={step.title} style={styles.card}>
-          <View style={styles.cardHeader}>
-            <View style={styles.badge}>
-              <Text style={styles.badgeText}>{index + 1}</Text>
-            </View>
-            <Text style={styles.cardTitle}>{step.title}</Text>
-          </View>
-          <View style={styles.path}>
-            {step.path.map((segment, i) => (
-              <View key={`${segment}-${i}`} style={styles.segmentRow}>
-                {i > 0 ? <Ionicons name="chevron-forward" size={16} color={colors.textMuted} /> : null}
-                <Text style={[styles.segment, i === step.path.length - 1 && styles.segmentFinal]}>{segment}</Text>
-              </View>
-            ))}
-          </View>
-          <Text style={styles.cardBody}>{step.detail}</Text>
-        </View>
-      ))}
+      <SetupCard title={`${guide.label} settings`}>
+        {guide.steps.map((step, index) => (
+          <NumberedRow key={step.title} n={index + 1} title={step.title}>
+            <SettingsPath segments={step.path} />
+            <Text style={styles.detail}>{step.detail}</Text>
+          </NumberedRow>
+        ))}
+      </SetupCard>
 
       {!openedSettings ? (
-        <Text style={styles.hint}>Tap &quot;Open App Settings&quot; first — Continue unlocks when you come back.</Text>
+        <Text style={styles.hint}>Tap &quot;{openLabel}&quot; first. Continue unlocks when you come back.</Text>
       ) : null}
     </FormScreen>
   );
 }
 
 const styles = StyleSheet.create({
-  header: { alignItems: "center", gap: spacing.sm, paddingTop: spacing.lg },
-  iconCircle: {
-    width: 88,
-    height: 88,
-    borderRadius: radii.pill,
-    backgroundColor: colors.brandTint,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  title: { ...typography.title, color: colors.text, textAlign: "center" },
-  body: { ...typography.body, color: colors.textMuted, textAlign: "center" },
-  card: {
-    backgroundColor: colors.surface,
-    borderRadius: radii.lg,
-    borderWidth: 1,
-    borderColor: colors.border,
-    padding: spacing.md,
-    gap: spacing.sm,
-  },
-  cardHeader: { flexDirection: "row", alignItems: "center", gap: spacing.sm },
-  badge: {
-    width: 32,
-    height: 32,
-    borderRadius: radii.pill,
-    backgroundColor: colors.brand,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  badgeText: { ...typography.label, color: colors.onBrand },
-  cardTitle: { ...typography.heading, color: colors.text, flex: 1 },
-  path: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: spacing.xxs },
-  segmentRow: { flexDirection: "row", alignItems: "center", gap: spacing.xxs },
-  segment: { ...typography.bodyStrong, color: colors.text },
-  segmentFinal: { color: colors.brand },
-  cardBody: { ...typography.body, color: colors.textMuted },
+  strong: { fontWeight: "700", color: colors.text },
+  detail: { ...typography.body, color: colors.textSecondary, marginTop: 2 },
   hint: { ...typography.caption, color: colors.textMuted, textAlign: "center" },
 });

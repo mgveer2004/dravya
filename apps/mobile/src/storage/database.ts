@@ -88,6 +88,21 @@ export const MIGRATIONS: readonly string[] = [
     PRIMARY KEY (user_id, snapshot_type)
   );
   `,
+  // v3 (Directory Pass 1): the last RLS-scoped doctor / chemist lists, so Add Doctor / Add Chemist can warn about
+  // nearby duplicates and offer link partners with zero signal. CREATE_DOCTOR / CREATE_CHEMIST rows share
+  // local_outbox_queue (and its append-only triggers) but flush to POST /api/doctors|chemists, never the sync batch.
+  `
+  CREATE TABLE IF NOT EXISTS cached_directory_snapshots (
+    user_id TEXT NOT NULL,
+    entity_type TEXT NOT NULL CHECK (entity_type IN ('DOCTORS', 'CHEMISTS')),
+    fetched_at TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    PRIMARY KEY (user_id, entity_type)
+  );
+
+  CREATE INDEX IF NOT EXISTS local_outbox_queue_event_type_idx
+    ON local_outbox_queue (event_type, sync_status, created_at);
+  `,
 ];
 
 export async function getUserVersion(db: SqlDatabase): Promise<number> {

@@ -9,7 +9,7 @@ import { pgConnectionParams } from "./connection.ts";
 
 const APP_ROLES = ["app_request", "app_import_matcher", "app_reporting", "app_admin"] as const;
 const API_ROLES = ["anon", "authenticated", "service_role"] as const;
-const EXPECTED_PUBLIC_TABLES = 37;
+const EXPECTED_PUBLIC_TABLES = 39;
 /** Zero-privilege runtime logins (migration 0012) and the single constrained role each may SET ROLE into. */
 const LOGIN_ROLES = [
   { login: "dravya_api_request", target: "app_request" },
@@ -687,6 +687,62 @@ async function main(): Promise<void> {
         }),
       entitySelectPolicies.map((p) => p.policyname),
     );
+    // 6d. Tiered Doctor <-> Chemist links + pin-integrity triggers (migration 0014).
+    const [linkShape] = await rows<{
+      forced: boolean;
+      triggers: number;
+      definers: boolean;
+      distance_check: boolean;
+      one_primary: boolean;
+      one_open_pair: boolean;
+      server_owned: boolean;
+      closed_to_others: boolean;
+      client_uuid_unique: number;
+    }>(`
+      SELECT (SELECT c.relrowsecurity AND c.relforcerowsecurity FROM pg_class AS c WHERE c.oid = 'public.doctor_chemist_links'::regclass) AS forced,
+             (SELECT count(*)::int FROM pg_trigger WHERE NOT tgisinternal AND tgenabled = 'O' AND tgname IN (
+                'doctors_stamp_geo', 'chemists_stamp_geo', 'doctor_chemist_links_prepare', 'doctor_chemist_links_mirror',
+                'doctors_resolve_links', 'chemists_resolve_links', 'entity_link_requests_measure',
+                'doctors_remeasure_links', 'chemists_remeasure_links', 'entity_link_requests_clear_dispensing')) AS triggers,
+             (SELECT bool_and(p.prosecdef AND NOT has_function_privilege('public', p.oid, 'EXECUTE')
+                              AND (p.proconfig::text LIKE '%search_path=%'))
+              FROM pg_proc AS p JOIN pg_namespace AS n ON n.oid = p.pronamespace
+              WHERE n.nspname = 'app_private' AND p.proname IN (
+                'stamp_entity_geo', 'doctor_chemist_links_prepare', 'sync_chemist_linked_doctor',
+                'resolve_entity_links', 'measure_link_request', 'remeasure_links_on_pin_move',
+                'link_request_approved_clears_dispensing')) AS definers,
+             EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.doctor_chemist_links'::regclass
+                       AND conname = 'doctor_chemist_links_distance_range'
+                       AND pg_get_constraintdef(oid) LIKE '%distance_meters <= (200)%') AS distance_check,
+             EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname = 'public' AND indexname = 'doctor_chemist_links_one_active_primary'
+                       AND indexdef LIKE 'CREATE UNIQUE INDEX%(doctor_id)%PRIMARY%ACTIVE%') AS one_primary,
+             EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname = 'public' AND indexname = 'doctor_chemist_links_one_open_per_pair'
+                       AND indexdef LIKE 'CREATE UNIQUE INDEX%(doctor_id, chemist_id)%') AS one_open_pair,
+             NOT (has_column_privilege('app_request', 'public.doctor_chemist_links', 'distance_meters', 'INSERT')
+                  OR has_column_privilege('app_request', 'public.doctor_chemist_links', 'distance_meters', 'UPDATE')
+                  OR has_column_privilege('app_request', 'public.chemists', 'linked_doctor_id', 'UPDATE')
+                  OR has_column_privilege('app_request', 'public.doctors', 'nearest_duplicate_distance_m', 'INSERT')
+                  OR has_column_privilege('app_request', 'public.chemists', 'nearest_duplicate_distance_m', 'INSERT')) AS server_owned,
+             NOT (has_table_privilege('app_reporting', 'public.doctor_chemist_links', 'SELECT')
+                  OR has_table_privilege('app_import_matcher', 'public.doctor_chemist_links', 'SELECT')) AS closed_to_others,
+             (SELECT count(*)::int FROM pg_indexes WHERE schemaname = 'public'
+                AND indexname IN ('doctors_client_uuid_key', 'chemists_client_uuid_key')
+                AND indexdef LIKE 'CREATE UNIQUE INDEX%client_uuid IS NOT NULL%') AS client_uuid_unique`);
+    record(
+      "links: doctor_chemist_links FORCE RLS, <= 200 m CHECK, one ACTIVE PRIMARY per doctor, one open link per pair; distance / mirror / duplicate distance server-owned; 10 definer triggers (incl. pin-move re-measure + approval clears dispensing); client_uuid UNIQUE on doctors + chemists",
+      !!linkShape &&
+        linkShape.forced &&
+        linkShape.triggers === 10 &&
+        linkShape.definers &&
+        linkShape.distance_check &&
+        linkShape.one_primary &&
+        linkShape.one_open_pair &&
+        linkShape.server_owned &&
+        linkShape.closed_to_others &&
+        linkShape.client_uuid_unique === 2,
+      linkShape,
+    );
+
     const [plannerPolicy] = await rows<{ policies: number; self_only: boolean; other_grantees: number }>(`
       SELECT (SELECT count(*)::int FROM pg_policies WHERE schemaname = 'public' AND tablename = 'user_calendar_events') AS policies,
              (SELECT bool_and(cmd = 'ALL' AND roles = '{app_request}'

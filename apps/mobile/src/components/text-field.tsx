@@ -1,11 +1,11 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { forwardRef, useState } from "react";
 import { Pressable, StyleSheet, Text, TextInput, View, type TextInputInstance, type TextInputProps } from "react-native";
-import { colors, radii, spacing, touchTarget, typography } from "../theme/tokens";
+import { colors, fontScale, radii, sizes, spacing, touchTarget, typography } from "../theme/tokens";
 
 type TextFieldProps = Omit<TextInputProps, "style"> & {
   label: string;
-  /** Renders a show / hide toggle and masks the value by default. */
+  /** Renders a show / hide eye toggle (44x44 hit area) and masks the value by default. */
   password?: boolean;
   error?: string | null;
 };
@@ -19,12 +19,15 @@ export const TextField = forwardRef<TextInputInstance, TextFieldProps>(function 
 
   return (
     <View style={styles.wrapper}>
-      <Text style={styles.label}>{label}</Text>
+      <Text style={styles.label} maxFontSizeMultiplier={fontScale.header}>
+        {label}
+      </Text>
       <View style={[styles.inputRow, focused && styles.focused, error ? styles.errored : null]}>
         <TextInput
           ref={ref}
           accessibilityLabel={label}
           placeholderTextColor={colors.placeholder}
+          selectionColor={colors.goldFocus}
           style={styles.input}
           secureTextEntry={password && !revealed}
           autoCorrect={false}
@@ -44,9 +47,8 @@ export const TextField = forwardRef<TextInputInstance, TextFieldProps>(function 
             accessibilityLabel={revealed ? `Hide ${label}` : `Show ${label}`}
             onPress={() => setRevealed((v) => !v)}
             style={styles.eye}
-            hitSlop={4}
           >
-            <Ionicons name={revealed ? "eye-off-outline" : "eye-outline"} size={24} color={colors.textMuted} />
+            <Ionicons name={revealed ? "eye-off-outline" : "eye-outline"} size={22} color={colors.textMuted} />
           </Pressable>
         ) : null}
       </View>
@@ -60,25 +62,26 @@ export const TextField = forwardRef<TextInputInstance, TextFieldProps>(function 
 });
 
 const styles = StyleSheet.create({
-  wrapper: { gap: spacing.xxs },
-  label: { ...typography.label, color: colors.text },
+  wrapper: { gap: spacing.xs },
+  label: { ...typography.label, color: colors.textSecondary },
   inputRow: {
     flexDirection: "row",
     alignItems: "center",
-    minHeight: touchTarget.comfortable,
-    borderWidth: 2,
-    borderColor: colors.border,
+    height: sizes.input,
+    borderWidth: 1,
+    borderColor: colors.borderInput,
     borderRadius: radii.md,
     backgroundColor: colors.surface,
   },
-  focused: { borderColor: colors.brand },
-  errored: { borderColor: colors.danger },
+  focused: { borderWidth: 1.5, borderColor: colors.goldFocus },
+  errored: { borderColor: colors.status.error.fg },
   input: {
     flex: 1,
     ...typography.body,
     color: colors.text,
     paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
+    paddingVertical: 0,
+    height: "100%",
   },
   eye: {
     width: touchTarget.min,
@@ -86,5 +89,5 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  error: { ...typography.caption, color: colors.danger },
+  error: { ...typography.caption, color: colors.status.error.fg },
 });

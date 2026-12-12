@@ -1,7 +1,7 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { useRouter } from "expo-router";
 import { useState } from "react";
-import { Alert, Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { MyTerritoriesResponse } from "../api/read-models";
 import { resolveSyncPill } from "../home/sync-pill";
@@ -9,6 +9,7 @@ import { firstName, resolveTerritoryLabel } from "../home/territory-label";
 import { useIsOnline, useTerritory, useUnreadCount } from "../home/use-home-data";
 import type { MobileRole } from "../session/onboarding-gate";
 import { useSession } from "../session/session-context";
+import { useSignOut } from "../session/use-sign-out";
 import { flusher } from "../services/runtime";
 import { colors, radii, spacing, touchTarget, typography } from "../theme/tokens";
 import { getIstGreeting } from "../utils/ist-date";
@@ -71,7 +72,7 @@ export function HomeHeader({ role }: { role: MobileRole }) {
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={unread > 0 ? `Notifications, ${unread} unread` : "Notifications"}
-          onPress={() => router.push(role === "MR" ? "/(mr)/notifications" : "/(asm)/notifications")}
+          onPress={() => router.push(role === "MR" ? "/(mr)/(tabs)/notifications" : "/(asm)/notifications")}
           style={styles.iconButton}
         >
           <Ionicons name={unread > 0 ? "notifications" : "notifications-outline"} size={26} color={colors.brand} />
@@ -120,9 +121,9 @@ function ProfileSheet({
   onClose: () => void;
   territory: MyTerritoriesResponse | null;
 }) {
-  const { state, actions } = useSession();
+  const { state } = useSession();
   const insets = useSafeAreaInsets();
-  const [signingOut, setSigningOut] = useState(false);
+  const { confirmSignOut, signingOut } = useSignOut();
   const user = state.authUser;
 
   const territoryLines: string[] =
@@ -131,29 +132,6 @@ function ProfileSheet({
       : territory?.role === "ASM"
         ? territory.zones.map((z) => `${z.name} • ${z.areas.length} area${z.areas.length === 1 ? "" : "s"}`)
         : (state.bootstrap?.territory.areas ?? []).map((a) => a.name);
-
-  const signOut = async () => {
-    setSigningOut(true);
-    try {
-      await actions.logout();
-    } finally {
-      setSigningOut(false);
-    }
-  };
-
-  const confirmSignOut = () => {
-    const pending = state.pendingOutboxCount;
-    Alert.alert(
-      "Sign out of Dravya?",
-      pending > 0
-        ? `${pending} record${pending === 1 ? " has" : "s have"} not synced yet. Dravya will try to send them first; anything still unsent will be permanently deleted from this phone.`
-        : "All Dravya data on this phone will be removed.",
-      [
-        { text: "Cancel", style: "cancel" },
-        { text: "Sign Out", style: "destructive", onPress: () => void signOut() },
-      ],
-    );
-  };
 
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose} statusBarTranslucent>

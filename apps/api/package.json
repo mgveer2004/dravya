@@ -16,10 +16,11 @@
     "db:check": "drizzle-kit check",
     "db:migrate": "drizzle-kit migrate",
     "db:seed": "tsx src/db/seed.ts",
+    "db:seed-dev": "tsx src/db/seed-dev.ts",
     "db:audit": "tsx src/db/audit.ts",
     "seed:ceo": "tsx src/db/seed-ceo.ts",
     "relocate-entity": "tsx src/db/relocate-entity.ts",
-    "test": "tsx --test \"test/**/*.test.ts\""
+    "test": "tsx --test --test-concurrency=2 \"test/**/*.test.ts\""
   },
   "dependencies": {
     "@dravya/shared": "workspace:*",

@@ -73,8 +73,9 @@ async function loadTarget(client: DbClient, targetId: string, mrUserId: string):
     `SELECT t.id, t.route_plan_stop_id, s.route_plan_id, t.target_type::text AS target_type, t.doctor_id, t.chemist_id,
             t.status::text AS status, s.origin::text AS origin,
             COALESCE(d.latitude, c.latitude) AS pin_latitude, COALESCE(d.longitude, c.longitude) AS pin_longitude,
-            (SELECT count(*)::int FROM public.chemists AS lc
-              WHERE lc.linked_doctor_id = t.doctor_id AND lc.status::text <> 'REJECTED') AS linked_chemists
+            (SELECT count(*)::int FROM public.doctor_chemist_links AS lnk
+              JOIN public.chemists AS lc ON lc.id = lnk.chemist_id
+              WHERE lnk.doctor_id = t.doctor_id AND lnk.status <> 'REJECTED' AND lc.status::text <> 'REJECTED') AS linked_chemists
      FROM public.route_stop_targets AS t
      JOIN public.route_plan_stops AS s ON s.id = t.route_plan_stop_id
      JOIN public.route_plans AS p ON p.id = s.route_plan_id

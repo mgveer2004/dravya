@@ -27,8 +27,8 @@ describe("SQLCipher migration v2 (cached_morning_prefetch, cached_home_snapshots
     await enqueueOutboxItem(db, outboxFixture(2), { newUuid, now: () => new Date("2026-12-07T05:00:00.000Z") });
 
     assert.equal(await getUserVersion(db), 1);
-    assert.equal(await runMigrations(db), 2);
-    assert.equal(await getUserVersion(db), 2);
+    assert.equal(await runMigrations(db), MIGRATIONS.length);
+    assert.equal(await getUserVersion(db), MIGRATIONS.length);
 
     const tables = await tableNames(db);
     assert.ok(tables.includes("cached_morning_prefetch"));

@@ -6,13 +6,13 @@ import { colors, radii, spacing, touchTarget, typography } from "../theme/tokens
 export type Tone = "neutral" | "brand" | "success" | "warning" | "danger" | "info" | "slate";
 
 const TONES: Record<Tone, { bg: string; fg: string; border: string }> = {
-  neutral: { bg: colors.surfaceMuted, fg: colors.text, border: colors.border },
-  brand: { bg: colors.brandTint, fg: colors.brand, border: colors.brand },
-  success: { bg: colors.successTint, fg: colors.success, border: colors.success },
-  warning: { bg: colors.warningTint, fg: colors.warning, border: colors.warning },
-  danger: { bg: colors.dangerTint, fg: colors.danger, border: colors.danger },
-  info: { bg: colors.infoTint, fg: colors.info, border: colors.info },
-  slate: { bg: "#E4E8E7", fg: colors.textMuted, border: colors.borderStrong },
+  neutral: { bg: colors.surfaceMuted, fg: colors.textSecondary, border: colors.border },
+  brand: { bg: colors.surfaceTint, fg: colors.goldText, border: colors.goldBorder },
+  success: colors.status.success,
+  warning: colors.status.warning,
+  danger: colors.status.error,
+  info: colors.status.info,
+  slate: { bg: colors.surfaceMuted, fg: colors.textSecondary, border: colors.borderInput },
 };
 
 /** Small high-contrast status label (text + colour, never colour alone). */
@@ -134,12 +134,13 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 4,
     alignSelf: "flex-start",
+    maxWidth: "100%",
     borderWidth: 1,
     borderRadius: radii.pill,
     paddingHorizontal: spacing.xs,
     paddingVertical: 3,
   },
-  badgeLabel: { ...typography.caption, fontWeight: "700" },
+  badgeLabel: { ...typography.caption, fontWeight: "700", flexShrink: 1 },
   card: {
     backgroundColor: colors.surface,
     borderRadius: radii.lg,
@@ -151,7 +152,7 @@ const styles = StyleSheet.create({
   sectionRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", minHeight: 32 },
   sectionTitle: { ...typography.heading, color: colors.text },
   track: { height: 12, borderRadius: radii.pill, backgroundColor: colors.surfaceMuted, borderWidth: 1, borderColor: colors.border, overflow: "hidden" },
-  fill: { height: "100%", backgroundColor: colors.brand },
+  fill: { height: "100%", backgroundColor: colors.gold },
   stat: {
     flex: 1,
     minWidth: 0,
@@ -172,8 +173,8 @@ const styles = StyleSheet.create({
     minHeight: touchTarget.comfortable + spacing.xl,
     backgroundColor: colors.surface,
     borderRadius: radii.lg,
-    borderWidth: 2,
-    borderColor: colors.brand,
+    borderWidth: 1,
+    borderColor: colors.border,
     padding: spacing.md,
     gap: spacing.xs,
     justifyContent: "center",

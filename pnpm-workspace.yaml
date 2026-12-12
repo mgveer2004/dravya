@@ -8,3 +8,5 @@ allowBuilds:
 permissions:
   expo-sqlite:
     skills: false
+
+nodeLinker: hoisted

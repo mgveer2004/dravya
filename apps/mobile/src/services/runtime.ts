@@ -2,6 +2,7 @@ import { QueryClient } from "@tanstack/react-query";
 import * as Application from "expo-application";
 import * as Crypto from "expo-crypto";
 import { createApiClient } from "../api/client";
+import { createDirectoryEndpoints } from "../api/directory-endpoints";
 import { createEndpoints } from "../api/endpoints";
 import { resolveApiBaseUrl } from "../config/env";
 import { checkAlwaysOnLocationStatus } from "../permissions/location-guard";
@@ -11,8 +12,13 @@ import { expoSqliteDriver } from "../platform/sqlite-driver";
 import { createSessionController } from "../session/session-controller";
 import { createSessionStore, SIGNED_OUT_STATE } from "../session/session-store";
 import { createSignOutPreservingData, createWipeDeviceSession } from "../session/wipe";
+import { buildConsentRecords } from "../features/directory/add-entity";
+import { DIRECTORY_PREVIEWS_QUERY_KEY, DIRECTORY_QUERY_KEY } from "../features/directory/query-keys";
 import { createDatabaseManager } from "../storage/database";
+import { enqueueOutboxItem } from "../storage/outbox";
 import { createSecureVault } from "../storage/secure-vault";
+import { createDirectoryData } from "../sync/directory-data";
+import { flushEntityOutbox } from "../sync/entity-flusher";
 import { createHomeData } from "../sync/home-data";
 import { createMorningPrefetch } from "../sync/morning-prefetch";
 import { OutboxFlusher } from "../sync/outbox-flusher";
@@ -53,12 +59,41 @@ export const api = createApiClient({
 });
 
 export const endpoints = createEndpoints(api);
+export const directoryEndpoints = createDirectoryEndpoints(api);
 export const morningPrefetch = createMorningPrefetch({ getDb: () => database.get(), endpoints });
 export const homeData = createHomeData({ getDb: () => database.get(), endpoints });
+
+export const directoryData = createDirectoryData({
+  getDb: () => database.get(),
+  listDoctors: (signal) => directoryEndpoints.listDoctors(signal),
+  listChemists: (signal) => directoryEndpoints.listChemists(signal),
+});
+
+const refreshDirectory = () => {
+  void queryClient.invalidateQueries({ queryKey: [DIRECTORY_QUERY_KEY] });
+  void queryClient.invalidateQueries({ queryKey: [DIRECTORY_PREVIEWS_QUERY_KEY] });
+};
 
 export const flusher = new OutboxFlusher({
   getDb: () => database.get(),
   postBatch: (items, signal) => api.postSyncBatch(items, signal),
+  // Offline Add Doctor / Add Chemist rows go to their own endpoints, never into POST /api/sync/batch.
+  flushEntities: (db, signal) =>
+    flushEntityOutbox(
+      db,
+      {
+        createDoctor: (body, abort) => directoryEndpoints.createDoctor(body, abort),
+        createChemist: (body, abort) => directoryEndpoints.createChemist(body, abort),
+        queueConsent: async (tx, target, consent) => {
+          const records = buildConsentRecords(target, { dataProcessing: consent.data_processing, whatsappMedicalUpdates: consent.whatsapp_medical_updates });
+          for (const payload of records) {
+            await enqueueOutboxItem(tx, { event_type: "CONSENT_RECORD", occurred_at: new Date().toISOString(), payload }, { newUuid: () => Crypto.randomUUID() });
+          }
+        },
+        onSynced: refreshDirectory,
+      },
+      signal,
+    ),
   onPendingCountChanged: (pending) => {
     if (sessionStore.getState().phase === "authenticated") sessionStore.patch({ pendingOutboxCount: pending });
   },

@@ -138,6 +138,35 @@ const pinChecks = (table: string) => [
   check(`${table}_pin_accuracy_non_negative`, sql`pin_accuracy_meters >= 0`),
 ];
 
+/**
+ * Migration 0014: the live GPS fix (<= 20 m) the pin was dropped at. Express requires the pin to sit on it
+ * (<= 0.5 m, MAX_PIN_ANCHOR_OFFSET_METERS); app_private.stamp_entity_geo keeps its looser <= 100 m backstop.
+ * Also the server-measured nearest same-Micro-Area duplicate (<= 100 m) and the offline client_uuid. NULL anchors = legacy rows and MAIN_GATE joiners (they reuse the gate's pin).
+ */
+const anchorColumns = () => ({
+  whatsappNumber: text("whatsapp_number"),
+  gpsAnchorLat: doublePrecision("gps_anchor_lat"),
+  gpsAnchorLng: doublePrecision("gps_anchor_lng"),
+  gpsAccuracyMeters: doublePrecision("gps_accuracy_meters"),
+  nearestDuplicateDistanceM: doublePrecision("nearest_duplicate_distance_m"),
+  clientUuid: uuid("client_uuid"),
+});
+
+const anchorChecks = (table: string) => [
+  check(
+    `${table}_gps_anchor_complete`,
+    sql`(gps_anchor_lat IS NULL) = (gps_anchor_lng IS NULL) AND (gps_anchor_lat IS NULL) = (gps_accuracy_meters IS NULL)`,
+  ),
+  check(
+    `${table}_gps_anchor_range`,
+    sql`gps_anchor_lat IS NULL OR (gps_anchor_lat BETWEEN -90 AND 90 AND gps_anchor_lng BETWEEN -180 AND 180)`,
+  ),
+  check(`${table}_gps_accuracy_gate`, sql`gps_accuracy_meters IS NULL OR gps_accuracy_meters BETWEEN 0 AND 20`),
+  check(`${table}_nearest_duplicate_non_negative`, sql`nearest_duplicate_distance_m IS NULL OR nearest_duplicate_distance_m >= 0`),
+  check(`${table}_whatsapp_format`, sql`whatsapp_number IS NULL OR whatsapp_number ~ '^\\+?[0-9][0-9 -]{5,17}[0-9]$'`),
+  uniqueIndex(`${table}_client_uuid_key`).on(sql`client_uuid`).where(sql`client_uuid IS NOT NULL`),
+];
+
 /** Exactly one of doctor_id / chemist_id is set, matching target_type. */
 const exactlyOneTarget = (table: string) =>
   check(
@@ -500,6 +529,11 @@ export const doctors = pgTable(
     // Hidden background link between confirmed multi-clinic rows of one person (RBM decision). No
     // request-path role holds any privilege on this column, so MR / ASM never see it.
     identityGroupId: uuid("identity_group_id"),
+    gender: text("gender"),
+    // Dispenses from the clinic itself: zero linked chemists (Shelf Stock Check applies to the doctor).
+    isDispensing: boolean("is_dispensing").notNull().default(false),
+    opdWindow: text("opd_window"),
+    ...anchorColumns(),
     ...pinColumns(),
     status: entityStatusEnum("status").notNull().default("PENDING_APPROVAL"),
     // Stamped by trigger from users.role at INSERT; decides who approves (MR -> ASM, ASM -> RBM).
@@ -542,7 +576,13 @@ export const doctors = pgTable(
     index("doctors_normalized_name_idx").on(t.normalizedName).where(sql`status <> 'REJECTED'`),
     index("doctors_identity_group_idx").on(t.identityGroupId).where(sql`identity_group_id IS NOT NULL`),
     index("doctors_status_created_by_idx").on(t.status, t.createdBy),
+    index("doctors_main_gate_idx")
+      .on(t.microAreaId)
+      .where(sql`facility_type = 'MAIN_GATE' AND shared_pin_doctor_id IS NULL AND status = 'ACTIVE'`),
     ...pinChecks("doctors"),
+    ...anchorChecks("doctors"),
+    check("doctors_gender_domain", sql`gender IS NULL OR gender IN ('MALE', 'FEMALE', 'OTHER', 'PREFER_NOT_TO_SAY')`),
+    check("doctors_opd_window_domain", sql`opd_window IS NULL OR opd_window IN ('MORNING', 'EVENING', 'BOTH')`),
     check("doctors_total_visit_count_non_negative", sql`total_visit_count >= 0`),
     check("doctors_code_format", sql`code ~ '${sql.raw(DOCTOR_CODE_PATTERN)}'`),
     // Approval-time stamping: a code exists exactly while the row is ACTIVE or INACTIVE.
@@ -562,7 +602,10 @@ export const doctors = pgTable(
   ],
 ).enableRLS();
 
-/** A chemist has no facility type. `linked_doctor_id` NULL means an independent chemist. */
+/**
+ * A chemist has no facility type. Links live in doctor_chemist_links (0014); `linked_doctor_id` is a
+ * trigger-maintained, read-only mirror of the chemist's best non-rejected link (NULL = independent chemist).
+ */
 export const chemists = pgTable(
   "chemists",
   {
@@ -588,6 +631,7 @@ export const chemists = pgTable(
     // ("Mark as Existing"); the chemists_customer_status trigger stamps converted_to_existing_at, never the client.
     customerStatus: text("customer_status").notNull().default("NEW"),
     convertedToExistingAt: timestamptz("converted_to_existing_at"),
+    ...anchorColumns(),
     ...pinColumns(),
     status: entityStatusEnum("status").notNull().default("PENDING_APPROVAL"),
     submittedByRole: userRoleEnum("submitted_by_role").notNull(),
@@ -617,6 +661,7 @@ export const chemists = pgTable(
       .where(sql`status <> 'REJECTED' AND drug_license_number IS NOT NULL`),
     index("chemists_status_created_by_idx").on(t.status, t.createdBy),
     ...pinChecks("chemists"),
+    ...anchorChecks("chemists"),
     check("chemists_total_visit_count_non_negative", sql`total_visit_count >= 0`),
     check("chemists_code_format", sql`code ~ '${sql.raw(CHEMIST_CODE_PATTERN)}'`),
     check("chemists_code_matches_status", sql`(status::text IN ('ACTIVE', 'INACTIVE')) = (code IS NOT NULL)`),
@@ -693,6 +738,97 @@ export const doctorMatchReviews = pgTable(
       "doctor_match_reviews_decision_consistency",
       sql`(status = 'PENDING') = (decided_by IS NULL AND decided_at IS NULL)`,
     ),
+  ],
+).enableRLS();
+
+/**
+ * Many-to-many tiered Doctor <-> Chemist links (migration 0014). Every tier is <= 200 m: the database
+ * re-measures `distance_meters` from the two pins on every write (app_private.doctor_chemist_links_prepare).
+ * At most one non-rejected link per pair and one ACTIVE PRIMARY per doctor; never for a dispensing doctor.
+ * MR links start PENDING_APPROVAL and activate when both parties are approved (resolve_entity_links).
+ */
+export const doctorChemistLinks = pgTable(
+  "doctor_chemist_links",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    doctorId: uuid("doctor_id")
+      .notNull()
+      .references(() => doctors.id, { onDelete: "cascade" }),
+    chemistId: uuid("chemist_id")
+      .notNull()
+      .references(() => chemists.id, { onDelete: "cascade" }),
+    linkTier: text("link_tier").notNull(),
+    distanceMeters: doublePrecision("distance_meters").notNull(),
+    status: text("status").notNull().default("PENDING_APPROVAL"),
+    requestedBy: uuid("requested_by").references(() => users.id),
+    approvedBy: uuid("approved_by").references(() => users.id),
+    approvedAt: timestamptz("approved_at"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    uniqueIndex("doctor_chemist_links_one_open_per_pair")
+      .on(t.doctorId, t.chemistId)
+      .where(sql`status IN ('ACTIVE', 'PENDING_APPROVAL')`),
+    uniqueIndex("doctor_chemist_links_one_active_primary")
+      .on(t.doctorId)
+      .where(sql`link_tier = 'PRIMARY' AND status = 'ACTIVE'`),
+    index("doctor_chemist_links_doctor_idx").on(t.doctorId, t.status, t.linkTier),
+    index("doctor_chemist_links_chemist_idx").on(t.chemistId, t.status, t.linkTier),
+    check("doctor_chemist_links_tier_domain", sql`link_tier IN ('PRIMARY', 'SECONDARY', 'TERRITORY')`),
+    check("doctor_chemist_links_status_domain", sql`status IN ('PENDING_APPROVAL', 'ACTIVE', 'REJECTED')`),
+    check("doctor_chemist_links_distance_range", sql`distance_meters >= 0 AND distance_meters <= 200`),
+    check("doctor_chemist_links_active_is_approved", sql`status <> 'ACTIVE' OR approved_at IS NOT NULL`),
+  ],
+).enableRLS();
+
+/**
+ * MR-requested Doctor <-> Chemist link awaiting the ASM (migrations 0013, 0014). The MR writes the two parties
+ * and the tier; the database measures the distance; approval inserts the ACTIVE doctor_chemist_links row.
+ */
+export const entityLinkRequests = pgTable(
+  "entity_link_requests",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    doctorId: uuid("doctor_id")
+      .notNull()
+      .references(() => doctors.id, { onDelete: "cascade" }),
+    chemistId: uuid("chemist_id")
+      .notNull()
+      .references(() => chemists.id, { onDelete: "cascade" }),
+    requestedBy: uuid("requested_by")
+      .notNull()
+      .references(() => users.id),
+    status: text("status").notNull().default("PENDING_APPROVAL"),
+    linkTier: text("link_tier").notNull().default("SECONDARY"),
+    distanceMeters: doublePrecision("distance_meters"),
+    decidedBy: uuid("decided_by").references(() => users.id),
+    decidedAt: timestamptz("decided_at"),
+    rejectionReason: text("rejection_reason"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("entity_link_requests_one_pending_per_pair")
+      .on(t.doctorId, t.chemistId)
+      .where(sql`status = 'PENDING_APPROVAL'`),
+    index("entity_link_requests_chemist_idx")
+      .on(t.chemistId)
+      .where(sql`status = 'PENDING_APPROVAL'`),
+    check("entity_link_requests_tier_domain", sql`link_tier IN ('PRIMARY', 'SECONDARY', 'TERRITORY')`),
+    check(
+      "entity_link_requests_distance_range",
+      sql`distance_meters IS NULL OR (distance_meters >= 0 AND distance_meters <= 200)`,
+    ),
+    index("entity_link_requests_requester_idx").on(t.requestedBy, t.status, t.createdAt.desc(), t.id.desc()),
+    index("entity_link_requests_doctor_idx")
+      .on(t.doctorId)
+      .where(sql`status = 'PENDING_APPROVAL'`),
+    check("entity_link_requests_status_domain", sql`status IN ('PENDING_APPROVAL', 'APPROVED', 'REJECTED')`),
+    check(
+      "entity_link_requests_decision_consistency",
+      sql`(status = 'PENDING_APPROVAL') = (decided_by IS NULL AND decided_at IS NULL)`,
+    ),
+    check("entity_link_requests_rejection_has_reason", sql`status <> 'REJECTED' OR rejection_reason IS NOT NULL`),
   ],
 ).enableRLS();
 

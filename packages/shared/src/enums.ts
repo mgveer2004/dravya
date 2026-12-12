@@ -36,6 +36,8 @@ export type EntityStatus = z.infer<typeof EntityStatusSchema>;
 
 /** chemists.customer_status: NEW until the ASM marks the chemist EXISTING (one-way; the date is server-stamped). */
 export const CUSTOMER_STATUSES = ["NEW", "EXISTING"] as const;
+/** Add Chemist Section 1 "Chemist Status": NEW (prospect) or EXISTING (already buying). */
+export const CHEMIST_CUSTOMER_STATUSES = CUSTOMER_STATUSES;
 export const CustomerStatusSchema = z.enum(CUSTOMER_STATUSES);
 export type CustomerStatus = z.infer<typeof CustomerStatusSchema>;
 

@@ -92,6 +92,34 @@
       "when": 1796375322717,
       "tag": "0012_security_audit_hardening",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1796461722717,
+      "tag": "0013_entity_link_requests",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1796548122717,
+      "tag": "0014_entity_profiles_and_tiered_links",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1796634522717,
+      "tag": "0015_mr_profile_edits",
+      "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1796720922717,
+      "tag": "0016_link_pin_moves_and_dispensing_links",
+      "breakpoints": true
     }
   ]
 }

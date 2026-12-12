@@ -3,12 +3,12 @@ import { ChangePasswordRequestSchema, PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH }
 import { useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import { AccountSuspendedError, ApiError, NetworkError, SessionExpiredError } from "../../api/errors";
+import { AuthCard, AuthScreen } from "../../components/auth-screen";
 import { Banner } from "../../components/banner";
 import { Button } from "../../components/button";
-import { FormScreen } from "../../components/form-screen";
 import { TextField } from "../../components/text-field";
 import { useSession } from "../../session/session-context";
-import { colors, spacing, typography } from "../../theme/tokens";
+import { colors, radii, spacing, typography } from "../../theme/tokens";
 
 /** Mirrors NewPasswordSchema + ChangePasswordRequestSchema in @dravya/shared (the server enforces the same rules). */
 function requirementsFor(current: string, next: string, confirm: string) {
@@ -61,80 +61,76 @@ export default function ChangePasswordScreen() {
   };
 
   return (
-    <FormScreen
-      footer={
-        <>
-          <Button label="Update Password" onPress={submit} disabled={!valid} loading={submitting} />
-          <Button label="Sign out" variant="link" onPress={() => void actions.logout()} disabled={submitting} />
-        </>
-      }
-    >
-      <View style={styles.header}>
-        <Text style={styles.title} accessibilityRole="header">
-          Set your new password
-        </Text>
-        <Text style={styles.body}>You signed in with a temporary password. Choose a new one to continue.</Text>
-      </View>
+    <AuthScreen footnote="Dravya Healthcare • Internal Field Management System">
+      <AuthCard
+        eyebrow="SET YOUR NEW PASSWORD"
+        subtitle="You signed in with a temporary password. Choose a new one to continue."
+      >
+        {error ? <Banner tone="danger" message={error} /> : null}
 
-      {error ? <Banner tone="danger" message={error} /> : null}
+        <TextField
+          label="Temporary Password"
+          password
+          value={current}
+          onChangeText={setCurrent}
+          autoCapitalize="none"
+          textContentType="password"
+          autoComplete="current-password"
+          maxLength={PASSWORD_MAX_LENGTH}
+          editable={!submitting}
+        />
+        <TextField
+          label="New Password"
+          password
+          value={next}
+          onChangeText={setNext}
+          autoCapitalize="none"
+          textContentType="newPassword"
+          autoComplete="new-password"
+          maxLength={PASSWORD_MAX_LENGTH}
+          editable={!submitting}
+        />
+        <TextField
+          label="Confirm New Password"
+          password
+          value={confirm}
+          onChangeText={setConfirm}
+          autoCapitalize="none"
+          textContentType="newPassword"
+          autoComplete="new-password"
+          maxLength={PASSWORD_MAX_LENGTH}
+          editable={!submitting}
+          onSubmitEditing={submit}
+        />
 
-      <TextField
-        label="Temporary Password"
-        password
-        value={current}
-        onChangeText={setCurrent}
-        autoCapitalize="none"
-        textContentType="password"
-        autoComplete="current-password"
-        maxLength={PASSWORD_MAX_LENGTH}
-        editable={!submitting}
-      />
-      <TextField
-        label="New Password"
-        password
-        value={next}
-        onChangeText={setNext}
-        autoCapitalize="none"
-        textContentType="newPassword"
-        autoComplete="new-password"
-        maxLength={PASSWORD_MAX_LENGTH}
-        editable={!submitting}
-      />
-      <TextField
-        label="Confirm New Password"
-        password
-        value={confirm}
-        onChangeText={setConfirm}
-        autoCapitalize="none"
-        textContentType="newPassword"
-        autoComplete="new-password"
-        maxLength={PASSWORD_MAX_LENGTH}
-        editable={!submitting}
-        onSubmitEditing={submit}
-      />
+        <View style={styles.checklist} accessibilityLabel="Password requirements">
+          {requirements.map((r) => (
+            <View key={r.label} style={styles.requirement} accessibilityState={{ checked: r.met }}>
+              <Ionicons
+                name={r.met ? "checkmark-circle" : "ellipse-outline"}
+                size={20}
+                color={r.met ? colors.status.success.fg : colors.textMuted}
+              />
+              <Text style={[styles.requirementText, r.met && styles.requirementMet]}>{r.label}</Text>
+            </View>
+          ))}
+        </View>
 
-      <View style={styles.checklist} accessibilityLabel="Password requirements">
-        {requirements.map((r) => (
-          <View key={r.label} style={styles.requirement} accessibilityState={{ checked: r.met }}>
-            <Ionicons
-              name={r.met ? "checkmark-circle" : "ellipse-outline"}
-              size={22}
-              color={r.met ? colors.success : colors.textMuted}
-            />
-            <Text style={[styles.requirementText, r.met && styles.requirementMet]}>{r.label}</Text>
-          </View>
-        ))}
-      </View>
-    </FormScreen>
+        <Button label="Update Password" trailingIcon="arrow-forward" onPress={submit} disabled={!valid} loading={submitting} />
+        <Button label="Sign out" variant="link" onPress={() => void actions.logout()} disabled={submitting} />
+      </AuthCard>
+    </AuthScreen>
   );
 }
 
 const styles = StyleSheet.create({
-  header: { gap: spacing.xs, paddingTop: spacing.md },
-  title: { ...typography.title, color: colors.text },
-  body: { ...typography.body, color: colors.textMuted },
-  checklist: { gap: spacing.xs },
+  checklist: {
+    gap: spacing.xs,
+    padding: spacing.sm,
+    borderRadius: radii.md,
+    backgroundColor: colors.surfaceTint,
+  },
   requirement: { flexDirection: "row", alignItems: "center", gap: spacing.xs },
-  requirementText: { ...typography.body, color: colors.textMuted },
-  requirementMet: { color: colors.success, fontWeight: "600" },
+  requirementText: { ...typography.caption, color: colors.textSecondary, flex: 1 },
+  requirementMet: { color: colors.status.success.fg, fontWeight: "600" },
 });

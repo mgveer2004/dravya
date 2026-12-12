@@ -19,7 +19,7 @@ import { useToast } from "./toast";
 const PAGE_SIZE = 50;
 
 /** Alerts tab (MR and ASM): own notifications, unread first-class, pull-to-refresh, tap to mark read. */
-export function NotificationsView({ showBack = false }: { showBack?: boolean } = {}) {
+export function NotificationsView({ showBack = false, title = "Alerts" }: { showBack?: boolean; title?: string } = {}) {
   const router = useRouter();
   const toast = useToast();
   const userId = useUserId();
@@ -84,7 +84,7 @@ export function NotificationsView({ showBack = false }: { showBack?: boolean } =
           </Pressable>
         ) : null}
         <Text style={styles.title} accessibilityRole="header">
-          Alerts
+          {title}
         </Text>
         {unreadTotal > 0 ? <Badge label={`${unreadTotal} unread`} tone="danger" /> : null}
       </View>
@@ -147,20 +147,20 @@ const styles = StyleSheet.create({
   backButton: { width: touchTarget.min, height: touchTarget.min, alignItems: "center", justifyContent: "center", marginLeft: -spacing.xs },
   safe: { flex: 1, backgroundColor: colors.background },
   titleBar: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingHorizontal: spacing.md, paddingVertical: spacing.sm, minHeight: touchTarget.min },
-  title: { ...typography.title, color: colors.text, flex: 1 },
+  title: { ...typography.display, color: colors.text, flex: 1 },
   list: { padding: spacing.md, gap: spacing.sm, flexGrow: 1 },
   listHeader: { gap: spacing.sm },
   spinner: { marginTop: spacing.xl },
   row: { backgroundColor: colors.surface, borderRadius: radii.lg, borderWidth: 1, borderColor: colors.border, padding: spacing.md, gap: spacing.xs, minHeight: touchTarget.comfortable },
-  rowUnread: { backgroundColor: colors.brandTint, borderColor: colors.brand, borderLeftWidth: 5 },
+  rowUnread: { backgroundColor: colors.surfaceTint, borderColor: colors.goldBorder },
   rowPressed: { opacity: 0.85 },
   rowTop: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: spacing.xs },
   rowTopRight: { flexDirection: "row", alignItems: "center", gap: spacing.xs },
   time: { ...typography.caption, color: colors.textMuted },
-  dot: { width: 10, height: 10, borderRadius: 5, backgroundColor: colors.danger },
+  dot: { width: 8, height: 8, borderRadius: 4, backgroundColor: colors.status.error.fg },
   rowTitle: { ...typography.bodyStrong, color: colors.text },
-  rowTitleUnread: { fontWeight: "800" },
-  rowBody: { ...typography.body, color: colors.textMuted },
+  rowTitleUnread: { fontWeight: "700" },
+  rowBody: { ...typography.body, color: colors.textSecondary },
   empty: { alignItems: "center", gap: spacing.xs, paddingVertical: spacing.xxl },
   emptyTitle: { ...typography.heading, color: colors.text },
   emptyBody: { ...typography.body, color: colors.textMuted, textAlign: "center", maxWidth: 320 },

@@ -179,6 +179,29 @@ describe("morning prefetch engine", () => {
     await assert.rejects(failingWith(403, "FORBIDDEN").run({ userId: USER_ID }), (err) => err instanceof ApiError && err.status === 403);
   });
 
+  it("treats a 404 on the route list as a successful, empty route (online, nothing published)", async () => {
+    const { db } = await setup();
+    const engine = createMorningPrefetch({
+      getDb: async () => db,
+      endpoints: {
+        getRoutes: async () => {
+          throw new ApiError(404, "NOT_FOUND");
+        },
+        getProductsPage: async () => ({ items: [], nextCursor: null }),
+        getMyTerritories: async () => {
+          throw new ApiError(404, "NOT_FOUND");
+        },
+        getDoctorDetail: async () => detail(),
+        getChemistDetail: async () => detail(),
+      },
+      now: () => NOW,
+    });
+
+    const result = await engine.run({ userId: USER_ID, force: true });
+    assert.equal(result.status, "SYNCED_TODAY");
+    assert.deepEqual(result.payload?.route_plans, []);
+  });
+
   it("concurrent triggers share one download", async () => {
     const { engine, calls } = await setup();
     const [a, b, c] = await Promise.all([engine.run({ userId: USER_ID }), engine.run({ userId: USER_ID }), engine.run({ userId: USER_ID })]);

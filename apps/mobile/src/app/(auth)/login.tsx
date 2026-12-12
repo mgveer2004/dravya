@@ -2,16 +2,15 @@ import { useEffect, useRef, useState } from "react";
 import { Modal, StyleSheet, Text, View, type TextInputInstance } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { AccountSuspendedError, ApiError, NetworkError, ResponseContractError, SessionExpiredError } from "../../api/errors";
+import { AuthCard, AuthScreen } from "../../components/auth-screen";
 import { Banner } from "../../components/banner";
-import { BrandHeader } from "../../components/brand";
 import { Button } from "../../components/button";
 import { Checkbox } from "../../components/checkbox";
-import { FormScreen } from "../../components/form-screen";
 import { TextField } from "../../components/text-field";
 import { apiConfig, vault } from "../../services/runtime";
 import { useSession } from "../../session/session-context";
 import type { LoginBanner } from "../../session/session-store";
-import { colors, radii, spacing, typography } from "../../theme/tokens";
+import { colors, radii, shadows, spacing, typography } from "../../theme/tokens";
 
 type BannerContent = { tone: "danger" | "warning" | "info"; title: string; message: string };
 
@@ -103,18 +102,17 @@ export default function LoginScreen() {
   const sessionBanner = !error && state.banner ? SESSION_BANNERS[state.banner] : null;
 
   return (
-    <FormScreen>
-      <BrandHeader />
+    <AuthScreen footnote="Dravya Healthcare • Internal Field Management System">
+      <AuthCard>
+        {apiConfig.configError ? (
+          <Banner tone="danger" title="App configuration error" message="This build has no valid server address. Contact Dravya support." />
+        ) : null}
+        {error ? <Banner tone={error.tone} title={error.title} message={error.message} /> : null}
+        {sessionBanner ? <Banner tone={sessionBanner.tone} title={sessionBanner.title} message={sessionBanner.message} /> : null}
 
-      {apiConfig.configError ? (
-        <Banner tone="danger" title="App configuration error" message="This build has no valid server address. Contact Dravya support." />
-      ) : null}
-      {error ? <Banner tone={error.tone} title={error.title} message={error.message} /> : null}
-      {sessionBanner ? <Banner tone={sessionBanner.tone} title={sessionBanner.title} message={sessionBanner.message} /> : null}
-
-      <View style={styles.form}>
+        <View style={styles.form}>
         <TextField
-          label="Email or Employee Code"
+          label="Employee Code or Work Email"
           value={identifier}
           onChangeText={setIdentifier}
           autoCapitalize="none"
@@ -122,7 +120,7 @@ export default function LoginScreen() {
           keyboardType="email-address"
           textContentType="username"
           returnKeyType="next"
-          placeholder="name@company.com"
+          placeholder="EMP-0000 or name@company.com"
           editable={!submitting}
           onSubmitEditing={() => passwordRef.current?.focus()}
           maxLength={254}
@@ -142,12 +140,19 @@ export default function LoginScreen() {
           maxLength={128}
         />
         <Checkbox checked={rememberMe} onChange={setRememberMe} label="Remember me" disabled={submitting} />
-        <Button label={submitting ? "Signing in…" : "Sign In"} onPress={submit} disabled={!canSubmit} loading={submitting} />
+        <Button
+          label={submitting ? "Signing in…" : "Sign In"}
+          trailingIcon={submitting ? undefined : "arrow-forward"}
+          onPress={submit}
+          disabled={!canSubmit}
+          loading={submitting}
+        />
         <Button label="Forgot password?" variant="link" onPress={() => setForgotOpen(true)} disabled={submitting} />
-      </View>
+        </View>
+      </AuthCard>
 
       <ForgotPasswordModal visible={forgotOpen} onClose={() => setForgotOpen(false)} />
-    </FormScreen>
+    </AuthScreen>
   );
 }
 
@@ -180,16 +185,17 @@ function ForgotPasswordModal({ visible, onClose }: { visible: boolean; onClose: 
 
 const styles = StyleSheet.create({
   form: { gap: spacing.md },
-  backdrop: { flex: 1, justifyContent: "flex-end", backgroundColor: colors.overlay },
+  backdrop: { flex: 1, justifyContent: "flex-end", backgroundColor: colors.scrim },
   sheet: {
     backgroundColor: colors.surface,
-    borderTopLeftRadius: radii.lg,
-    borderTopRightRadius: radii.lg,
+    borderTopLeftRadius: radii.xl,
+    borderTopRightRadius: radii.xl,
     padding: spacing.lg,
     gap: spacing.md,
+    ...shadows.modal,
   },
   sheetTitle: { ...typography.title, color: colors.text },
-  sheetBody: { ...typography.body, color: colors.textMuted },
+  sheetBody: { ...typography.body, color: colors.textSecondary },
   steps: { gap: spacing.xs },
   step: { ...typography.body, color: colors.text },
 });

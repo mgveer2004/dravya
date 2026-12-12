@@ -7,6 +7,7 @@ import { parseInput } from "../http/errors.ts";
 import type { RouteSpec } from "../http/routes.ts";
 import { authOf } from "../middleware/require-auth.ts";
 import { perUserRateLimiter, type Limit } from "../middleware/rate-limit.ts";
+import { LINK_TIER_ORDER_SQL } from "./entity-links.ts";
 import { istToday, KPI_AGGREGATES, targetsSelect } from "./reports.ts";
 
 export type ExportDeps = {
@@ -62,18 +63,20 @@ const TERRITORY_COLUMNS = `
 const ENTITIES_SQL = `
   (SELECT 'DOCTOR'::text AS entity_type, x.id, x.code, x.full_name AS name, x.specialty, x.category::text AS category,
           x.facility_type::text AS facility_type, NULL::text AS customer_status, NULL::timestamptz AS converted_to_existing_at,
-          (SELECT string_agg(c.name, '; ' ORDER BY c.name, c.id) FROM public.chemists AS c
-            WHERE c.linked_doctor_id = x.id AND c.status::text <> 'REJECTED') AS linked_names,
+          (SELECT string_agg(c.name, '; ' ORDER BY ${LINK_TIER_ORDER_SQL("l.link_tier")}, c.name, c.id)
+            FROM public.doctor_chemist_links AS l JOIN public.chemists AS c ON c.id = l.chemist_id
+            WHERE l.doctor_id = x.id AND l.status <> 'REJECTED' AND c.status::text <> 'REJECTED') AS linked_names,
           ${TERRITORY_COLUMNS}, x.status::text AS approval_status, x.total_visit_count
    FROM public.doctors AS x ${TERRITORY_JOINS}
    WHERE $1::text IS NULL OR ('DOCTOR'::text, x.id) > ($1::text, $2::uuid)
    ORDER BY x.id ASC LIMIT $3)
   UNION ALL
   (SELECT 'CHEMIST'::text, x.id, x.code, x.name, NULL::text, NULL::text, NULL::text, x.customer_status, x.converted_to_existing_at,
-          ld.full_name AS linked_names,
+          (SELECT string_agg(ld.full_name, '; ' ORDER BY ${LINK_TIER_ORDER_SQL("l.link_tier")}, ld.full_name, ld.id)
+            FROM public.doctor_chemist_links AS l JOIN public.doctors AS ld ON ld.id = l.doctor_id
+            WHERE l.chemist_id = x.id AND l.status <> 'REJECTED' AND ld.status::text <> 'REJECTED') AS linked_names,
           ${TERRITORY_COLUMNS}, x.status::text, x.total_visit_count
    FROM public.chemists AS x ${TERRITORY_JOINS}
-   LEFT JOIN public.doctors AS ld ON ld.id = x.linked_doctor_id
    WHERE $1::text IS NULL OR ('CHEMIST'::text, x.id) > ($1::text, $2::uuid)
    ORDER BY x.id ASC LIMIT $3)
   ORDER BY entity_type ASC, id ASC LIMIT $3`;

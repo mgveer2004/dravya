@@ -8,18 +8,18 @@ type IconName = keyof typeof Ionicons.glyphMap;
 /** Outdoor-readable bottom bar: solid surface, strong top border, large labels and >= 48 dp targets. */
 export const TAB_BAR_SCREEN_OPTIONS: TabsScreenOptions = {
   headerShown: false,
-  tabBarActiveTintColor: colors.brand,
+  tabBarActiveTintColor: colors.goldText,
   tabBarInactiveTintColor: colors.textMuted,
   tabBarHideOnKeyboard: true,
-  tabBarLabelStyle: { fontSize: 13, fontWeight: "700" },
+  tabBarLabelStyle: { fontSize: 12, fontWeight: "600" },
   tabBarItemStyle: { minHeight: touchTarget.min, paddingVertical: spacing.xxs },
   tabBarStyle: {
     backgroundColor: colors.surface,
-    borderTopWidth: 2,
-    borderTopColor: colors.border,
+    borderTopWidth: 1,
+    borderTopColor: colors.borderTabBar,
     minHeight: 64,
   },
-  tabBarBadgeStyle: { backgroundColor: colors.danger, color: colors.onBrand, fontWeight: "800" },
+  tabBarBadgeStyle: { backgroundColor: colors.status.error.fg, color: colors.textInverse, fontWeight: "700" },
 };
 
 /** Filled icon while active, outline otherwise, so the active tab is not signalled by colour alone. */

@@ -20,6 +20,15 @@ export function getCurrentIstDateString(now: Date = new Date()): string {
   return istWallClock(now).toISOString().slice(0, 10);
 }
 
+/** `YYYY-MM-DD` shifted by `days` (negative allowed). Pure calendar arithmetic; returns the input when malformed. */
+export function addIstDays(istDate: string, days: number): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(istDate);
+  if (!match) return istDate;
+  const [, year, month, day] = match;
+  const shifted = new Date(Date.UTC(Number(year), Number(month) - 1, Number(day) + days));
+  return Number.isNaN(shifted.getTime()) ? istDate : shifted.toISOString().slice(0, 10);
+}
+
 /** First day of the IST month containing `now`, as `YYYY-MM-01`. */
 export function getIstMonthStartString(now: Date = new Date()): string {
   return `${getCurrentIstDateString(now).slice(0, 7)}-01`;

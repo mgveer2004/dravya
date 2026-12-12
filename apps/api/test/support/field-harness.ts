@@ -10,7 +10,9 @@ import { hashPassword } from "../../src/auth/password.ts";
 import { createSessions, type Sessions } from "../../src/db/session.ts";
 import type { ExportGate } from "../../src/exports/csv-stream.ts";
 import type { DbClient } from "../../src/db/types.ts";
+import { logger } from "../../src/logger.ts";
 import { createLiveHub, type LiveHub } from "../../src/realtime/live-hub.ts";
+import { createPushService, type PushMessage, type PushSender, type PushService } from "../../src/services/push.ts";
 import { attachWebSocketServer, type RealtimeServer } from "../../src/ws.ts";
 import { createTestDatabase, type TestDatabase } from "./pglite.ts";
 
@@ -47,6 +49,9 @@ export type Harness = {
   sessions: Sessions;
   jwt: JwtService;
   hub: LiveHub;
+  /** Post-commit push dispatcher; `pushes` records every message handed to the (fake) Expo sender. */
+  push: PushService;
+  pushes: PushMessage[];
   server: Server;
   port: number;
   realtime: RealtimeServer | undefined;
@@ -81,16 +86,29 @@ export type Harness = {
  * Hierarchy: CEO > SM > RBM1 > ASM1 > MR1, MR2, MR4; RBM1 > ASM2 > MR3; RBM2 (no team). Nothing here can reach Supabase.
  */
 export async function createFieldHarness(
-  options: { websocket?: boolean; exportLimit?: { limit: number; windowMs: number }; exportGate?: ExportGate } = {},
+  options: {
+    websocket?: boolean;
+    exportLimit?: { limit: number; windowMs: number };
+    exportGate?: ExportGate;
+    /** Replaces the default recording sender (which never touches the network). */
+    pushSender?: PushSender;
+  } = {},
 ): Promise<Harness> {
   const database = await createTestDatabase();
   const sessions = createSessions({ request: database.db, admin: database.db });
   const jwt = createJwtService("t".repeat(64));
   const hub = createLiveHub({ sessions });
+  const pushes: PushMessage[] = [];
+  const recordingSender: PushSender = async (message) => {
+    pushes.push(message);
+    return `ticket-${pushes.length}`;
+  };
+  const push = createPushService({ sessions, logger, send: options.pushSender ?? recordingSender });
   const server = createApp({
     sessions,
     jwt,
     liveHub: hub,
+    push,
     email: { mode: "dev_noop", sendWelcomeEmail: async () => ({ sent: false, mode: "dev_noop" }) },
     readiness: { isReady: () => true },
     config: { webOrigin: WEB_ORIGIN, appLoginUrl: `${WEB_ORIGIN}/login` },
@@ -214,6 +232,7 @@ export async function createFieldHarness(
 
   const close = async () => {
     await realtime?.close();
+    await push.settle();
     hub.close();
     server.close();
     await database.close();
@@ -310,7 +329,7 @@ export async function createFieldHarness(
     route.MR4_TODAY = await seedRoute("MR4", "ASM1", today);
 
     return {
-      database, sessions, jwt, hub, server, port, realtime, users, ids, ent, route, today,
+      database, sessions, jwt, hub, push, pushes, server, port, realtime, users, ids, ent, route, today,
       owner, uid, tokenOf, call, ok, fails, as, dbRejects, setStatus, targetOf, sync, close,
     };
   } catch (err) {

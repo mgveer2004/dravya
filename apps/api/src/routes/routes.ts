@@ -25,6 +25,7 @@ import { logger } from "../logger.ts";
 import { authOf } from "../middleware/require-auth.ts";
 import { readPublication } from "../realtime/queries.ts";
 import { newEffects, type LivePublication, type LivePublisher } from "../realtime/types.ts";
+import { LINK_TIER_ORDER_SQL } from "./entity-links.ts";
 import { autoDivertOpenTargets } from "./sync.ts";
 import { lockKey, toPage, translateDbError, uuidCursor } from "./territory-common.ts";
 
@@ -140,6 +141,7 @@ type TargetRow = {
   q_questions: unknown;
   q_created_at: Date | string | null;
   q_submitted_at: Date | string | null;
+  link_tier: string | null;
 };
 
 /** Explicit projection (no SELECT *): only fields the planner, dashboards and the mobile cache need. */
@@ -170,7 +172,8 @@ const TARGET_SELECT = `
          COALESCE(d.total_visit_count, c.total_visit_count) AS total_visit_count,
          q.id AS q_id, q.visit_number AS q_visit_number, q.source_type::text AS q_source_type,
          q.status::text AS q_status, q.questions_snapshot AS q_questions,
-         q.created_at AS q_created_at, q.submitted_at AS q_submitted_at
+         q.created_at AS q_created_at, q.submitted_at AS q_submitted_at,
+         lt.link_tier
   FROM public.route_stop_targets AS t
   LEFT JOIN public.doctors AS d ON d.id = t.doctor_id
   LEFT JOIN public.chemists AS c ON c.id = t.chemist_id
@@ -178,8 +181,19 @@ const TARGET_SELECT = `
     ON q.route_plan_stop_id = t.route_plan_stop_id
    AND q.doctor_id IS NOT DISTINCT FROM t.doctor_id
    AND q.chemist_id IS NOT DISTINCT FROM t.chemist_id
+  -- A linked chemist rides on its doctor's stop: its tier comes from the ACTIVE doctor_chemist_links row to a
+  -- doctor of the same stop (best tier when the stop holds several doctors).
+  LEFT JOIN LATERAL (
+    SELECT l.link_tier
+    FROM public.doctor_chemist_links AS l
+    JOIN public.route_stop_targets AS dt
+      ON dt.route_plan_stop_id = t.route_plan_stop_id AND dt.doctor_id = l.doctor_id
+    WHERE t.is_linked_chemist AND l.chemist_id = t.chemist_id AND l.status = 'ACTIVE'
+    ORDER BY ${LINK_TIER_ORDER_SQL("l.link_tier")}
+    LIMIT 1
+  ) AS lt ON true
   WHERE t.route_plan_stop_id = ANY($1::uuid[])
-  ORDER BY t.route_plan_stop_id, (t.target_type = 'DOCTOR') DESC, t.created_at, t.id`;
+  ORDER BY t.route_plan_stop_id, (t.target_type = 'DOCTOR') DESC, ${LINK_TIER_ORDER_SQL("lt.link_tier")}, t.created_at, t.id`;
 
 /**
  * The "joint visit with ASM today" day flag is shown to the MR (so they can meet up), the owning ASM and the
@@ -194,6 +208,7 @@ const toTargetDto = (row: TargetRow) => ({
   doctor_id: row.doctor_id,
   chemist_id: row.chemist_id,
   is_linked_chemist: row.is_linked_chemist,
+  link_tier: row.link_tier,
   status: row.status,
   finished_at: row.finished_at,
   name: row.name,
