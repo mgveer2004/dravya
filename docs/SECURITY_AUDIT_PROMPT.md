@@ -29,7 +29,7 @@
 
 ### 02. Authorization, RBAC, IDOR Prevention & Forced RLS (OWASP API1 & API5)
 - Verify every Express route is registered through the mandatory default-deny role allow-list wrapper (`MR`, `ASM`, `RBM`, `SENIOR_MANAGER`, `CEO`) and that unwrapped routes throw at boot.
-- Check every endpoint accepting resource IDs (`doctor_id`, `chemist_id`, `visit_id`, `mr_user_id`, `route_plan_stop_id`, `sales_entry_id`) for IDOR: confirm caller jurisdiction is enforced against `user_hierarchy_closure` and `micro_area_assignments` by both Express RBAC and PostgreSQL RLS.
+- Check every endpoint accepting resource IDs (`doctor_id`, `chemist_id`, `visit_id`, `mr_user_id`, `route_plan_stop_id`, `sales_entry_id`) for IDOR: confirm caller jurisdiction is enforced against `user_hierarchy_closure` and `area_assignments` by both Express RBAC and PostgreSQL RLS.
 - Verify `ENABLE ROW LEVEL SECURITY` and `FORCE ROW LEVEL SECURITY` exist on **every** table, raw `pg.Pool` instances are never exported outside `withSession(user, fn)`, and `app.begin_session($1, $2)` binds signed session context strictly via transaction-local `set_config(..., true)` (never session-level `SET`).
 - Verify only the four constrained DB roles (`app_request`, `app_import_matcher`, `app_reporting`, `app_admin`) are used—zero `BYPASSRLS`, zero `SUPERUSER`, zero table ownership—and confirm `service_role` never touches the request path (confined solely to the Supabase Admin invite/reset email module). Confirm PostgREST, Supabase Realtime, `anon`, and `authenticated` remain disabled.
 

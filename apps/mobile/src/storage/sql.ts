@@ -15,3 +15,14 @@ export type ClosableSqlDatabase = SqlDatabase & {
   readonly databasePath: string;
   closeAsync(): Promise<void>;
 };
+
+export async function inTransaction(db: SqlDatabase, work: () => Promise<void>): Promise<void> {
+  await db.execAsync("BEGIN IMMEDIATE");
+  try {
+    await work();
+    await db.execAsync("COMMIT");
+  } catch (err) {
+    await db.execAsync("ROLLBACK").catch(() => undefined);
+    throw err;
+  }
+}

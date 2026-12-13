@@ -108,7 +108,7 @@ Geographic location and business details are separate. Every doctor and every ch
 | 4 · Pin | Front Door / Main Gate, live GPS lock with read-only map preview, landmark / street address, nearby-duplicate warning | Live GPS lock with read-only map preview, landmark / street address, nearby-duplicate warning |
 | 5 · Links | Nearby chemists (hidden for a Dispensing Doctor) | Nearby doctors |
 
-* DPDP processing consent is mandatory before **Submit for Approval**. WhatsApp medical updates consent is optional.
+* DPDP processing consent is mandatory before **Submit for Approval**. This is the single mandatory consent checkbox on Add Doctor and Add Chemist.
 * A draft auto-saves (600ms after the last edit, on leaving, or with **Save Draft**). A draft never stores GPS coordinates or consent ticks.
 * The final save requires a pin dropped while the person is standing at the place.
 
@@ -180,7 +180,7 @@ Every chemist also carries a customer lifecycle status:
 
 ### Dispensing Doctors
 
-A doctor marked **Dispensing Doctor = Yes** dispenses medicines from the clinic and has **zero linked chemists**. The form hides the chemist links, the server rejects any link to that doctor, and the doctor gets the optional Shelf Stock Check (Section B). A doctor with no linked chemist at all is treated the same way.
+A doctor marked **Dispensing Doctor = Yes** dispenses medicines from the clinic and has **zero linked chemists**. Add Doctor hides the chemist links when Dispensing Doctor = Yes during initial creation. After creation, an MR can still request a `+ Link` on an `ACTIVE` Dispensing Doctor's profile (and from Add Chemist / Chemist Profile); when the direct ASM approves that link, the server automatically sets `is_dispensing = false` in the same transaction. The doctor gets the optional Shelf Stock Check (Section B). A doctor with no linked chemist at all is treated the same way.
 
 ### Linking
 

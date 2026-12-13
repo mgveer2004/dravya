@@ -103,6 +103,17 @@ export const MIGRATIONS: readonly string[] = [
   CREATE INDEX IF NOT EXISTS local_outbox_queue_event_type_idx
     ON local_outbox_queue (event_type, sync_status, created_at);
   `,
+  // v4 (Step 4.4): the Live Route Tracker's active state (armed stop, doorstep clocks, watermarks), one row per user,
+  // so an app kill or reboot resumes mid-stop. Mutable and overwritten on every tracker step.
+  `
+  CREATE TABLE IF NOT EXISTS tracker_state (
+    user_id TEXT PRIMARY KEY NOT NULL,
+    route_plan_id TEXT NOT NULL,
+    state_version INTEGER NOT NULL,
+    state_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  `,
 ];
 
 export async function getUserVersion(db: SqlDatabase): Promise<number> {

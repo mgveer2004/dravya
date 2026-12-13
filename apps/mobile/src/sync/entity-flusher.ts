@@ -10,7 +10,7 @@ import {
   retryEntityLater,
   type QueuedConsent,
 } from "../storage/entity-outbox";
-import type { SqlDatabase } from "../storage/sql";
+import { inTransaction, type SqlDatabase } from "../storage/sql";
 
 /**
  * Replays queued Add Doctor / Add Chemist submissions to POST /api/doctors and POST /api/chemists, oldest first, one
@@ -38,17 +38,6 @@ const MAX_ROWS_PER_FLUSH = 20;
 /** 4xx the server will answer the same way forever (validation, duplicates, scope). 401 / 408 / 429 are not final. */
 export const isFinalRejection = (err: unknown): err is ApiError =>
   err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 401 && err.status !== 408 && err.status !== 429;
-
-async function inTransaction(db: SqlDatabase, work: () => Promise<void>): Promise<void> {
-  await db.execAsync("BEGIN IMMEDIATE");
-  try {
-    await work();
-    await db.execAsync("COMMIT");
-  } catch (err) {
-    await db.execAsync("ROLLBACK").catch(() => undefined);
-    throw err;
-  }
-}
 
 export async function flushEntityOutbox(db: SqlDatabase, deps: EntityFlushDeps, signal: AbortSignal): Promise<EntityFlushResult> {
   const now = deps.now ?? (() => new Date());

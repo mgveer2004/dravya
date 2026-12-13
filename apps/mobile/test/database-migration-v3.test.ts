@@ -25,8 +25,8 @@ describe("SQLCipher migration v3 (cached_directory_snapshots, entity outbox inde
     await db.execAsync("PRAGMA user_version = 2");
     await enqueueOutboxItem(db, outboxFixture(1), { newUuid, now: () => new Date("2026-12-10T05:00:00.000Z") });
 
-    assert.equal(await runMigrations(db), 3);
-    assert.equal(await getUserVersion(db), 3);
+    assert.equal(await runMigrations(db), MIGRATIONS.length);
+    assert.equal(await getUserVersion(db), MIGRATIONS.length);
 
     const objects = await db.getAllAsync<{ name: string }>("SELECT name FROM sqlite_master WHERE type IN ('table', 'index') ORDER BY name", []);
     const names = objects.map((row) => row.name);

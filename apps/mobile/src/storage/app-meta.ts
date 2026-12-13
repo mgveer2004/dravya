@@ -38,6 +38,14 @@ export const APP_META = {
   /** User whose data this database holds; a different user signing in on the handset gets a fresh database. */
   ownerUserId: { key: "owner_user_id", schema: z.uuid() },
   batteryGuideCompleted: { key: "battery_guide_completed", schema: z.boolean() },
+  /** Last GET /api/tracking-settings (system_settings key → value), read by the Live Route Tracker offline. */
+  trackingSettings: {
+    key: "tracking_settings",
+    schema: z.strictObject({
+      values: z.record(z.string().min(1).max(64), z.json()),
+      fetched_at: z.iso.datetime({ offset: true }),
+    }),
+  },
   /** Employee DPDP shift-location notice acknowledgement (see src/session/dpdp-notice.ts). */
   dpdpNoticeAcceptance: {
     key: "dpdp_notice_acceptance",
