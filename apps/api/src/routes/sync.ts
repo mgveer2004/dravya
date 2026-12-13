@@ -23,8 +23,11 @@ import { authOf } from "../middleware/require-auth.ts";
 import { perUserRateLimiter, type Limit } from "../middleware/rate-limit.ts";
 import { readPublication } from "../realtime/queries.ts";
 import { markEffects, newEffects, restoreEffects, type FieldEffects, type LivePublisher } from "../realtime/types.ts";
+import { notifyAdHocStop } from "./ad-hoc-notify.ts";
+import { canClose, closeTarget, EMPTY_FIELDS, loadTarget, visitExists, type TargetRow, type VisitFields } from "./field-closing.ts";
+import { FieldReject, failureOf, haversineMeters } from "./field-common.ts";
 import { answerJointCard } from "./joint-visits.ts";
-import { createJointCardsForStop, FieldReject, failureOf, haversineMeters, refreshStops } from "./field-common.ts";
+import { addAdHocStopForMr, endRouteForMr, RouteDayError, type RouteDayErrorCode } from "./route-day.ts";
 
 /** POST /api/sync/batch budget per user (security standard: 30 req / min). */
 export const SYNC_BATCH_LIMIT: Limit = { limit: 30, windowMs: 60_000 };
@@ -48,134 +51,6 @@ const ALLOWED_ROLES: Partial<Record<SyncItem["event_type"], readonly Role[]>> = 
   DLP_INCIDENT: ["MR", "ASM"],
   CONSENT_RECORD: ["MR", "ASM"],
 };
-
-/* -------------------------------------------------------------------------- */
-/* Shared lookups                                                             */
-/* -------------------------------------------------------------------------- */
-
-type TargetRow = {
-  id: string;
-  route_plan_stop_id: string;
-  route_plan_id: string;
-  target_type: "DOCTOR" | "CHEMIST";
-  doctor_id: string | null;
-  chemist_id: string | null;
-  status: string;
-  origin: string;
-  pin_latitude: number | null;
-  pin_longitude: number | null;
-  linked_chemists: number;
-};
-
-/** The caller's own target, locked for the rest of the item. Anything else is "not found" (no oracle). */
-async function loadTarget(client: DbClient, targetId: string, mrUserId: string): Promise<TargetRow | null> {
-  const { rows } = await client.query<TargetRow>(
-    `SELECT t.id, t.route_plan_stop_id, s.route_plan_id, t.target_type::text AS target_type, t.doctor_id, t.chemist_id,
-            t.status::text AS status, s.origin::text AS origin,
-            COALESCE(d.latitude, c.latitude) AS pin_latitude, COALESCE(d.longitude, c.longitude) AS pin_longitude,
-            (SELECT count(*)::int FROM public.doctor_chemist_links AS lnk
-              JOIN public.chemists AS lc ON lc.id = lnk.chemist_id
-              WHERE lnk.doctor_id = t.doctor_id AND lnk.status <> 'REJECTED' AND lc.status::text <> 'REJECTED') AS linked_chemists
-     FROM public.route_stop_targets AS t
-     JOIN public.route_plan_stops AS s ON s.id = t.route_plan_stop_id
-     JOIN public.route_plans AS p ON p.id = s.route_plan_id
-     LEFT JOIN public.doctors AS d ON d.id = t.doctor_id
-     LEFT JOIN public.chemists AS c ON c.id = t.chemist_id
-     WHERE t.id = $1 AND p.mr_user_id = $2
-     FOR UPDATE OF t`,
-    [targetId, mrUserId],
-  );
-  return rows[0] ?? null;
-}
-
-async function visitExists(client: DbClient, clientUuid: string): Promise<boolean> {
-  const { rows } = await client.query("SELECT 1 FROM public.visits WHERE client_uuid = $1", [clientUuid]);
-  return rows.length > 0;
-}
-
-/* -------------------------------------------------------------------------- */
-/* Closing a target (visit insert + target / stop roll-up + joint card)       */
-/* -------------------------------------------------------------------------- */
-
-type VisitFields = {
-  status: "ON_SITE" | "SUBMITTED_VIA_WATERMARK" | "DID_NOT_MEET" | "MR_DIVERTED" | "LEFT_WITHOUT_SUBMIT" | "EOD_AUTO_DIVERT";
-  met: boolean | null;
-  didNotMeetReason: string | null;
-  divertReason: string | null;
-  arrivedAt: string | null;
-  dwellCompletedAt: string | null;
-  timeOnSiteSeconds: number | null;
-  sniper: { latitude: number; longitude: number; accuracy_meters: number; distance_meters: number | null } | null;
-  watermark: { latitude: number; longitude: number; accuracy_meters: number; captured_at: string } | null;
-  pobLines: unknown;
-};
-
-const EMPTY_FIELDS: Omit<VisitFields, "status"> = {
-  met: null,
-  didNotMeetReason: null,
-  divertReason: null,
-  arrivedAt: null,
-  dwellCompletedAt: null,
-  timeOnSiteSeconds: null,
-  sniper: null,
-  watermark: null,
-  pobLines: null,
-};
-
-/**
- * Inserts the target's single closing visit (idempotent on client_uuid), finishes the target, rolls the stop
- * status up and, on a Joint Visit Day, lets the stop's completed pins raise their bell card. Returns the new
- * visit id, or null when the visit already existed (a replay): then nothing else is touched.
- */
-async function closeTarget(
-  ctx: Ctx,
-  target: TargetRow,
-  clientUuid: string,
-  occurredAt: string,
-  fields: VisitFields,
-): Promise<string | null> {
-  const { client } = ctx;
-  const { rows } = await client.query<{ id: string }>(
-    `INSERT INTO public.visits
-       (client_uuid, mr_user_id, route_plan_id, route_plan_stop_id, route_stop_target_id, target_type, doctor_id,
-        chemist_id, status, met, did_not_meet_reason, divert_reason, arrived_at, dwell_completed_at, occurred_at,
-        time_on_site_seconds, sniper_latitude, sniper_longitude, sniper_accuracy_meters, sniper_distance_meters,
-        watermark_latitude, watermark_longitude, watermark_accuracy_meters, watermark_captured_at, pob_lines)
-     VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6::public.target_type, $7::uuid, $8::uuid,
-             $9::public.visit_status, $10::boolean, $11::text, $12::text, $13::timestamptz, $14::timestamptz,
-             $15::timestamptz, $16::integer, $17::double precision, $18::double precision, $19::real, $20::real,
-             $21::double precision, $22::double precision, $23::real, $24::timestamptz, $25::jsonb)
-     ON CONFLICT (client_uuid) DO NOTHING
-     RETURNING id`,
-    [
-      clientUuid, ctx.userId, target.route_plan_id, target.route_plan_stop_id, target.id, target.target_type,
-      target.doctor_id, target.chemist_id, fields.status, fields.met, fields.didNotMeetReason, fields.divertReason,
-      fields.arrivedAt, fields.dwellCompletedAt, occurredAt, fields.timeOnSiteSeconds,
-      fields.sniper?.latitude ?? null, fields.sniper?.longitude ?? null, fields.sniper?.accuracy_meters ?? null,
-      fields.sniper?.distance_meters ?? null,
-      fields.watermark?.latitude ?? null, fields.watermark?.longitude ?? null,
-      fields.watermark?.accuracy_meters ?? null, fields.watermark?.captured_at ?? null,
-      fields.pobLines === null ? null : JSON.stringify(fields.pobLines),
-    ],
-  );
-  const visitId = rows[0]?.id;
-  if (!visitId) return null;
-
-  await client.query(
-    `UPDATE public.route_stop_targets
-     SET status = $2::public.visit_status, finished_at = $3::timestamptz, updated_at = now()
-     WHERE id = $1 AND status = 'PLANNED'`,
-    [target.id, fields.status, occurredAt],
-  );
-  await refreshStops(client, [target.route_plan_stop_id], fields.arrivedAt);
-  ctx.effects.liveTouched = true; // a stop may have become ARRIVED / COMPLETED, which moves the AT_STOP tag
-  await createJointCardsForStop(
-    client,
-    { routePlanId: target.route_plan_id, stopId: target.route_plan_stop_id, mrUserId: ctx.userId },
-    (card) => ctx.effects.cards.push(card),
-  );
-  return visitId;
-}
 
 /* -------------------------------------------------------------------------- */
 /* VISIT_SUBMISSION                                                           */
@@ -204,7 +79,8 @@ async function handleVisitSubmission(ctx: Ctx, item: SyncItemOf<"VISIT_SUBMISSIO
 
   const target = await loadTarget(client, p.route_stop_target_id, ctx.userId);
   if (!target) throw new FieldReject("NOT_FOUND");
-  if (target.status !== "PLANNED") throw new FieldReject("TARGET_ALREADY_CLOSED");
+  // A PLANNED target, or the revisit of one the MR diverted earlier; every other outcome is final.
+  if (!canClose(target, p.status)) throw new FieldReject("TARGET_ALREADY_CLOSED");
 
   // Sniper Ping: the server recomputes the distance from the pin; a sharp fix far from the pin always blocks.
   let sniperDistance: number | null = p.sniper_fix?.distance_meters ?? null;
@@ -315,8 +191,9 @@ async function handleClosing(
 
   const target = await loadTarget(client, targetId, ctx.userId);
   if (!target) throw new FieldReject("NOT_FOUND");
-  if (target.status !== "PLANNED") {
-    // An end-of-day sweep over a target the MR already worked is simply a no-op.
+  // A revisited MR_DIVERTED target may still end LEFT_WITHOUT_SUBMIT; a second divert of it is refused.
+  if (!canClose(target, item.event_type)) {
+    // An end-of-day sweep over a target the MR already worked (or diverted) is simply a no-op.
     if (item.event_type === "EOD_AUTO_DIVERT") return ACCEPTED;
     throw new FieldReject("TARGET_ALREADY_CLOSED");
   }
@@ -345,35 +222,71 @@ async function handleClosing(
   return ACCEPTED;
 }
 
-/**
- * POST /api/routes/:id/end: closes every still-PLANNED target of the MR's route as EOD_AUTO_DIVERT (no Red Alert,
- * `total_visit_count` untouched). Server-generated client_uuids: End Route is one-way, so there is no replay.
- * Returns how many targets this call closed.
- */
-export async function autoDivertOpenTargets(
-  client: DbClient,
-  mrUserId: string,
-  routePlanId: string,
-  occurredAt: string,
-  effects: FieldEffects = newEffects(),
-): Promise<number> {
-  const { rows } = await client.query<{ id: string }>(
-    `SELECT t.id
-     FROM public.route_stop_targets AS t
-     JOIN public.route_plan_stops AS s ON s.id = t.route_plan_stop_id
-     WHERE s.route_plan_id = $1 AND t.status = 'PLANNED'
-     ORDER BY s.sequence, t.created_at, t.id`,
-    [routePlanId],
-  );
-  const ctx: Ctx = { client, userId: mrUserId, role: "MR", effects };
-  let closed = 0;
-  for (const row of rows) {
-    const target = await loadTarget(client, row.id, mrUserId);
-    if (!target || target.status !== "PLANNED") continue;
-    const visitId = await closeTarget(ctx, target, randomUUID(), occurredAt, { ...EMPTY_FIELDS, status: "EOD_AUTO_DIVERT" });
-    if (visitId !== null) closed += 1;
+/* -------------------------------------------------------------------------- */
+/* Route day: ad-hoc stop / End Route                                         */
+/* -------------------------------------------------------------------------- */
+
+const ROUTE_DAY_REJECTIONS: Readonly<Record<RouteDayErrorCode, SyncErrorCode>> = {
+  ROUTE_NOT_FOUND: "NOT_FOUND",
+  ROUTE_NOT_STARTED: "ROUTE_NOT_STARTED",
+  ROUTE_ALREADY_ENDED: "ROUTE_ALREADY_ENDED",
+  NAVIGATION_NOT_TODAY: "ROUTE_NOT_TODAY",
+  OCCURRED_AT_IN_FUTURE: "OCCURRED_AT_IN_FUTURE",
+  CLIENT_UUID_CONFLICT: "VALIDATION_FAILED",
+  TARGET_NOT_ACTIVE: "TARGET_NOT_ACTIVE",
+  QUESTION_BANK_INCOMPLETE: "QUESTION_BANK_INCOMPLETE",
+};
+
+/** Route-day failures become stable sync codes; database guard errors fall through to failureOf. */
+async function routeDay(fn: () => Promise<Outcome>): Promise<Outcome> {
+  try {
+    return await fn();
+  } catch (err) {
+    if (err instanceof RouteDayError) throw new FieldReject(ROUTE_DAY_REJECTIONS[err.code]);
+    throw err;
   }
-  return closed;
+}
+
+/**
+ * AD_HOC_STOP_ADDED: the offline twin of POST /api/routes/:id/ad-hoc-stops. The item's client_uuid is the stop's
+ * idempotency key, so a replay answers ACCEPTED without a second stop; the device-generated stop / target ids let
+ * later visit items reference the stop. The direct ASM is notified after COMMIT.
+ */
+function handleAdHocStop(ctx: Ctx, item: SyncItemOf<"AD_HOC_STOP_ADDED">): Promise<Outcome> {
+  const p = item.payload;
+  return routeDay(async () => {
+    const result = await addAdHocStopForMr(ctx.client, {
+      mrUserId: ctx.userId,
+      routePlanId: p.route_plan_id,
+      clientUuid: item.client_uuid,
+      stopId: p.route_plan_stop_id,
+      targets: p.targets,
+    });
+    if (result.created) {
+      ctx.effects.adHocStops.push({ routeId: p.route_plan_id, stopId: result.stopId });
+      ctx.effects.liveTouched = true;
+    }
+    return ACCEPTED;
+  });
+}
+
+/**
+ * ROUTE_ENDED: the offline twin of POST /api/routes/:id/end. Stores the MR's note, closes only still-PLANNED targets
+ * as EOD_AUTO_DIVERT (MR_DIVERTED and worked targets keep their outcome) and never raises a Red Alert. One-way, so
+ * a replay (or a late item after the 10 PM auto-close) changes nothing but a still-missing note.
+ */
+function handleRouteEnded(ctx: Ctx, item: SyncItemOf<"ROUTE_ENDED">): Promise<Outcome> {
+  const p = item.payload;
+  return routeDay(async () => {
+    await endRouteForMr(ctx.client, {
+      mrUserId: ctx.userId,
+      routePlanId: p.route_plan_id,
+      requestedAt: item.occurred_at,
+      eodNote: p.eod_note,
+      effects: ctx.effects,
+    });
+    return ACCEPTED;
+  });
 }
 
 /* -------------------------------------------------------------------------- */
@@ -541,6 +454,10 @@ function dispatch(ctx: Ctx, item: SyncItem): Promise<Outcome> {
     case "LOCATION_PING":
     case "LOCATION_HEARTBEAT":
       return handleLocation(ctx, item);
+    case "AD_HOC_STOP_ADDED":
+      return handleAdHocStop(ctx, item);
+    case "ROUTE_ENDED":
+      return handleRouteEnded(ctx, item);
   }
 }
 
@@ -614,6 +531,7 @@ export function syncRoutes(deps: SyncDeps): RouteSpec[] {
     if (deps.publisher && (publication || effects.cards.length > 0)) {
       deps.publisher.publish({ position: publication?.position, alerts: publication?.alerts ?? [], cards: effects.cards });
     }
+    for (const stop of effects.adHocStops) await notifyAdHocStop(sessions, { userId, role }, stop.routeId, stop.stopId);
     res.status(200).json({ results });
   };
 

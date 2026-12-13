@@ -691,7 +691,7 @@ describe("routes API: weekly planner, IST lock, start navigation, My Planner (HT
     assert.equal("joint_visit_asm_user_id" in ceoRoute, false);
     for (const item of await list("CEO")) assert.ok(!("is_joint_visit_day" in item) && !("joint_visit_asm_user_id" in item));
     const ceoStart = ok(await call("CEO", "GET", `/api/routes/${route.MR1_MON}`)).route as Json;
-    assert.deepEqual(Object.keys(ceoStart).sort(), ["created_at", "day_type", "id", "mr", "navigation_started_at", "plan_date", "planned_by_user_id", "published_at", "route_ended_at", "route_started_at", "status", "stops", "updated_at", "week_start_date"]);
+    assert.deepEqual(Object.keys(ceoStart).sort(), ["created_at", "day_type", "eod_note", "id", "mr", "navigation_started_at", "plan_date", "planned_by_user_id", "published_at", "route_ended_at", "route_started_at", "status", "stops", "updated_at", "week_start_date"]);
     assert.deepEqual(Object.keys(mrPlain).sort(), [...Object.keys(ceoStart), "is_joint_visit_day", "joint_visit_asm_user_id"].sort());
     assert.deepEqual(Object.keys(mrPlain.mr).sort(), ["employee_code", "full_name", "id"]);
     assert.ok(!JSON.stringify(mrPlain).includes("password"), "no user columns beyond the explicit projection");

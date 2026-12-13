@@ -1,4 +1,4 @@
-import { SYNC_EVENT_PRIORITY } from "@dravya/shared";
+import { EOD_NOTE_TOO_SHORT_MESSAGE, SYNC_EVENT_PRIORITY, SyncItemSchema } from "@dravya/shared";
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import { DEFAULT_TRACKER_CONFIG } from "../src/features/tracker/config";
@@ -145,7 +145,7 @@ describe("tracker events → offline outbox", () => {
     const ids = await enqueueTrackerEvents(db, sim.events, clock);
     const items = (await peekOutboxBatch(db)).map(toSyncItem);
     assert.equal(ids.length, items.length);
-    assert.deepEqual(items.map((item) => item.event_type).sort(), ["EOD_AUTO_DIVERT", "LEFT_WITHOUT_SUBMIT", "LOCATION_PING", "LOCATION_PING"]);
+    assert.deepEqual(items.map((item) => item.event_type).sort(), ["EOD_AUTO_DIVERT", "LEFT_WITHOUT_SUBMIT", "LOCATION_PING", "LOCATION_PING", "ROUTE_ENDED"]);
     assert.equal(ofType(sim.events, "RED_ALERT").length, 1);
 
     const left = items.find((item) => item.event_type === "LEFT_WITHOUT_SUBMIT");
@@ -192,6 +192,35 @@ describe("tracker events → offline outbox", () => {
       divert_reason: "Clinic shut",
     });
     assert.equal(trackerEventToOutboxItem({ type: "STOP_ARMED", atMs: at, stopId: newUuid() }), null);
+  });
+
+  it("validates AD_HOC_STOP_ADDED / ROUTE_ENDED against the shared contract: trimmed >= 5-character note, device target ids, priorities", async () => {
+    const db = await freshDb();
+    const at = Date.parse("2026-12-14T05:00:00.000Z");
+    const routePlanId = newUuid();
+    const ended = (eodNote: string): TrackerEvent => ({ type: "ROUTE_ENDED", atMs: at, routePlanId, eodNote });
+    const adHoc: TrackerEvent = {
+      type: "AD_HOC_STOP_ADDED",
+      atMs: at,
+      routePlanId,
+      stopId: newUuid(),
+      targets: [{ targetId: newUuid(), targetType: "DOCTOR", subjectId: newUuid(), isLinkedChemist: false }],
+    };
+
+    const parsedNote = SyncItemSchema.parse({ client_uuid: newUuid(), ...trackerEventToOutboxItem(ended("  Five! "))! });
+    assert.ok(parsedNote.event_type === "ROUTE_ENDED");
+    assert.equal(parsedNote.payload.eod_note, "Five!", "the shared schema trims the note");
+    for (const short of ["", "abcd", "   ab  "]) {
+      assert.equal(SyncItemSchema.safeParse({ client_uuid: newUuid(), ...trackerEventToOutboxItem(ended(short))! }).success, false, JSON.stringify(short));
+    }
+    assert.equal(EOD_NOTE_TOO_SHORT_MESSAGE, "Please write at least 5 characters about your day before ending your route.");
+    const missingIds = trackerEventToOutboxItem(adHoc)!;
+    const withoutTargetIds = { ...missingIds, payload: { ...missingIds.payload, targets: [{ target_type: "DOCTOR", doctor_id: newUuid() }] } };
+    assert.equal(SyncItemSchema.safeParse({ client_uuid: newUuid(), ...withoutTargetIds }).success, false, "offline ad-hoc targets need device ids");
+
+    await enqueueTrackerEvents(db, [ended("End of a long day."), adHoc], clock);
+    const rows = await peekOutboxBatch(db);
+    assert.deepEqual(rows.map((row) => [row.event_type, row.priority]), [["AD_HOC_STOP_ADDED", 1], ["ROUTE_ENDED", 2]]);
   });
 
   it("commits outbox rows and state together, and rolls both back on failure", async () => {

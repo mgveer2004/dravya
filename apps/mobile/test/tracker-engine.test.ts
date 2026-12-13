@@ -1,10 +1,28 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { DEFAULT_TRACKER_CONFIG, trackerConfigFromSettings } from "../src/features/tracker/config";
-import { TrackerInputError, endRoute, processLocationPing, startRoute } from "../src/features/tracker/engine";
+import { TRACKER_INPUT_MESSAGES, TrackerInputError, abandonRoute, endRoute, processLocationPing, startRoute } from "../src/features/tracker/engine";
+import { trackerEventToOutboxItem } from "../src/features/tracker/outbox-mappers";
 import { SNIPER_MESSAGES } from "../src/features/tracker/sniper";
+import { allStopsPermanentlyFinished, hasPendingStops, hasRevisitableDivertedStops } from "../src/features/tracker/state-queries";
+import { TrackerStateSchema, type TrackerState } from "../src/features/tracker/types";
 import { plan, stop } from "./support/home-fixtures";
-import { BASE, T0, MONO0, chemistAt, createTrackerSim, doctorAt, north, ofType, typesOf } from "./support/tracker-fixtures";
+import {
+  AREA_ID,
+  BASE,
+  DAY_NOTE,
+  OTHER_AREA_ID,
+  T0,
+  MONO0,
+  adHocInput,
+  adHocSubject,
+  chemistAt,
+  createTrackerSim,
+  doctorAt,
+  north,
+  ofType,
+  typesOf,
+} from "./support/tracker-fixtures";
 
 const DWELL = DEFAULT_TRACKER_CONFIG.doorstepDwellSec;
 const YELLOW_SEC = DEFAULT_TRACKER_CONFIG.yellowZoneMinutes * 60;
@@ -608,8 +626,8 @@ describe("End Route (EOD_AUTO_DIVERT)", () => {
     sim.advance(LEAVE_SEC - 5);
 
     const events = sim.end();
-    assert.deepEqual(typesOf(events), ["EOD_AUTO_DIVERT", "EOD_AUTO_DIVERT"]);
-    assert.deepEqual(events.map((e) => ("entityId" in e ? e.entityId : null)).sort(), [chemist.id, later.id].sort());
+    assert.deepEqual(typesOf(events), ["EOD_AUTO_DIVERT", "EOD_AUTO_DIVERT", "ROUTE_ENDED"]);
+    assert.deepEqual(ofType(events, "EOD_AUTO_DIVERT").map((e) => e.entityId).sort(), [chemist.id, later.id].sort());
     assert.equal(sim.outcomeOf(doctor.id), "ON_SITE");
     assert.equal(sim.state.status, "ENDED");
     assert.deepEqual(sim.state.pins, {});
@@ -627,7 +645,374 @@ describe("End Route (EOD_AUTO_DIVERT)", () => {
     const { nextState } = startRoute(routePlan, T0, MONO0, "ANDROID");
     const snapshot = JSON.stringify(nextState);
     processLocationPing(nextState, { ...north(10), accuracyM: 5, mocked: false, timestampMs: T0 + 1000, monotonicMs: MONO0 + 1000 }, DEFAULT_TRACKER_CONFIG);
-    endRoute(nextState, T0 + 2000);
+    endRoute(nextState, T0 + 2000, DAY_NOTE);
     assert.equal(JSON.stringify(nextState), snapshot);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* Pass 3.5A: GO, smart divert, ad-hoc stops, mandatory End Route note        */
+/* -------------------------------------------------------------------------- */
+
+const throwsCode = (fn: () => unknown, code: string, check: (err: TrackerInputError) => void = () => undefined) =>
+  assert.throws(fn, (err: unknown) => {
+    if (!(err instanceof TrackerInputError) || err.code !== code) return false;
+    check(err);
+    return true;
+  });
+
+/** Three single-doctor stops, 3 km apart. */
+function threeStops() {
+  const doctors = [doctorAt(BASE, "FRONT_DOOR", "Dr. One"), doctorAt(north(3000), "FRONT_DOOR", "Dr. Two"), doctorAt(north(6000), "FRONT_DOOR", "Dr. Three")];
+  const routePlan = plan(doctors.map((doctor, index) => stop(index + 1, [doctor])));
+  const sim = createTrackerSim(routePlan);
+  const stopIds = sim.state.stops.map((s) => s.stopId);
+  return { doctors, routePlan, sim, stopIds };
+}
+
+const stopOf = (state: TrackerState, stopId: string) => state.stops.find((s) => s.stopId === stopId)!;
+
+describe("GO (selectActiveStop)", () => {
+  it("switches away from an en-route stop and arms ONLY the chosen stop's pin", () => {
+    const { sim, doctors, stopIds } = threeStops();
+    assert.equal(sim.state.activeStopId, stopIds[0]);
+
+    assert.deepEqual(typesOf(sim.go(stopIds[2]!)), ["STOP_ARMED"]);
+    assert.equal(sim.state.activeStopId, stopIds[2]);
+    assert.deepEqual(Object.keys(sim.state.pins), [sim.pinIdOf(doctors[2]!.id)]);
+    assert.equal(stopOf(sim.state, stopIds[0]!).status, "PLANNED", "the skipped stop stays untouched");
+    assert.equal(sim.outcomeOf(doctors[0]!.id), null);
+    assert.deepEqual(sim.go(stopIds[2]!), [], "GO on the active stop is a no-op");
+
+    sim.ping(north(6005));
+    assert.equal(stopOf(sim.state, stopIds[2]!).status, "ARRIVED");
+    assert.equal(stopOf(sim.state, stopIds[0]!).status, "PLANNED", "Stop 1 can no longer arrive: its pin is disarmed");
+  });
+
+  it("is blocked while ARRIVED with unfinished work (anti-fraud doorstep lock)", () => {
+    const { sim, stopIds } = threeStops();
+    sim.ping(north(10));
+    assert.equal(stopOf(sim.state, stopIds[0]!).status, "ARRIVED");
+    const before = sim.state;
+    throwsCode(
+      () => sim.go(stopIds[1]!),
+      "CANNOT_SWITCH_WHILE_ARRIVED",
+      (err) => assert.equal(err.message, "Finish or divert your current stop before switching to another stop."),
+    );
+    assert.equal(sim.state, before);
+  });
+
+  it("refuses an unknown stop and a stop whose every visit is final", () => {
+    const { sim, doctors, stopIds } = threeStops();
+    sim.ping(north(10));
+    sim.advance(DWELL);
+    sim.tick();
+    sim.resolve(doctors[0]!.id, "ON_SITE");
+    assert.equal(sim.state.activeStopId, stopIds[1]);
+    throwsCode(() => sim.go(stopIds[0]!), "STOP_ALREADY_FINISHED");
+    throwsCode(() => sim.go("00000000-0000-4000-8000-00000000ffff"), "STOP_NOT_FOUND");
+  });
+
+  it("on a diverted stop reopens only its MR_DIVERTED entities, keeps Did Not Meet, and restarts arrival + the 60 s dwell", () => {
+    const doctor = doctorAt(BASE);
+    const chemist = chemistAt(north(100));
+    const later = doctorAt(north(5000));
+    const sim = createTrackerSim(plan([stop(1, [doctor, chemist]), stop(2, [later])]));
+    const [stop1, stop2] = sim.state.stops.map((s) => s.stopId) as [string, string];
+    sim.ping(north(10));
+    sim.advance(DWELL);
+    sim.tick();
+    sim.resolve(doctor.id, "DID_NOT_MEET");
+    sim.divert("Chemist shop shut");
+    assert.equal(sim.state.activeStopId, stop2);
+    assert.equal(hasRevisitableDivertedStops(sim.state), true);
+
+    const events = sim.go(stop1);
+    assert.deepEqual(typesOf(events), ["STOP_REOPENED", "STOP_ARMED"]);
+    assert.deepEqual(ofType(events, "STOP_REOPENED")[0]?.entityIds, [chemist.id]);
+    assert.equal(sim.outcomeOf(doctor.id), "DID_NOT_MEET");
+    assert.equal(sim.outcomeOf(chemist.id), null);
+    const reopened = stopOf(sim.state, stop1);
+    assert.equal(reopened.status, "PLANNED");
+    assert.equal(reopened.arrivedAt, null);
+    assert.deepEqual(Object.keys(sim.state.pins), [sim.pinIdOf(chemist.id)], "only the pin with reopened work is armed");
+    assert.equal(sim.state.pins[sim.pinIdOf(chemist.id)]?.dwellStartedAt, null);
+    assert.equal(trackerEventToOutboxItem(events[0]!), null, "reopening queues nothing: the server keeps the divert until a revisit outcome");
+
+    sim.ping(north(100));
+    assert.equal(stopOf(sim.state, stop1).status, "ARRIVED");
+    sim.advance(DWELL - 1);
+    sim.tick();
+    assert.equal(sim.state.pins[sim.pinIdOf(chemist.id)]?.dwellUnlocked, false);
+    sim.advance(1);
+    assert.deepEqual(typesOf(sim.tick()), ["DWELL_UNLOCKED"]);
+    sim.resolve(chemist.id, "ON_SITE");
+    assert.equal(stopOf(sim.state, stop1).status, "COMPLETED");
+    assert.equal(sim.state.activeStopId, stop2, "the untouched stop is armed again");
+  });
+});
+
+describe("smart divert (divertActiveStop with nextStopId)", () => {
+  it("jumps from Stop 1 straight to Stop 3 without diverting Stop 2", () => {
+    const { sim, doctors, stopIds } = threeStops();
+    const events = sim.divert("Clinic closed", stopIds[2]);
+    assert.deepEqual(typesOf(events), ["MR_DIVERTED", "STOP_ARMED"]);
+    assert.equal(ofType(events, "STOP_ARMED")[0]?.stopId, stopIds[2]);
+    assert.equal(sim.outcomeOf(doctors[0]!.id), "MR_DIVERTED");
+    assert.equal(sim.outcomeOf(doctors[1]!.id), null);
+    assert.equal(stopOf(sim.state, stopIds[1]!).status, "PLANNED");
+    assert.deepEqual(Object.keys(sim.state.pins), [sim.pinIdOf(doctors[2]!.id)]);
+  });
+
+  it("validates nextStopId before diverting anything", () => {
+    const { sim, doctors, stopIds } = threeStops();
+    const before = sim.state;
+    throwsCode(() => sim.divert("Clinic closed", stopIds[0]), "INVALID_NEXT_STOP");
+    throwsCode(() => sim.divert("Clinic closed", "00000000-0000-4000-8000-00000000ffff"), "INVALID_NEXT_STOP");
+    assert.equal(sim.state, before);
+    assert.equal(sim.outcomeOf(doctors[0]!.id), null);
+  });
+
+  it("can pick a previously diverted stop as the next stop (reopens it)", () => {
+    const { sim, doctors, stopIds } = threeStops();
+    sim.divert("Clinic closed");
+    const events = sim.divert("Road blocked", stopIds[0]);
+    assert.deepEqual(typesOf(events), ["MR_DIVERTED", "STOP_REOPENED", "STOP_ARMED"]);
+    assert.equal(sim.state.activeStopId, stopIds[0]);
+    assert.equal(sim.outcomeOf(doctors[0]!.id), null);
+    assert.equal(sim.outcomeOf(doctors[1]!.id), "MR_DIVERTED");
+  });
+
+  it("diverting the last untouched stop disarms every pin but keeps the route open for GO / ad-hoc / End Route", () => {
+    const { sim, doctors, stopIds } = threeStops();
+    sim.divert("Clinic closed");
+    sim.divert("Doctor on leave");
+    assert.deepEqual(typesOf(sim.divert("Road blocked")), ["MR_DIVERTED"]);
+    assert.equal(sim.state.activeStopId, null);
+    assert.deepEqual(sim.state.pins, {});
+    assert.equal(sim.state.status, "TRACKING");
+    assert.equal(hasPendingStops(sim.state), false);
+    assert.equal(hasRevisitableDivertedStops(sim.state), true);
+    assert.equal(allStopsPermanentlyFinished(sim.state), false);
+
+    sim.go(stopIds[1]!);
+    assert.equal(sim.outcomeOf(doctors[1]!.id), null);
+    assert.deepEqual(typesOf(sim.divert("Still closed")), [], "a re-divert queues no second MR_DIVERTED (the server already has it)");
+    assert.equal(sim.outcomeOf(doctors[1]!.id), "MR_DIVERTED");
+    assert.equal(sim.state.activeStopId, null);
+  });
+
+  it("allStopsPermanentlyFinished only once every entity is final", () => {
+    const sim = createTrackerSim(plan([stop(1, [doctorAt(BASE)])]));
+    assert.equal(allStopsPermanentlyFinished(sim.state), false);
+    sim.ping(north(10));
+    sim.advance(DWELL);
+    sim.tick();
+    sim.resolve(sim.state.stops[0]!.entities[0]!.entityId, "ON_SITE");
+    assert.equal(allStopsPermanentlyFinished(sim.state), true);
+    assert.equal(sim.state.status, "TRACKING", "the MR still ends the route themselves");
+  });
+});
+
+describe("ad-hoc stops (addAdHocStop)", () => {
+  it("appends an ACTIVE in-Area doctor as an ad-hoc stop and queues AD_HOC_STOP_ADDED; an en-route stop stays armed", () => {
+    const { sim, stopIds } = threeStops();
+    const subject = adHocSubject(north(9000));
+    const input = adHocInput(subject);
+    const events = sim.addAdHoc(input);
+
+    assert.deepEqual(typesOf(events), ["AD_HOC_STOP_ADDED"]);
+    assert.equal(sim.state.activeStopId, stopIds[0]);
+    const added = sim.state.stops.at(-1)!;
+    assert.deepEqual(
+      { stopId: added.stopId, sequence: added.sequence, isAdHoc: added.isAdHoc, status: added.status },
+      { stopId: input.stopId, sequence: 4, isAdHoc: true, status: "PLANNED" },
+    );
+    assert.deepEqual(added.entities.map((e) => [e.entityId, e.subjectId, e.pinId]), [[input.targetId, subject.entityId, `FRONT_DOOR:${subject.entityId}`]]);
+    assert.equal(hasPendingStops(sim.state), true);
+
+    assert.deepEqual(trackerEventToOutboxItem(events[0]!), {
+      event_type: "AD_HOC_STOP_ADDED",
+      occurred_at: new Date(sim.wallMs).toISOString(),
+      payload: {
+        route_plan_id: sim.state.routePlanId,
+        route_plan_stop_id: input.stopId,
+        targets: [{ route_stop_target_id: input.targetId, target_type: "DOCTOR", doctor_id: subject.entityId, is_linked_chemist: false }],
+      },
+    });
+  });
+
+  it("is armed at once when no stop is armed", () => {
+    const sim = createTrackerSim(plan([stop(1, [doctorAt(BASE)])]));
+    sim.divert("Clinic closed");
+    assert.equal(sim.state.activeStopId, null);
+    const subject = adHocSubject(north(2000));
+    const input = adHocInput(subject);
+    assert.deepEqual(typesOf(sim.addAdHoc(input)), ["AD_HOC_STOP_ADDED", "STOP_ARMED"]);
+    assert.equal(sim.state.activeStopId, input.stopId);
+    assert.deepEqual(Object.keys(sim.state.pins), [`FRONT_DOOR:${subject.entityId}`]);
+  });
+
+  it("activateNow switches away from an en-route stop, but never breaks the ARRIVED doorstep lock", () => {
+    const enRoute = threeStops();
+    const now = adHocInput(adHocSubject(north(9000)));
+    assert.deepEqual(typesOf(enRoute.sim.addAdHoc(now, { activateNow: true })), ["AD_HOC_STOP_ADDED", "STOP_ARMED"]);
+    assert.equal(enRoute.sim.state.activeStopId, now.stopId);
+
+    const arrived = threeStops();
+    arrived.sim.ping(north(10));
+    const later = adHocInput(adHocSubject(north(9000)));
+    assert.deepEqual(typesOf(arrived.sim.addAdHoc(later, { activateNow: true })), ["AD_HOC_STOP_ADDED"]);
+    assert.equal(arrived.sim.state.activeStopId, arrived.stopIds[0], "appended, but the arrived stop stays armed");
+    assert.equal(arrived.sim.state.stops.length, 4);
+  });
+
+  it("accepts only ACTIVE doctors / chemists of the MR's assigned Areas, on an open route", () => {
+    const { sim } = threeStops();
+    const before = sim.state;
+    throwsCode(
+      () => sim.addAdHoc(adHocInput(adHocSubject(north(9000), { status: "PENDING_APPROVAL" }))),
+      "AD_HOC_NOT_ACTIVE",
+      (err) => assert.equal(err.message, TRACKER_INPUT_MESSAGES.AD_HOC_NOT_ACTIVE),
+    );
+    assert.equal(TRACKER_INPUT_MESSAGES.AD_HOC_NOT_ACTIVE, "Only approved active doctors and chemists can be added to a route.");
+    throwsCode(() => sim.addAdHoc(adHocInput(adHocSubject(north(9000), { status: "INACTIVE" }))), "AD_HOC_NOT_ACTIVE");
+    throwsCode(() => sim.addAdHoc(adHocInput(adHocSubject(north(9000), { areaId: OTHER_AREA_ID }))), "AD_HOC_OUT_OF_AREA");
+    throwsCode(() => sim.addAdHoc(adHocInput(adHocSubject(north(9000), { areaId: null }))), "AD_HOC_OUT_OF_AREA");
+    assert.equal(sim.state, before);
+
+    sim.end();
+    throwsCode(() => sim.addAdHoc(adHocInput(adHocSubject(north(9000)))), "ROUTE_ENDED");
+  });
+
+  it("refuses a doctor already on today's route: ALREADY_ON_ROUTE_DIVERTED (with its stop, for a 1-tap GO) or ALREADY_ON_ROUTE", () => {
+    const { sim, doctors, stopIds } = threeStops();
+    sim.divert("Clinic closed");
+    const subjectOf = (index: number) => adHocSubject(north(9000), { entityId: doctors[index]!.doctor_id! });
+    throwsCode(
+      () => sim.addAdHoc(adHocInput(subjectOf(0))),
+      "ALREADY_ON_ROUTE_DIVERTED",
+      (err) => assert.equal(err.stopId, stopIds[0]),
+    );
+    throwsCode(
+      () => sim.addAdHoc(adHocInput(subjectOf(1))),
+      "ALREADY_ON_ROUTE",
+      (err) => assert.equal(err.stopId, stopIds[1]),
+    );
+
+    const walkIn = adHocSubject(north(9000));
+    sim.addAdHoc(adHocInput(walkIn));
+    throwsCode(() => sim.addAdHoc(adHocInput(walkIn)), "ALREADY_ON_ROUTE");
+  });
+
+  it("adds a doctor with its linked chemist as one stop with two pins; both must be ACTIVE", () => {
+    const { sim } = threeStops();
+    const doctor = adHocSubject(north(9000));
+    const chemist = adHocSubject(north(9030), { entityType: "CHEMIST", name: "Walk-in Pharmacy" });
+    throwsCode(
+      () => sim.addAdHoc(adHocInput(doctor, { linkedChemist: { targetId: "00000000-0000-4000-8000-0000000c0001", entity: { ...chemist, status: "PENDING_APPROVAL" } } })),
+      "AD_HOC_NOT_ACTIVE",
+    );
+    throwsCode(() => sim.addAdHoc(adHocInput(chemist, { linkedChemist: { targetId: "00000000-0000-4000-8000-0000000c0002", entity: doctor } })), "INVALID_AD_HOC_STOP");
+
+    const input = adHocInput(doctor, { linkedChemist: { targetId: "00000000-0000-4000-8000-0000000c0003", entity: chemist } });
+    const [event] = sim.addAdHoc(input);
+    const added = sim.state.stops.at(-1)!;
+    assert.deepEqual(added.pins.map((p) => p.pinId), [`FRONT_DOOR:${doctor.entityId}`, `CHEMIST:${chemist.entityId}`]);
+    assert.deepEqual(trackerEventToOutboxItem(event!)?.payload, {
+      route_plan_id: sim.state.routePlanId,
+      route_plan_stop_id: input.stopId,
+      targets: [
+        { route_stop_target_id: input.targetId, target_type: "DOCTOR", doctor_id: doctor.entityId, is_linked_chemist: false },
+        { route_stop_target_id: "00000000-0000-4000-8000-0000000c0003", target_type: "CHEMIST", chemist_id: chemist.entityId, is_linked_chemist: true },
+      ],
+    });
+    assert.equal(AREA_ID, input.areaIds[0]);
+  });
+});
+
+describe("End Route with the mandatory day note", () => {
+  it("refuses an empty, 4-character or whitespace-padded short note and keeps tracking", () => {
+    const { sim } = threeStops();
+    for (const note of ["", "abcd", "   ab  ", "      "]) {
+      throwsCode(
+        () => sim.end(note),
+        "EOD_NOTE_TOO_SHORT",
+        (err) => assert.equal(err.message, "Please write at least 5 characters about your day for your ASM before ending your route."),
+      );
+    }
+    assert.equal(sim.state.status, "TRACKING");
+    assert.notDeepEqual(sim.state.pins, {});
+  });
+
+  it("keeps MR_DIVERTED, closes only untouched work as EOD_AUTO_DIVERT with zero Red Alerts and queues ROUTE_ENDED last with the trimmed note", () => {
+    const diverted = doctorAt(BASE, "FRONT_DOOR", "Dr. Diverted");
+    const met = doctorAt(north(3000), "FRONT_DOOR", "Dr. Met");
+    const chemist = chemistAt(north(3100));
+    const untouched = doctorAt(north(6000), "FRONT_DOOR", "Dr. Untouched");
+    const sim = createTrackerSim(plan([stop(1, [diverted]), stop(2, [met, chemist]), stop(3, [untouched])]));
+    sim.divert("Clinic closed");
+    sim.ping(north(3005));
+    sim.advance(DWELL);
+    sim.tick();
+    sim.resolve(met.id, "ON_SITE");
+    sim.ping(north(3500));
+
+    const events = sim.end("  Long day: Andheri covered, Dr. Met wants samples.  ");
+    assert.deepEqual(typesOf(events), ["EOD_AUTO_DIVERT", "EOD_AUTO_DIVERT", "ROUTE_ENDED"]);
+    assert.deepEqual(ofType(events, "EOD_AUTO_DIVERT").map((e) => e.entityId), [chemist.id, untouched.id]);
+    assert.equal(sim.outcomeOf(diverted.id), "MR_DIVERTED");
+    assert.equal(sim.outcomeOf(met.id), "ON_SITE");
+    assert.deepEqual(sim.state.stops.map((s) => s.status), ["MR_DIVERTED", "EOD_AUTO_DIVERT", "EOD_AUTO_DIVERT"]);
+    assert.equal(sim.state.eodNote, "Long day: Andheri covered, Dr. Met wants samples.");
+    assert.equal(ofType(sim.events, "RED_ALERT").length + ofType(sim.events, "LEFT_WITHOUT_SUBMIT").length, 0);
+
+    assert.deepEqual(trackerEventToOutboxItem(events.at(-1)!), {
+      event_type: "ROUTE_ENDED",
+      occurred_at: new Date(sim.wallMs).toISOString(),
+      payload: { route_plan_id: sim.state.routePlanId, eod_note: "Long day: Andheri covered, Dr. Met wants samples." },
+    });
+  });
+
+  it("a reopened but unworked diverted stop goes back to MR_DIVERTED, with no second closing item", () => {
+    const { sim, doctors, stopIds } = threeStops();
+    sim.divert("Clinic closed");
+    sim.go(stopIds[0]!);
+    const events = sim.end();
+    assert.deepEqual(typesOf(events), ["EOD_AUTO_DIVERT", "EOD_AUTO_DIVERT", "ROUTE_ENDED"]);
+    assert.equal(sim.outcomeOf(doctors[0]!.id), "MR_DIVERTED");
+    assert.equal(stopOf(sim.state, stopIds[0]!).status, "MR_DIVERTED");
+  });
+
+  it("abandonRoute (a different plan started) closes the route locally without ROUTE_ENDED", () => {
+    const { sim } = threeStops();
+    const { nextState, events } = abandonRoute(sim.state, sim.wallMs);
+    assert.deepEqual(typesOf(events), ["EOD_AUTO_DIVERT", "EOD_AUTO_DIVERT", "EOD_AUTO_DIVERT"]);
+    assert.equal(nextState.status, "ENDED");
+    assert.equal(nextState.eodNote, null);
+  });
+});
+
+describe("persisted tracker state compatibility", () => {
+  it("a tracker_state row saved before Pass 3.5A still loads, with safe defaults for the new fields", () => {
+    const { sim } = threeStops();
+    const legacy = JSON.parse(JSON.stringify(sim.state)) as Record<string, unknown> & { stops: Record<string, unknown>[] };
+    delete legacy.eodNote;
+    for (const s of legacy.stops) {
+      delete s.isAdHoc;
+      for (const entity of s.entities as Record<string, unknown>[]) {
+        delete entity.subjectId;
+        delete entity.facilityName;
+        delete entity.isLinkedChemist;
+        delete entity.reopenedFrom;
+      }
+    }
+    const parsed = TrackerStateSchema.parse(legacy);
+    assert.equal(parsed.eodNote, null);
+    assert.equal(parsed.stops[0]?.isAdHoc, false);
+    assert.deepEqual(
+      { subjectId: parsed.stops[0]?.entities[0]?.subjectId, reopenedFrom: parsed.stops[0]?.entities[0]?.reopenedFrom },
+      { subjectId: null, reopenedFrom: null },
+    );
   });
 });

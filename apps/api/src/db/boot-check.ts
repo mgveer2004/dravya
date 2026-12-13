@@ -178,6 +178,16 @@ export async function bootCheck({ db, probeTls, requireLeastPrivilegeLogin }: Bo
       failures.push(`field execution guard triggers missing or disabled (found ${fieldGuards.length} of 10)`);
     }
 
+    // Revisitable diverts (migration 0017): only an MR_DIVERTED visit may be revised (outcome columns only), and a
+    // met revisit is counted exactly once.
+    const { rows: revisitGuards } = await client.query<{ tgname: string }>(
+      `SELECT tgname FROM pg_trigger
+       WHERE NOT tgisinternal AND tgenabled = 'O' AND tgname IN ('visits_revisit_guard', 'visits_count_revisit')`,
+    );
+    if (revisitGuards.length !== 2) {
+      failures.push(`visit revisit guard triggers missing or disabled (found ${revisitGuards.length} of 2)`);
+    }
+
     // Shelf Stock (migration 0011): the products catalog is CEO-managed (app_request reads only) and
     // visit_stock_checks is append-only for the request path; chemists' customer_status is writable but its
     // conversion stamp is server-owned.

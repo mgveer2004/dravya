@@ -18,7 +18,18 @@ import * as engine from "./engine";
 import { isValidFix } from "./geo";
 import { heartbeatToOutboxItem } from "./outbox-mappers";
 import { getActiveStop } from "./state-queries";
-import type { LocationPing, ResolveOutcome, TrackerEvent, TrackerEventType, TrackerState, TrackerStep } from "./types";
+import type {
+  AdHocStopInput,
+  AdHocStopOptions,
+  AdHocSubject,
+  ClockTick,
+  LocationPing,
+  ResolveOutcome,
+  TrackerEvent,
+  TrackerEventType,
+  TrackerState,
+  TrackerStep,
+} from "./types";
 
 export const LOCATION_REQUIRED_MESSAGE = "Location access is strictly required for field duty. Please enable it in Settings to continue.";
 export const ROUTE_ALREADY_ENDED_MESSAGE = "Today's route has already ended.";
@@ -30,7 +41,7 @@ const GEOFENCE_FIX_TIMEOUT_MS = 10_000;
 const ROUTE_CUTOFF_IST_TIME = "T22:00:00+05:30";
 
 /** Events that should reach the ASM promptly rather than wait for the next periodic flush (End Route always flushes). */
-const FLUSH_ON: ReadonlySet<TrackerEventType> = new Set(["YELLOW_ALERT", "LEFT_WITHOUT_SUBMIT", "ENTITY_RESOLVED", "MR_DIVERTED"]);
+const FLUSH_ON: ReadonlySet<TrackerEventType> = new Set(["YELLOW_ALERT", "LEFT_WITHOUT_SUBMIT", "ENTITY_RESOLVED", "MR_DIVERTED", "AD_HOC_STOP_ADDED"]);
 
 const DENIED: LocationPermissionStatus = { servicesEnabled: false, foreground: false, background: false };
 
@@ -41,6 +52,9 @@ export type StartRouteResult = { ok: true; resumed: boolean } | TrackerBlocked;
 export type RestoreResult = { status: "NO_ROUTE" } | { status: "RESTORED" } | { status: "BLOCKED"; message: string };
 /** `flush` settles when the triggered outbox flush finishes (null when offline), so a background task can await it. */
 export type HeartbeatResult = { status: "NO_ROUTE" | "SENT" | "NO_FIX"; flush: Promise<void> | null };
+export type AdHocStopRequest = { entity: AdHocSubject; linkedChemist?: AdHocSubject | null; areaIds: readonly string[] };
+/** `armed`: the new stop is the active stop now (nothing was armed, or activateNow while en route). */
+export type AdHocStopAdded = { stopId: string; armed: boolean };
 
 export type TrackerSnapshot = {
   state: TrackerState | null;
@@ -161,7 +175,7 @@ export class TrackerRuntime {
       const resumed = open !== null && open.routePlanId === plan.id && now.timestampMs < routeCutoffMs(open.startedAtMs);
       if (open && !resumed) {
         if (now.timestampMs >= routeCutoffMs(open.startedAtMs)) await clearTrackerState(ctx.db, ctx.userId);
-        else await commitTrackerStep(ctx.db, ctx.userId, engine.endRoute(open, now.timestampMs), this.deps.outboxClock);
+        else await commitTrackerStep(ctx.db, ctx.userId, engine.abandonRoute(open, now.timestampMs), this.deps.outboxClock);
       }
 
       await this.startHardware(ctx.config);
@@ -174,19 +188,45 @@ export class TrackerRuntime {
 
   /** A passed submit (after the Sniper Ping) or a Did Not Meet; `extraItems` (the visit submission) commit with it. */
   submitEntityResolution(entityId: string, outcome: ResolveOutcome, extraItems: readonly NewOutboxItem[] = []): Promise<void> {
-    return this.userAction((state, nowMs) => engine.resolveEntity(state, entityId, outcome, nowMs), extraItems);
+    return this.userAction((state, now) => engine.resolveEntity(state, entityId, outcome, now.timestampMs), extraItems);
   }
 
-  divertStop(reason: string): Promise<void> {
-    return this.userAction((state, nowMs) => engine.divertActiveStop(state, reason, nowMs));
+  /** GO: arms `stopId` (reopening its MR_DIVERTED entities) and re-arms the geofences to exactly that stop's pins. */
+  selectActiveStop(stopId: string): Promise<void> {
+    return this.userAction((state, now) => engine.selectActiveStop(state, stopId, now.timestampMs, now.monotonicMs));
   }
 
-  /** End Route: closes unfinished work as EOD_AUTO_DIVERT (never a Red Alert), stops every sensor and flushes. */
-  endRoute(): Promise<void> {
+  /** Diverts the active stop, then arms `nextStopId` (or the next untouched stop); with none left every geofence is disarmed. */
+  divertStop(reason: string, nextStopId?: string): Promise<void> {
+    return this.userAction((state, now) => engine.divertActiveStop(state, reason, now.timestampMs, nextStopId));
+  }
+
+  /** Appends an ad-hoc stop with device-generated ids, committed together with its AD_HOC_STOP_ADDED item. */
+  addAdHocStop(request: AdHocStopRequest, options: AdHocStopOptions = {}): Promise<AdHocStopAdded> {
+    const newId = () => this.deps.outboxClock.newUuid();
+    const input: AdHocStopInput = {
+      stopId: newId(),
+      targetId: newId(),
+      entity: request.entity,
+      linkedChemist: request.linkedChemist ? { targetId: newId(), entity: request.linkedChemist } : null,
+      areaIds: request.areaIds,
+    };
+    return this.userAction((state, now) => engine.addAdHocStop(state, input, now.timestampMs, options)).then(() => ({
+      stopId: input.stopId,
+      armed: this.snapshot.state?.activeStopId === input.stopId,
+    }));
+  }
+
+  /**
+   * End Route with the MR's day note: a note under 5 characters is refused before anything stops. Then unfinished
+   * work closes as EOD_AUTO_DIVERT (never a Red Alert), ROUTE_ENDED is queued, every sensor stops and the outbox flushes.
+   */
+  endRoute(eodNote: string): Promise<void> {
     return this.enqueue(async () => {
+      const ctx = await this.load();
+      const step = ctx?.state?.status === "TRACKING" ? engine.endRoute(ctx.state, this.deps.clock.now().timestampMs, eodNote) : null;
       try {
-        const ctx = await this.load();
-        if (ctx?.state?.status === "TRACKING") await this.commit(ctx, engine.endRoute(ctx.state, this.deps.clock.now().timestampMs));
+        if (ctx && step) await this.commit(ctx, step);
       } finally {
         await this.stopHardware();
         this.publish(this.snapshot.state, this.snapshot.config, this.snapshot.lastEvents);
@@ -330,7 +370,7 @@ export class TrackerRuntime {
   }
 
   /** Engine actions run after a clock catch-up, so an alert that came due first is never skipped by a tap. */
-  private userAction(act: (state: TrackerState, nowMs: number) => TrackerStep, extraItems: readonly NewOutboxItem[] = []): Promise<void> {
+  private userAction(act: (state: TrackerState, now: ClockTick) => TrackerStep, extraItems: readonly NewOutboxItem[] = []): Promise<void> {
     return this.enqueue(async () => {
       const ctx = await this.load();
       if (ctx?.state?.status !== "TRACKING") throw new engine.TrackerInputError("ROUTE_ENDED", "The route has ended.");
@@ -338,7 +378,7 @@ export class TrackerRuntime {
       const caughtUp = engine.processClockTick(ctx.state, now, ctx.config);
       let acted: TrackerStep;
       try {
-        acted = act(caughtUp.nextState, now.timestampMs);
+        acted = act(caughtUp.nextState, now);
       } catch (err) {
         if (caughtUp.events.length > 0) await this.commit(ctx, caughtUp);
         throw err;

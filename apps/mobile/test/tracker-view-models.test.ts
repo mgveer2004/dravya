@@ -24,7 +24,7 @@ import {
 import { resolveMrHomeState } from "../src/home/mr-home-state";
 import { peekOutboxBatch, toSyncItem } from "../src/storage/outbox";
 import { payload, plan, stop, TODAY } from "./support/home-fixtures";
-import { BASE, chemistAt, createTrackerSim, doctorAt, MONO0, north, T0 } from "./support/tracker-fixtures";
+import { BASE, chemistAt, createTrackerSim, DAY_NOTE, doctorAt, MONO0, north, T0 } from "./support/tracker-fixtures";
 import { createRuntimeHarness } from "./support/tracker-hardware";
 
 const CONFIG = DEFAULT_TRACKER_CONFIG;
@@ -272,7 +272,7 @@ describe("Modal Hub view-model", () => {
     assert.equal(buildStopAdvanceMessage(sim.state, secondStopId), "Stop 2 Diverted — Arming Stop 3");
     const thirdStopId = sim.state.activeStopId!;
     sim.divert("Clinic Closed");
-    assert.equal(buildStopAdvanceMessage(sim.state, thirdStopId), "Stop 3 Diverted — All stops finished");
+    assert.equal(buildStopAdvanceMessage(sim.state, thirdStopId), "Stop 3 Diverted — Revisit a diverted stop or End Route");
     assert.deepEqual(buildModalHubViewModel(sim.state, CONFIG, now()).rows, []);
   });
 });
@@ -491,7 +491,7 @@ describe("Visit check-in commit", () => {
     assert.equal(item.payload.met, false);
     assert.equal(item.payload.did_not_meet_reason, "On Leave");
 
-    await h.runtime.endRoute();
+    await h.runtime.endRoute(DAY_NOTE);
     await assert.rejects(
       commitVisitResolution(h.runtime, h.clock.clock, { entityId: doctor.id, outcome: "ON_SITE", run: passed }),
       (err: unknown) => err instanceof TrackerInputError && err.code === "ROUTE_ENDED",

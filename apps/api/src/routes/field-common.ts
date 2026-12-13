@@ -52,6 +52,7 @@ const TRIGGER_FAILURES: Readonly<Record<string, Failure>> = {
   OCCURRED_AT_IN_FUTURE: { code: "OCCURRED_AT_IN_FUTURE", retryable: false },
   TARGET_NOT_IN_MR_AREA: { code: "TARGET_NOT_IN_MR_AREA", retryable: false },
   TARGET_ALREADY_ON_ROUTE: { code: "TARGET_ALREADY_ON_ROUTE", retryable: false },
+  VISIT_NOT_REVISITABLE: { code: "TARGET_ALREADY_CLOSED", retryable: false },
   JOINT_WINDOW_CLOSED: { code: "JOINT_WINDOW_EXPIRED", retryable: false },
   JOINT_WINDOW_STILL_OPEN: { code: "JOINT_WINDOW_EXPIRED", retryable: false },
   JOINT_ACCURACY_TOO_LOW: { code: "JOINT_ACCURACY_TOO_LOW", retryable: true },

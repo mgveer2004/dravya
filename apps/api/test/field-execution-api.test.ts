@@ -21,6 +21,7 @@ import {
 } from "./support/field-harness.ts";
 
 const DAY_MS = 86_400_000;
+const EOD_NOTE = "Covered the planned clinics; two doctors were away.";
 const addDays = (date: string, days: number) => new Date(Date.parse(`${date}T00:00:00Z`) + days * DAY_MS).toISOString().slice(0, 10);
 
 /**
@@ -166,7 +167,7 @@ describe("field execution: migration 0011 guards, sync batch, ad-hoc, joint visi
       assert.equal(await docCount("Do2"), 0);
 
       // End Route and an ad-hoc stop need a started route too.
-      fails(await call("MR2", "POST", `/api/routes/${h.route.MR2_TODAY}/end`, {}), 409, "ROUTE_NOT_STARTED");
+      fails(await call("MR2", "POST", `/api/routes/${h.route.MR2_TODAY}/end`, { eod_note: EOD_NOTE }), 409, "ROUTE_NOT_STARTED");
       fails(
         await call("MR2", "POST", `/api/routes/${h.route.MR2_TODAY}/ad-hoc-stops`, { client_uuid: randomUUID(), targets: [{ target_type: "DOCTOR", doctor_id: h.ent.Do2 }] }),
         409,
@@ -252,7 +253,7 @@ describe("field execution: migration 0011 guards, sync batch, ad-hoc, joint visi
       ]) {
         await h.dbRejects(as("MR4", (c) => c.query(sql, [h.route.MR4_TODAY])), "42501", "ROUTE_LIFECYCLE_LOCKED");
       }
-      const ended = ok(await call("MR4", "POST", `/api/routes/${h.route.MR4_TODAY}/end`, {}));
+      const ended = ok(await call("MR4", "POST", `/api/routes/${h.route.MR4_TODAY}/end`, { eod_note: EOD_NOTE }));
       assert.equal(ended.summary.total_targets, 0);
       for (const sql of [
         "UPDATE public.route_plans SET route_ended_at = NULL WHERE id = $1",
@@ -260,7 +261,7 @@ describe("field execution: migration 0011 guards, sync batch, ad-hoc, joint visi
       ]) {
         await h.dbRejects(as("MR4", (c) => c.query(sql, [h.route.MR4_TODAY])), "42501", "ROUTE_LIFECYCLE_LOCKED");
       }
-      const again = ok(await call("MR4", "POST", `/api/routes/${h.route.MR4_TODAY}/end`, {}));
+      const again = ok(await call("MR4", "POST", `/api/routes/${h.route.MR4_TODAY}/end`, { eod_note: EOD_NOTE }));
       assert.equal(again.route_ended_at, ended.route_ended_at);
     });
 
@@ -270,7 +271,7 @@ describe("field execution: migration 0011 guards, sync batch, ad-hoc, joint visi
       const stopCount = () => num("SELECT count(*) AS n FROM public.route_plan_stops WHERE route_plan_id = $1", [route]);
       const before = await stopCount();
 
-      fails(await adHoc([{ target_type: "DOCTOR", doctor_id: h.ent.Dpend }]), 400, "TARGET_NOT_IN_MR_AREA");
+      fails(await adHoc([{ target_type: "DOCTOR", doctor_id: h.ent.Dpend }]), 400, "TARGET_NOT_ACTIVE");
       fails(await adHoc([{ target_type: "DOCTOR", doctor_id: h.ent.Do2 }]), 400, "TARGET_NOT_IN_MR_AREA");
       fails(await adHoc([{ target_type: "DOCTOR", doctor_id: h.ent.Gon20 }]), 409, "TARGET_ALREADY_ON_ROUTE");
       fails(await adHoc([{ target_type: "CHEMIST", chemist_id: h.ent.Chon }]), 409, "TARGET_ALREADY_ON_ROUTE");
@@ -869,12 +870,12 @@ describe("field execution: migration 0011 guards, sync batch, ad-hoc, joint visi
         num("SELECT (COALESCE((SELECT sum(total_visit_count) FROM public.doctors), 0) + COALESCE((SELECT sum(total_visit_count) FROM public.chemists), 0)) AS n");
       const countsBefore = await sumCounts();
 
-      fails(await call("MR1", "POST", `/api/routes/${route}/end`, { ended_at: iso(3600) }), 400, "OCCURRED_AT_IN_FUTURE");
-      fails(await call("MR1", "POST", `/api/routes/${route}/end`, { bogus: 1 }), 400, "VALIDATION_ERROR");
-      fails(await call("MR2", "POST", `/api/routes/${route}/end`, {}), 404, "ROUTE_NOT_FOUND");
-      assert.equal((await call("ASM1", "POST", `/api/routes/${route}/end`, {})).status, 403);
+      fails(await call("MR1", "POST", `/api/routes/${route}/end`, { ended_at: iso(3600), eod_note: EOD_NOTE }), 400, "OCCURRED_AT_IN_FUTURE");
+      fails(await call("MR1", "POST", `/api/routes/${route}/end`, { bogus: 1, eod_note: EOD_NOTE }), 400, "VALIDATION_ERROR");
+      fails(await call("MR2", "POST", `/api/routes/${route}/end`, { eod_note: EOD_NOTE }), 404, "ROUTE_NOT_FOUND");
+      assert.equal((await call("ASM1", "POST", `/api/routes/${route}/end`, { eod_note: EOD_NOTE })).status, 403);
 
-      const ended = ok(await call("MR1", "POST", `/api/routes/${route}/end`, {}));
+      const ended = ok(await call("MR1", "POST", `/api/routes/${route}/end`, { eod_note: EOD_NOTE }));
       assert.equal(ended.summary.total_targets, total);
       assert.equal(ended.summary.eod_auto_diverted, open);
       const s = ended.summary as Record<string, number>;
@@ -890,7 +891,7 @@ describe("field execution: migration 0011 guards, sync batch, ad-hoc, joint visi
 
       // Repeat calls change nothing.
       const visitsBefore = await num("SELECT count(*) AS n FROM public.visits");
-      const again = ok(await call("MR1", "POST", `/api/routes/${route}/end`, {}));
+      const again = ok(await call("MR1", "POST", `/api/routes/${route}/end`, { eod_note: EOD_NOTE }));
       assert.equal(again.route_ended_at, ended.route_ended_at);
       assert.deepEqual(again.summary, ended.summary);
       assert.equal(await num("SELECT count(*) AS n FROM public.visits"), visitsBefore);

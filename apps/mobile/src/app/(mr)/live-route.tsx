@@ -126,7 +126,7 @@ export default function LiveRoute() {
       ) : null}
       {overlay?.kind === "STOPS" ? <StopsOverviewSheet stops={vm.stops} onClose={close} /> : null}
       {overlay?.kind === "END" ? (
-        <EndRouteModal counts={buildEndRouteSummary(state)} onCancel={close} onConfirm={() => trackerRuntime.endRoute()} onEnded={close} />
+        <EndRouteModal counts={buildEndRouteSummary(state)} onCancel={close} onConfirm={(eodNote) => trackerRuntime.endRoute(eodNote)} onEnded={close} />
       ) : null}
       <LocationRequiredModal visible={locationBlocked} onCancel={goHome} />
     </SafeAreaView>

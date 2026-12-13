@@ -19,7 +19,8 @@ const gpsFix = (fix: { lat: number; lng: number; accuracyM: number }) => ({
 
 /**
  * The POST /api/sync/batch item for a tracker event, or null for UI-only events. RED_ALERT is UI-only: the server
- * raises the Red Alert itself when it records the LEFT_WITHOUT_SUBMIT item.
+ * raises the Red Alert itself when it records the LEFT_WITHOUT_SUBMIT item. STOP_REOPENED is UI-only too: the server
+ * keeps the MR_DIVERTED row until a revisit outcome replaces it.
  */
 export function trackerEventToOutboxItem(event: TrackerEvent): NewOutboxItem | null {
   switch (event.type) {
@@ -59,6 +60,27 @@ export function trackerEventToOutboxItem(event: TrackerEvent): NewOutboxItem | n
       };
     case "EOD_AUTO_DIVERT":
       return { event_type: "EOD_AUTO_DIVERT", occurred_at: iso(event.atMs), payload: { route_stop_target_id: event.entityId } };
+    case "AD_HOC_STOP_ADDED":
+      return {
+        event_type: "AD_HOC_STOP_ADDED",
+        occurred_at: iso(event.atMs),
+        payload: {
+          route_plan_id: event.routePlanId,
+          route_plan_stop_id: event.stopId,
+          targets: event.targets.map((target) => ({
+            route_stop_target_id: target.targetId,
+            target_type: target.targetType,
+            ...(target.targetType === "DOCTOR" ? { doctor_id: target.subjectId } : { chemist_id: target.subjectId }),
+            is_linked_chemist: target.isLinkedChemist,
+          })),
+        },
+      };
+    case "ROUTE_ENDED":
+      return {
+        event_type: "ROUTE_ENDED",
+        occurred_at: iso(event.atMs),
+        payload: { route_plan_id: event.routePlanId, eod_note: event.eodNote },
+      };
     default:
       return null;
   }

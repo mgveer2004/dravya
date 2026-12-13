@@ -80,11 +80,13 @@ export type FieldEffects = {
   /** Ids of newly inserted RED / YELLOW alerts (DLP incidents are never pushed). */
   alertIds: string[];
   cards: BellCardCreated[];
+  /** Ad-hoc stops this request really created; the direct ASM is notified after COMMIT. */
+  adHocStops: Array<{ routeId: string; stopId: string }>;
 };
 
-export const newEffects = (): FieldEffects => ({ pingWritten: false, liveTouched: false, alertIds: [], cards: [] });
+export const newEffects = (): FieldEffects => ({ pingWritten: false, liveTouched: false, alertIds: [], cards: [], adHocStops: [] });
 
-export type EffectsMark = { pingWritten: boolean; liveTouched: boolean; alerts: number; cards: number };
+export type EffectsMark = { pingWritten: boolean; liveTouched: boolean; alerts: number; cards: number; adHocStops: number };
 
 /** A rolled-back savepoint must not leave phantom notifications behind. */
 export const markEffects = (e: FieldEffects): EffectsMark => ({
@@ -92,6 +94,7 @@ export const markEffects = (e: FieldEffects): EffectsMark => ({
   liveTouched: e.liveTouched,
   alerts: e.alertIds.length,
   cards: e.cards.length,
+  adHocStops: e.adHocStops.length,
 });
 
 export function restoreEffects(e: FieldEffects, mark: EffectsMark): void {
@@ -99,6 +102,7 @@ export function restoreEffects(e: FieldEffects, mark: EffectsMark): void {
   e.liveTouched = mark.liveTouched;
   e.alertIds.length = mark.alerts;
   e.cards.length = mark.cards;
+  e.adHocStops.length = mark.adHocStops;
 }
 
 /** The only thing request handlers know about the realtime layer. */

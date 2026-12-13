@@ -5,6 +5,7 @@ import {
   TargetTypeSchema,
   VisitOutcomeStatusSchema,
   type DevicePlatform,
+  type TargetType,
   type VisitOutcomeStatus,
   type VisitSubmissionStatus,
 } from "@dravya/shared";
@@ -67,6 +68,15 @@ export const TrackerEntitySchema = z.strictObject({
   pinId: z.string().min(1).max(128),
   outcome: VisitOutcomeStatusSchema.nullable(),
   resolvedAtMs: finiteNumber.nullable(),
+  /** doctors.id / chemists.id: finds a doctor or chemist already on today's route. Null on rows saved before Pass 3.5A. */
+  subjectId: z.uuid().nullable().default(null),
+  facilityName: z.string().nullable().default(null),
+  isLinkedChemist: z.boolean().default(false),
+  /**
+   * GO reopened this MR_DIVERTED entity. The server still holds that divert, so diverting it again or ending the
+   * route restores MR_DIVERTED locally without queueing a second closing item.
+   */
+  reopenedFrom: z.literal("MR_DIVERTED").nullable().default(null),
 });
 export type TrackerEntity = z.output<typeof TrackerEntitySchema>;
 
@@ -77,6 +87,8 @@ export const TrackerStopSchema = z.strictObject({
   arrivedAt: TrackerTimeSchema.nullable(),
   pins: z.array(TrackerPinSchema).min(1),
   entities: z.array(TrackerEntitySchema).min(1),
+  /** Added by the MR during the route (route_plan_stops.origin = MR_AD_HOC). */
+  isAdHoc: z.boolean().default(false),
 });
 export type TrackerStop = z.output<typeof TrackerStopSchema>;
 
@@ -118,6 +130,8 @@ export const TrackerStateSchema = z.strictObject({
   /** Keyed by pinId; only the active stop's pins are present. */
   pins: z.record(z.string(), PinStateSchema),
   lastFix: LastFixSchema.nullable(),
+  /** The MR's trimmed End Route note for the ASM; set only by End Route. */
+  eodNote: z.string().nullable().default(null),
 });
 export type TrackerState = z.output<typeof TrackerStateSchema>;
 
@@ -134,6 +148,35 @@ export type LocationPing = ClockTick & { lat: number; lng: number; accuracyM: nu
 export type SniperPing = LocationPing | null;
 
 export type ResolveOutcome = VisitSubmissionStatus;
+
+/** A doctor / chemist from the offline directory cache that the MR wants to add to the open route. */
+export type AdHocSubject = {
+  /** doctors.id / chemists.id. */
+  entityId: string;
+  entityType: TargetType;
+  name: string | null;
+  facilityName: string | null;
+  lat: number | null;
+  lng: number | null;
+  /** FRONT_DOOR / MAIN_GATE for a doctor; CHEMIST for a chemist. */
+  pinType: PinKind;
+  /** doctors.status / chemists.status: only ACTIVE can be added. */
+  status: string;
+  areaId: string | null;
+};
+
+export type AdHocStopInput = {
+  /** Device-generated route_plan_stops.id and route_stop_targets.id(s), so later visit items can reference them offline. */
+  stopId: string;
+  targetId: string;
+  entity: AdHocSubject;
+  /** The doctor's linked chemist, visited in the same stop. */
+  linkedChemist?: { targetId: string; entity: AdHocSubject } | null;
+  /** The MR's currently assigned Areas. */
+  areaIds: readonly string[];
+};
+
+export type AdHocStopOptions = { activateNow?: boolean };
 
 /* -------------------------------------------------------------------------- */
 /* Events                                                                     */
@@ -170,7 +213,15 @@ export type TrackerEvent =
     })
   | (EventBase & { type: "ENTITY_RESOLVED"; stopId: string; entityId: string; outcome: VisitOutcomeStatus })
   | (EventBase & { type: "MR_DIVERTED"; stopId: string; entityId: string; reason: string })
-  | (EventBase & { type: "EOD_AUTO_DIVERT"; stopId: string; entityId: string });
+  | (EventBase & { type: "EOD_AUTO_DIVERT"; stopId: string; entityId: string })
+  | (EventBase & { type: "STOP_REOPENED"; stopId: string; entityIds: string[] })
+  | (EventBase & {
+      type: "AD_HOC_STOP_ADDED";
+      routePlanId: string;
+      stopId: string;
+      targets: { targetId: string; targetType: TargetType; subjectId: string; isLinkedChemist: boolean }[];
+    })
+  | (EventBase & { type: "ROUTE_ENDED"; routePlanId: string; eodNote: string });
 
 export type TrackerEventType = TrackerEvent["type"];
 

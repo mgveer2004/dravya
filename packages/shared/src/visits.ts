@@ -314,6 +314,8 @@ const routeIdParamsSchema = z.strictObject({ id: z.uuid() });
 /** One ACTIVE doctor / chemist in the MR's currently assigned Areas. */
 export const AdHocStopTargetInputSchema = z
   .strictObject({
+    /** Client-generated route_stop_targets.id: an offline device references it in later visit items. */
+    route_stop_target_id: z.uuid().optional(),
     target_type: TargetTypeSchema,
     doctor_id: z.uuid().optional(),
     chemist_id: z.uuid().optional(),
@@ -343,19 +345,42 @@ export type AdHocStopParams = z.output<typeof AdHocStopParamsSchema>;
  * doctors / chemists inside the MR's currently assigned Areas (not already on the route) are accepted.
  * `client_uuid` makes the creation idempotent (route_plan_stops.client_uuid).
  */
+const hasDistinctSubjects = (targets: readonly AdHocStopTargetInput[]) => {
+  const ids = targets.map((t) => t.doctor_id ?? t.chemist_id);
+  return new Set(ids).size === ids.length;
+};
+const DISTINCT_SUBJECTS = { path: ["targets"], message: "A doctor or chemist can appear only once in a stop" };
+
 export const CreateAdHocStopRequestSchema = z
   .strictObject({
     client_uuid: z.uuid(),
     targets: z.array(AdHocStopTargetInputSchema).min(1).max(ROUTE_MAX_TARGETS_PER_STOP),
   })
-  .refine(
-    (s) => {
-      const ids = s.targets.map((t) => t.doctor_id ?? t.chemist_id);
-      return new Set(ids).size === ids.length;
-    },
-    { path: ["targets"], message: "A doctor or chemist can appear only once in a stop" },
-  );
+  .refine((s) => hasDistinctSubjects(s.targets), DISTINCT_SUBJECTS);
 export type CreateAdHocStopRequest = z.output<typeof CreateAdHocStopRequestSchema>;
+
+/**
+ * AD_HOC_STOP_ADDED sync payload: the offline twin of POST /api/routes/:id/ad-hoc-stops. The item's
+ * `client_uuid` is the stop's idempotency key (route_plan_stops.client_uuid); the stop and target ids are
+ * generated on the device so visit items queued after it can reference them before the server has replied.
+ * The server re-checks ACTIVE (never PENDING_APPROVAL), the MR's assigned Areas and "not already on the route".
+ */
+export const AdHocStopAddedPayloadSchema = z
+  .strictObject({
+    route_plan_id: z.uuid(),
+    route_plan_stop_id: z.uuid(),
+    targets: z.array(AdHocStopTargetInputSchema).min(1).max(ROUTE_MAX_TARGETS_PER_STOP),
+  })
+  .refine((s) => hasDistinctSubjects(s.targets), DISTINCT_SUBJECTS)
+  .refine((s) => s.targets.every((t) => t.route_stop_target_id !== undefined), {
+    path: ["targets"],
+    message: "Every offline ad-hoc target needs its client-generated route_stop_target_id",
+  })
+  .refine((s) => new Set(s.targets.map((t) => t.route_stop_target_id)).size === s.targets.length, {
+    path: ["targets"],
+    message: "route_stop_target_id must be unique within a stop",
+  });
+export type AdHocStopAddedPayload = z.output<typeof AdHocStopAddedPayloadSchema>;
 
 export const AdHocStopResponseSchema = z.strictObject({
   stop_id: z.uuid(),
@@ -406,14 +431,37 @@ export type AdHocDecisionResponse = z.output<typeof AdHocDecisionResponseSchema>
 export const EndRouteParamsSchema = routeIdParamsSchema;
 export type EndRouteParams = z.output<typeof EndRouteParamsSchema>;
 
+/** The MR's end-of-day note for the ASM: required on every manual End Route (the 10 PM IST auto-close has none). */
+export const EOD_NOTE_MIN_LENGTH = 5;
+export const EOD_NOTE_MAX_LENGTH = 2000;
+export const EOD_NOTE_TOO_SHORT_MESSAGE = "Please write at least 5 characters about your day before ending your route.";
+
+/** Trimmed before the length checks, so "   ab  " is too short. */
+export const EodNoteSchema = z
+  .string()
+  .trim()
+  .min(EOD_NOTE_MIN_LENGTH, EOD_NOTE_TOO_SHORT_MESSAGE)
+  .max(EOD_NOTE_MAX_LENGTH, `Keep your day note under ${EOD_NOTE_MAX_LENGTH} characters.`);
+
 /**
  * POST /api/routes/:id/end (MR). One-way: the database refuses to change `route_ended_at` once set.
  * `ended_at` is the device timestamp (defaults to the server time); a future value is rejected.
  */
 export const EndRouteRequestSchema = z.strictObject({
   ended_at: IsoInstantSchema.optional(),
+  eod_note: EodNoteSchema,
 });
 export type EndRouteRequest = z.output<typeof EndRouteRequestSchema>;
+
+/**
+ * ROUTE_ENDED sync payload: the offline twin of POST /api/routes/:id/end (`occurred_at` = the device End Route
+ * time). Closes only still-PLANNED targets as EOD_AUTO_DIVERT (never a Red Alert) and stores `eod_note`.
+ */
+export const RouteEndedPayloadSchema = z.strictObject({
+  route_plan_id: z.uuid(),
+  eod_note: EodNoteSchema,
+});
+export type RouteEndedPayload = z.output<typeof RouteEndedPayloadSchema>;
 
 /** End-of-day counts over every target of the route (each target has exactly one closing outcome). */
 export const EndRouteSummarySchema = z.strictObject({
@@ -433,6 +481,8 @@ export type EndRouteSummary = z.output<typeof EndRouteSummarySchema>;
 export const EndRouteResponseSchema = z.strictObject({
   route_plan_id: z.uuid(),
   route_ended_at: IsoInstantSchema,
+  /** Null only when the 10 PM IST auto-close ended the route before the MR did. */
+  eod_note: z.string().nullable(),
   summary: EndRouteSummarySchema,
 });
 export type EndRouteResponse = z.output<typeof EndRouteResponseSchema>;

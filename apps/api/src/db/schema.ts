@@ -883,6 +883,8 @@ export const routePlans = pgTable(
     routeStartedAt: timestamptz("route_started_at"),
     navigationStartedAt: timestamptz("navigation_started_at"),
     routeEndedAt: timestamptz("route_ended_at"),
+    /** MR's End Route note for the ASM (migration 0017). NULL when the 10 PM IST auto-close ended the route. */
+    eodNote: text("eod_note"),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -911,6 +913,8 @@ export const routePlans = pgTable(
       sql`(navigation_started_at IS NULL OR route_started_at IS NOT NULL)
         AND (route_ended_at IS NULL OR (route_started_at IS NOT NULL AND route_ended_at >= route_started_at))`,
     ),
+    check("route_plans_eod_note_length", sql`eod_note IS NULL OR length(btrim(eod_note)) BETWEEN 5 AND 2000`),
+    check("route_plans_eod_note_needs_end", sql`eod_note IS NULL OR route_ended_at IS NOT NULL`),
   ],
 ).enableRLS();
 

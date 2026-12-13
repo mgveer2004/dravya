@@ -2,10 +2,12 @@ import { z } from "zod";
 import { ConsentTypeSchema, TargetTypeSchema } from "./enums.ts";
 import { LocationPingPayloadSchema } from "./live-map.ts";
 import {
+  AdHocStopAddedPayloadSchema,
   EodAutoDivertPayloadSchema,
   IsoInstantSchema,
   LeftWithoutSubmitPayloadSchema,
   MrDivertedPayloadSchema,
+  RouteEndedPayloadSchema,
   VisitSubmissionPayloadSchema,
   YellowAlertPayloadSchema,
   isCleanNoAnswer,
@@ -42,17 +44,25 @@ export const SYNC_EVENT_TYPES = [
   "CONSENT_RECORD",
   "LOCATION_PING",
   "LOCATION_HEARTBEAT",
+  "AD_HOC_STOP_ADDED",
+  "ROUTE_ENDED",
 ] as const;
 export const SyncEventTypeSchema = z.enum(SYNC_EVENT_TYPES);
 export type SyncEventType = z.infer<typeof SyncEventTypeSchema>;
 
-/** local_outbox_queue.priority: 1 = Visit Submissions, 2 = Diverts / Red + Yellow Alerts, 3 = Joint / DLP / Consent, 4 = Pings. */
+/**
+ * local_outbox_queue.priority: 1 = Ad-hoc stops + Visit Submissions, 2 = Diverts / Red + Yellow Alerts / End Route,
+ * 3 = Joint / DLP / Consent, 4 = Pings. An ad-hoc stop shares priority 1 so it always precedes (FIFO) the visit of
+ * its own targets; ROUTE_ENDED is created last on the device, so it follows every visit and divert queued before it.
+ */
 export const SYNC_EVENT_PRIORITY: Record<SyncEventType, 1 | 2 | 3 | 4> = {
+  AD_HOC_STOP_ADDED: 1,
   VISIT_SUBMISSION: 1,
   MR_DIVERTED: 2,
   LEFT_WITHOUT_SUBMIT: 2,
   YELLOW_ALERT: 2,
   EOD_AUTO_DIVERT: 2,
+  ROUTE_ENDED: 2,
   JOINT_VISIT_ANSWER: 3,
   DLP_INCIDENT: 3,
   CONSENT_RECORD: 3,
@@ -123,7 +133,7 @@ export const ConsentRecordPayloadSchema = z
 export type ConsentRecordPayload = z.output<typeof ConsentRecordPayloadSchema>;
 
 /* -------------------------------------------------------------------------- */
-/* Batch item (discriminated union of the 10 event types)                      */
+/* Batch item (discriminated union of the 12 event types)                      */
 /* -------------------------------------------------------------------------- */
 
 const item = <T extends (typeof SYNC_EVENT_TYPES)[number], P extends z.ZodType>(eventType: T, payload: P) =>
@@ -146,6 +156,8 @@ export const SyncItemSchema = z.discriminatedUnion("event_type", [
   item("CONSENT_RECORD", ConsentRecordPayloadSchema),
   item("LOCATION_PING", LocationPingPayloadSchema),
   item("LOCATION_HEARTBEAT", LocationPingPayloadSchema),
+  item("AD_HOC_STOP_ADDED", AdHocStopAddedPayloadSchema),
+  item("ROUTE_ENDED", RouteEndedPayloadSchema),
 ]);
 export type SyncItem = z.output<typeof SyncItemSchema>;
 export type SyncItemOf<T extends SyncEventType> = Extract<SyncItem, { event_type: T }>;
@@ -186,10 +198,14 @@ export const SYNC_ERROR_CODES = [
   "FORBIDDEN",
   "NOT_FOUND",
   "ROUTE_NOT_STARTED",
+  "ROUTE_NOT_TODAY",
+  "ROUTE_ALREADY_ENDED",
   "OCCURRED_AT_IN_FUTURE",
   "TARGET_ALREADY_CLOSED",
+  "TARGET_NOT_ACTIVE",
   "TARGET_NOT_IN_MR_AREA",
   "TARGET_ALREADY_ON_ROUTE",
+  "QUESTION_BANK_INCOMPLETE",
   "ALL_QUESTIONS_UNANSWERED",
   "SNIPER_TOO_FAR",
   "STOCK_CHECK_NOT_ALLOWED",

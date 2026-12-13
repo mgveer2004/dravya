@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import type { RouteTarget } from "../src/api/read-models";
 import { DEFAULT_TRACKER_CONFIG } from "../src/features/tracker/config";
-import { processLocationPing } from "../src/features/tracker/engine";
+import { processLocationPing, TrackerInputError } from "../src/features/tracker/engine";
 import { toLocationPing } from "../src/features/tracker/location-fix";
 import { heartbeatToOutboxItem } from "../src/features/tracker/outbox-mappers";
 import { LOCATION_REQUIRED_MESSAGE, routeCutoffMs } from "../src/features/tracker/runtime";
@@ -12,7 +12,7 @@ import { peekOutboxBatch, toSyncItem } from "../src/storage/outbox";
 import { loadTrackerState } from "../src/storage/tracker-state";
 import { createTempSqliteDriver } from "./support/fakes";
 import { plan, stop, USER_ID } from "./support/home-fixtures";
-import { BASE, chemistAt, createTrackerSim, doctorAt, north, typesOf } from "./support/tracker-fixtures";
+import { adHocSubject, AREA_ID, BASE, chemistAt, createTrackerSim, DAY_NOTE, doctorAt, north, OTHER_AREA_ID, typesOf } from "./support/tracker-fixtures";
 import { countOf, createFakeClock, createRuntimeHarness, drain, freshTrackerDb, outboxTypes } from "./support/tracker-hardware";
 
 const DWELL = DEFAULT_TRACKER_CONFIG.doorstepDwellSec;
@@ -366,7 +366,7 @@ describe("End Route", () => {
     await h.runtime.handleLocationPing(h.clock.fix(north(-400)));
     assert.ok((await h.runtime.readTracking()).state?.pins[pinIdOf(routePlan.stops[0]!.targets[0]!)]?.redStartedAt, "red clock running");
 
-    await h.runtime.endRoute();
+    await h.runtime.endRoute(DAY_NOTE);
     h.clock.advance(DEFAULT_TRACKER_CONFIG.leaveDurationSec * 2);
     await h.runtime.handleClockTick();
     await h.runtime.handleLocationPing(h.clock.fix(north(-900)));
@@ -394,11 +394,138 @@ describe("End Route", () => {
     const seen: (string | undefined)[] = [];
     const unsubscribe = h.runtime.subscribe(() => seen.push(h.runtime.getSnapshot().state?.status));
     await h.runtime.startRoute(twoStopRoute().routePlan);
-    await h.runtime.endRoute();
+    await h.runtime.endRoute(DAY_NOTE);
     unsubscribe();
     await h.runtime.handleClockTick();
     assert.deepEqual(seen.slice(0, 2), ["TRACKING", "ENDED"]);
     assert.equal(seen.at(-1), "ENDED");
+  });
+});
+
+const armedIds = (h: { location: { armed: readonly { identifier: string }[] } }) => h.location.armed.map((region) => region.identifier);
+
+const rejectsCode = (promise: Promise<unknown>, code: string) =>
+  assert.rejects(promise, (err: unknown) => err instanceof TrackerInputError && err.code === code);
+
+/** Three Front Door doctors 3 km apart. */
+function threeStopRoute() {
+  const doctors = [doctorAt(BASE), doctorAt(north(3000), "FRONT_DOOR", "Dr. Iyer"), doctorAt(north(6000), "FRONT_DOOR", "Dr. Rao")];
+  return { routePlan: plan(doctors.map((doctor, index) => stop(index + 1, [doctor]))), doctors };
+}
+
+describe("GO (selectActiveStop) on the runtime", () => {
+  it("re-arms ONLY the chosen stop's geofences, and is refused while ARRIVED without touching them", async () => {
+    const { routePlan, doctor, doctor2, chemist2 } = twoStopRoute();
+    const h = await createRuntimeHarness();
+    await h.runtime.startRoute(routePlan);
+    assert.deepEqual(h.location.armed.map((region) => region.identifier), [pinIdOf(doctor)]);
+
+    await h.runtime.selectActiveStop(routePlan.stops[1]!.id);
+    assert.deepEqual(h.location.armed.map((region) => region.identifier), [pinIdOf(doctor2), pinIdOf(chemist2)]);
+    assert.deepEqual(h.runtime.getSnapshot().armedPinIds, [pinIdOf(doctor2), pinIdOf(chemist2)]);
+    assert.equal((await h.runtime.readTracking()).state?.activeStopId, routePlan.stops[1]!.id, "committed to SQLite");
+
+    await h.runtime.handleLocationPing(h.clock.fix(north(3000)));
+    const history = h.location.armHistory.length;
+    await rejectsCode(h.runtime.selectActiveStop(routePlan.stops[0]!.id), "CANNOT_SWITCH_WHILE_ARRIVED");
+    assert.equal(h.location.armHistory.length, history);
+    assert.equal((await h.runtime.readTracking()).state?.activeStopId, routePlan.stops[1]!.id);
+  });
+
+  it("diverting the last stop disarms every geofence but keeps tracking; GO on a diverted stop reopens and re-arms it", async () => {
+    const { routePlan, doctors } = threeStopRoute();
+    const h = await createRuntimeHarness();
+    await h.runtime.startRoute(routePlan);
+
+    await h.runtime.divertStop("Clinic closed", routePlan.stops[2]!.id);
+    assert.deepEqual(h.location.armed.map((region) => region.identifier), [pinIdOf(doctors[2]!)], "Stop 2 is skipped, not diverted");
+    await h.runtime.divertStop("Doctor on leave");
+    await h.runtime.divertStop("Road blocked");
+    assert.deepEqual(h.location.armed, []);
+    assert.deepEqual(h.runtime.getSnapshot().armedPinIds, []);
+    const state = (await h.runtime.readTracking()).state;
+    assert.equal(state?.status, "TRACKING");
+    assert.equal(state?.activeStopId, null);
+    assert.deepEqual(h.location.continuous, { distanceFilterM: 20 }, "the route stays open: tracking continues");
+    assert.equal(h.timers.active.size, 1);
+
+    await h.runtime.selectActiveStop(routePlan.stops[0]!.id);
+    assert.deepEqual(armedIds(h), [pinIdOf(doctors[0]!)]);
+    assert.equal(countOf(await outboxTypes(h.db), "MR_DIVERTED"), 3, "reopening queues nothing");
+  });
+});
+
+describe("ad-hoc stops on the runtime", () => {
+  it("commits AD_HOC_STOP_ADDED with device-generated ids, arms it when nothing is armed and flushes when online", async () => {
+    const h = await createRuntimeHarness({ online: true });
+    const routePlan = plan([stop(1, [doctorAt(BASE)])]);
+    await h.runtime.startRoute(routePlan);
+    await h.runtime.divertStop("Clinic closed");
+    await drain();
+    const flushesBefore = h.flushes.count;
+
+    const subject = adHocSubject(north(2000));
+    const added = await h.runtime.addAdHocStop({ entity: subject, areaIds: [AREA_ID] });
+    assert.equal(added.armed, true);
+    assert.deepEqual(h.location.armed.map((region) => region.identifier), [`FRONT_DOOR:${subject.entityId}`]);
+
+    const item = (await peekOutboxBatch(h.db)).map(toSyncItem).find((candidate) => candidate.event_type === "AD_HOC_STOP_ADDED");
+    assert.ok(item?.event_type === "AD_HOC_STOP_ADDED");
+    const state = (await h.runtime.readTracking()).state;
+    const stored = state?.stops.at(-1);
+    assert.equal(stored?.isAdHoc, true);
+    assert.deepEqual(item.payload, {
+      route_plan_id: routePlan.id,
+      route_plan_stop_id: added.stopId,
+      targets: [{ route_stop_target_id: stored?.entities[0]?.entityId, target_type: "DOCTOR", doctor_id: subject.entityId, is_linked_chemist: false }],
+    });
+    await drain();
+    assert.ok(h.flushes.count > flushesBefore);
+  });
+
+  it("rejects PENDING_APPROVAL and out-of-Area entities without writing anything, and never breaks the ARRIVED lock", async () => {
+    const { routePlan, doctor } = twoStopRoute();
+    const h = await createRuntimeHarness();
+    await h.runtime.startRoute(routePlan);
+    await rejectsCode(h.runtime.addAdHocStop({ entity: adHocSubject(north(900), { status: "PENDING_APPROVAL" }), areaIds: [AREA_ID] }), "AD_HOC_NOT_ACTIVE");
+    await rejectsCode(h.runtime.addAdHocStop({ entity: adHocSubject(north(900), { areaId: OTHER_AREA_ID }), areaIds: [AREA_ID] }), "AD_HOC_OUT_OF_AREA");
+    assert.deepEqual(await outboxTypes(h.db), []);
+
+    await h.runtime.handleLocationPing(h.clock.fix(north(10)));
+    const added = await h.runtime.addAdHocStop({ entity: adHocSubject(north(900)), areaIds: [AREA_ID] }, { activateNow: true });
+    assert.equal(added.armed, false);
+    assert.deepEqual(h.location.armed.map((region) => region.identifier), [pinIdOf(doctor)]);
+    assert.equal(countOf(await outboxTypes(h.db), "AD_HOC_STOP_ADDED"), 1);
+  });
+});
+
+describe("End Route day note on the runtime", () => {
+  it("refuses a short note before anything stops; a valid note queues ROUTE_ENDED with the trimmed eod_note and keeps MR_DIVERTED", async () => {
+    const { routePlan } = threeStopRoute();
+    const h = await createRuntimeHarness({ online: true });
+    await h.runtime.startRoute(routePlan);
+    await h.runtime.divertStop("Clinic closed");
+
+    await rejectsCode(h.runtime.endRoute("   ab  "), "EOD_NOTE_TOO_SHORT");
+    assert.equal((await h.runtime.readTracking()).state?.status, "TRACKING");
+    assert.deepEqual(h.location.continuous, { distanceFilterM: 20 });
+    assert.notDeepEqual(h.location.armed, []);
+    assert.equal(h.background.registeredIntervalMin, 15);
+    assert.equal(h.timers.active.size, 1);
+
+    await h.runtime.endRoute("  Covered Andheri West today.  ");
+    const state = (await h.runtime.readTracking()).state;
+    assert.equal(state?.status, "ENDED");
+    assert.equal(state?.eodNote, "Covered Andheri West today.");
+    assert.deepEqual(state?.stops.map((s) => s.entities[0]?.outcome), ["MR_DIVERTED", "EOD_AUTO_DIVERT", "EOD_AUTO_DIVERT"]);
+    const types = await outboxTypes(h.db);
+    assert.deepEqual(types.slice(-3), ["EOD_AUTO_DIVERT", "EOD_AUTO_DIVERT", "ROUTE_ENDED"]);
+    const ended = (await peekOutboxBatch(h.db)).map(toSyncItem).find((item) => item.event_type === "ROUTE_ENDED");
+    assert.ok(ended?.event_type === "ROUTE_ENDED");
+    assert.deepEqual(ended.payload, { route_plan_id: routePlan.id, eod_note: "Covered Andheri West today." });
+    assert.equal(h.location.continuous, null);
+    assert.deepEqual(h.location.armed, []);
+    assert.equal(h.timers.active.size, 0);
   });
 });
 

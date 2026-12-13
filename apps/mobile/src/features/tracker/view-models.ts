@@ -5,7 +5,7 @@ import { arrivalRadiusM, MAX_COARSE_ACCURACY_M, type TrackerConfig } from "./con
 import { distanceToPinM } from "./geo";
 import { LOCATION_REQUIRED_MESSAGE, ROUTE_ALREADY_ENDED_MESSAGE } from "./runtime";
 import { SNIPER_MESSAGES, type SniperBlockCode, type SniperEvaluation } from "./sniper";
-import { getActiveStop, unresolvedEntities } from "./state-queries";
+import { allStopsPermanentlyFinished, getActiveStop, unresolvedEntities } from "./state-queries";
 import type { LatLng, PinKind, StopStatus, TrackerEntity, TrackerEvent, TrackerState, TrackerStop } from "./types";
 
 /**
@@ -398,7 +398,8 @@ export function buildStopAdvanceMessage(state: TrackerState | null, previousStop
   const verb = previous.status === "MR_DIVERTED" ? "Diverted" : "Complete";
   const head = `Stop ${stopNumberOf(state, previousStopId)} ${verb}`;
   const next = getActiveStop(state);
-  return next ? `${head} — Arming Stop ${stopNumberOf(state, next.stopId)}` : `${head} — All stops finished`;
+  if (next) return `${head} — Arming Stop ${stopNumberOf(state, next.stopId)}`;
+  return allStopsPermanentlyFinished(state) ? `${head} — All stops finished` : `${head} — Revisit a diverted stop or End Route`;
 }
 
 /* -------------------------------------------------------------------------- */

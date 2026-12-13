@@ -604,6 +604,32 @@ async function main(): Promise<void> {
         fieldPrivs.trail_index,
       fieldPrivs,
     );
+
+    // 6d. End Route note + revisitable diverts (migration 0017).
+    const [revisit] = await rows<{
+      triggers: number;
+      definer_ok: boolean;
+      chain_locked: boolean;
+      eod_note_nullable: boolean;
+    }>(`
+      SELECT (SELECT count(*)::int FROM pg_trigger WHERE NOT tgisinternal AND tgenabled = 'O'
+                AND tgname IN ('visits_revisit_guard', 'visits_count_revisit')) AS triggers,
+             (SELECT bool_and(p.prosecdef = (p.proname = 'visits_count_revisit')
+                              AND NOT has_function_privilege('public', p.oid, 'EXECUTE')
+                              AND EXISTS (SELECT 1 FROM unnest(coalesce(p.proconfig, ARRAY[]::text[])) AS c WHERE c LIKE 'search_path=%'))
+                FROM pg_proc AS p JOIN pg_namespace AS n ON n.oid = p.pronamespace
+               WHERE n.nspname = 'app_private' AND p.proname IN ('visits_revisit_guard', 'visits_count_revisit')) AS definer_ok,
+             NOT (has_column_privilege('app_request', 'public.visits', 'mr_user_id', 'UPDATE')
+                  OR has_column_privilege('app_request', 'public.visits', 'route_stop_target_id', 'UPDATE')
+                  OR has_column_privilege('app_request', 'public.visits', 'divert_reason', 'UPDATE')) AS chain_locked,
+             EXISTS (SELECT 1 FROM information_schema.columns
+                     WHERE table_schema = 'public' AND table_name = 'route_plans' AND column_name = 'eod_note'
+                       AND is_nullable = 'YES') AS eod_note_nullable`);
+    record(
+      "revisitable diverts: revisit guard + count triggers enabled and hardened, visit chain columns locked, route_plans.eod_note nullable",
+      !!revisit && revisit.triggers === 2 && revisit.definer_ok && revisit.chain_locked && revisit.eod_note_nullable,
+      revisit,
+    );
     const [stockShape] = await rows<{
       products_read_only: boolean;
       products_unique: boolean;

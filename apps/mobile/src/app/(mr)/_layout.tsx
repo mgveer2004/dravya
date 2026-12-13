@@ -3,7 +3,7 @@ import { useMorningPrefetchAutoRun } from "../../home/use-home-data";
 import { colors } from "../../theme/tokens";
 
 /** Land on the tab bar; flow / full-page screens (planner, add forms, doctor + chemist profiles) push above it. */
-export const unstable_settings = { initialRouteName: "(tabs)" };
+export const unstable_settings = { anchor: "(tabs)" };
 
 /**
  * MR shell: a Stack whose root screen is the 5-tab bar (`(tabs)`). Everything that is not a tab (planner, schedule,
