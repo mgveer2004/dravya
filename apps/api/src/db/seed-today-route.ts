@@ -3,11 +3,18 @@
  *
  * Rebuilds today's (IST) route for the dev MR of Area DEV-TST-01 around one point, usually the tester's desk:
  *
- *   Stop 1   0 m          Dr. Ananya Sharma (FRONT_DOOR)                      -> arrival + 60 s doorstep dwell
- *   Stop 2   35 m north   Dr. Vikram Rao (FRONT_DOOR)                         -> dual-pin arrival,
- *            35 m south   + Lakshmi Medicals (his PRIMARY linked chemist)        independent doorstep locks
- *   Stop 3   450 m east   City Care Hospital MAIN_GATE: Dr. Meera Iyer (gate)  -> upcoming gray pins,
- *                         + Dr. Arjun Menon (joins the gate pin)                 Red Alert beyond 250 m
+ *   Stop 1   35 m north      Dr. Ananya Sharma (FRONT_DOOR)             -> immediate arrival (<= 120 m) + 60 s dwell (<= 50 m)
+ *   Stop 2   45 m east       Dr. Vikram Rao (FRONT_DOOR)                -> dual-pin linked stop nearby
+ *            70 m east       + Lakshmi Medicals (his PRIMARY chemist)
+ *   Stop 3   220 m south     Dr. Meera Nair (FRONT_DOOR)                -> outside the 120 m circle: EN_ROUTE, GO, Target-Pick Divert
+ *   Stop 4   360 m west      City Care Hospital MAIN_GATE: Dr. Meera Iyer (gate) + Dr. Arjun Menon (joins the gate pin)
+ *                                                                       -> stays planned / distant (> 250 m)
+ *   Stop 5   480 m northeast Dr. Karthik Shetty (FRONT_DOOR)            -> jump straight to the last stop (> 350 m)
+ *
+ * Not on the route, but ACTIVE in the same Micro-Area for the `+ Add Stop` (Ad-Hoc) picker:
+ *
+ *   Extra    200 m southeast Dr. Sunita Kulkarni (FRONT_DOOR doctor)
+ *   Extra    280 m northwest Ganesh Pharmacy (chemist, no link)
  *
  * The plan is PUBLISHED, WORKDAY and a Joint Visit Day with the MR's ASM. `--lat` / `--lng` default to the Dev
  * Jayanagar territory.
@@ -97,6 +104,36 @@ const DOCTORS = {
     phone: "+919000000112",
   },
   meera: {
+    fullName: "Dr. Meera Nair",
+    specialty: "Gynaecologist",
+    qualification: "MBBS, MS OBG",
+    category: "B",
+    facilityType: "FRONT_DOOR",
+    clinicName: "Nair Women's Clinic",
+    address: "58, 5th Block, Jayanagar, Bengaluru",
+    phone: "+919000000115",
+  },
+  karthik: {
+    fullName: "Dr. Karthik Shetty",
+    specialty: "Pulmonologist",
+    qualification: "MBBS, MD Pulmonary Medicine",
+    category: "A",
+    facilityType: "FRONT_DOOR",
+    clinicName: "Shetty Chest Clinic",
+    address: "12, 6th Block, Jayanagar, Bengaluru",
+    phone: "+919000000116",
+  },
+  sunita: {
+    fullName: "Dr. Sunita Kulkarni",
+    specialty: "Paediatrician",
+    qualification: "MBBS, DCH",
+    category: "C",
+    facilityType: "FRONT_DOOR",
+    clinicName: "Kulkarni Child Care",
+    address: "47, 4th Block, Jayanagar, Bengaluru",
+    phone: "+919000000117",
+  },
+  gateOwner: {
     fullName: "Dr. Meera Iyer",
     specialty: "Cardiologist",
     qualification: "MBBS, DM Cardiology",
@@ -118,20 +155,43 @@ const DOCTORS = {
   },
 } as const satisfies Record<string, DoctorSpec>;
 
-const CHEMIST = {
-  name: "Lakshmi Medicals",
-  ownerName: "S. Lakshmi",
-  drugLicense: "KA-DEV-0101",
-  address: "36, 4th Block, Jayanagar, Bengaluru",
-  phone: "+919000000211",
-} as const;
+interface ChemistSpec {
+  name: string;
+  ownerName: string;
+  drugLicense: string;
+  address: string;
+  phone: string;
+}
 
-/** Stop distances (metres) and bearings from the origin. */
+const CHEMISTS = {
+  lakshmi: {
+    name: "Lakshmi Medicals",
+    ownerName: "S. Lakshmi",
+    drugLicense: "KA-DEV-0101",
+    address: "36, 4th Block, Jayanagar, Bengaluru",
+    phone: "+919000000211",
+  },
+  ganesh: {
+    name: "Ganesh Pharmacy",
+    ownerName: "R. Ganesh",
+    drugLicense: "KA-DEV-0102",
+    address: "63, 4th Block, Jayanagar, Bengaluru",
+    phone: "+919000000212",
+  },
+} as const satisfies Record<string, ChemistSpec>;
+
+/** Distances (metres) and bearings (0 = north, 90 = east) from the origin. */
 const LAYOUT = {
-  stop2Doctor: { meters: 35, bearing: 0 },
-  // Opposite side of the origin: ~70 m from Dr. Vikram Rao, so each pin's 50 m doorstep lock is reachable alone.
-  stop2Chemist: { meters: 35, bearing: 180 },
-  stop3Gate: { meters: 450, bearing: 90 },
+  stop1Doctor: { meters: 35, bearing: 0 },
+  stop2Doctor: { meters: 45, bearing: 90 },
+  // 25 m beyond Dr. Vikram Rao, so the pair is a tight dual-pin stop, well inside the 200 m link limit.
+  stop2Chemist: { meters: 70, bearing: 90 },
+  stop3Doctor: { meters: 220, bearing: 180 },
+  stop4Gate: { meters: 360, bearing: 270 },
+  stop5Doctor: { meters: 480, bearing: 45 },
+  // Ad-Hoc picker extras: in the Area, deliberately not on today's route.
+  extraDoctor: { meters: 200, bearing: 135 },
+  extraChemist: { meters: 280, bearing: 315 },
 } as const;
 
 /* -------------------------------------------------------------------------- */
@@ -200,11 +260,11 @@ async function upsertDoctor(client: DbClient, ctx: Context, spec: DoctorSpec, pi
   return existing.id;
 }
 
-async function upsertChemist(client: DbClient, ctx: Context, pin: Point): Promise<string> {
+async function upsertChemist(client: DbClient, ctx: Context, spec: ChemistSpec, pin: Point): Promise<string> {
   const existing = await maybeOne<{ id: string }>(
     client,
     "SELECT id FROM public.chemists WHERE micro_area_id = $1 AND name = $2 AND status <> 'REJECTED'",
-    [ctx.microAreaId, CHEMIST.name],
+    [ctx.microAreaId, spec.name],
   );
   if (!existing) {
     const created = await requireOne<{ id: string }>(
@@ -216,7 +276,7 @@ async function upsertChemist(client: DbClient, ctx: Context, pin: Point): Promis
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 8, now(), 'ACTIVE', 'MR', $9, $10, now())
        RETURNING id`,
       [
-        CHEMIST.name, CHEMIST.ownerName, CHEMIST.phone, ctx.microAreaId, CHEMIST.address, CHEMIST.drugLicense,
+        spec.name, spec.ownerName, spec.phone, ctx.microAreaId, spec.address, spec.drugLicense,
         pin.latitude, pin.longitude, ctx.mrId, ctx.asmId,
       ],
     );
@@ -258,6 +318,8 @@ export interface TodayRouteResult {
   replacedStops: number;
   origin: Point;
   stops: { sequence: number; label: string; pin: Point; meters: number }[];
+  /** ACTIVE Area entities left off the route for the `+ Add Stop` picker. */
+  extras: { label: string; pin: Point; meters: number }[];
 }
 
 /** One transaction on an owner-level connection. Exported for the PGlite test harness. */
@@ -295,16 +357,27 @@ export async function seedTodayRoute(client: DbClient, origin: Point = DEFAULT_O
     const ctx: Context = { mrId: mr.id, asmId: asm.id, microAreaId: microArea.id };
 
     /* ---- Entities, pinned around the origin -------------------------------------------------------------- */
-    const vikramPin = offsetPoint(origin, LAYOUT.stop2Doctor.meters, LAYOUT.stop2Doctor.bearing);
-    const lakshmiPin = offsetPoint(origin, LAYOUT.stop2Chemist.meters, LAYOUT.stop2Chemist.bearing);
-    const gatePin = offsetPoint(origin, LAYOUT.stop3Gate.meters, LAYOUT.stop3Gate.bearing);
+    const pinAt = (spot: { meters: number; bearing: number }) => offsetPoint(origin, spot.meters, spot.bearing);
+    const ananyaPin = pinAt(LAYOUT.stop1Doctor);
+    const vikramPin = pinAt(LAYOUT.stop2Doctor);
+    const lakshmiPin = pinAt(LAYOUT.stop2Chemist);
+    const meeraPin = pinAt(LAYOUT.stop3Doctor);
+    const gatePin = pinAt(LAYOUT.stop4Gate);
+    const karthikPin = pinAt(LAYOUT.stop5Doctor);
+    const sunitaPin = pinAt(LAYOUT.extraDoctor);
+    const ganeshPin = pinAt(LAYOUT.extraChemist);
 
-    const ananyaId = await upsertDoctor(client, ctx, DOCTORS.ananya, origin, null);
+    const ananyaId = await upsertDoctor(client, ctx, DOCTORS.ananya, ananyaPin, null);
     const vikramId = await upsertDoctor(client, ctx, DOCTORS.vikram, vikramPin, null);
-    const lakshmiId = await upsertChemist(client, ctx, lakshmiPin);
+    const lakshmiId = await upsertChemist(client, ctx, CHEMISTS.lakshmi, lakshmiPin);
     await ensurePrimaryLink(client, ctx, vikramId, lakshmiId);
-    const meeraId = await upsertDoctor(client, ctx, DOCTORS.meera, gatePin, null);
-    const arjunId = await upsertDoctor(client, ctx, DOCTORS.arjun, gatePin, meeraId);
+    const meeraId = await upsertDoctor(client, ctx, DOCTORS.meera, meeraPin, null);
+    const gateOwnerId = await upsertDoctor(client, ctx, DOCTORS.gateOwner, gatePin, null);
+    const arjunId = await upsertDoctor(client, ctx, DOCTORS.arjun, gatePin, gateOwnerId);
+    const karthikId = await upsertDoctor(client, ctx, DOCTORS.karthik, karthikPin, null);
+    // Ad-Hoc picker extras: ACTIVE in the Area, never given a stop.
+    await upsertDoctor(client, ctx, DOCTORS.sunita, sunitaPin, null);
+    await upsertChemist(client, ctx, CHEMISTS.ganesh, ganeshPin);
 
     /* ---- Today's plan: reuse the row, drop every stop, clear the MR lifecycle ---------------------------- */
     const { id: today } = await requireOne<{ id: string }>(
@@ -346,7 +419,9 @@ export async function seedTodayRoute(client: DbClient, origin: Point = DEFAULT_O
     const stopPlan: { targets: { doctorId?: string; chemistId?: string; linked?: true }[] }[] = [
       { targets: [{ doctorId: ananyaId }] },
       { targets: [{ doctorId: vikramId }, { chemistId: lakshmiId, linked: true }] },
-      { targets: [{ doctorId: meeraId }, { doctorId: arjunId }] },
+      { targets: [{ doctorId: meeraId }] },
+      { targets: [{ doctorId: gateOwnerId }, { doctorId: arjunId }] },
+      { targets: [{ doctorId: karthikId }] },
     ];
     for (const [index, stop] of stopPlan.entries()) {
       const stopRow = await requireOne<{ id: string }>(
@@ -372,15 +447,26 @@ export async function seedTodayRoute(client: DbClient, origin: Point = DEFAULT_O
       replacedStops,
       origin,
       stops: [
-        { sequence: 1, label: `${DOCTORS.ananya.fullName} (Front Door)`, pin: origin, meters: 0 },
+        { sequence: 1, label: `${DOCTORS.ananya.fullName} (Front Door)`, pin: ananyaPin, meters: LAYOUT.stop1Doctor.meters },
         { sequence: 2, label: `${DOCTORS.vikram.fullName} (Front Door)`, pin: vikramPin, meters: LAYOUT.stop2Doctor.meters },
-        { sequence: 2, label: `${CHEMIST.name} (linked PRIMARY chemist)`, pin: lakshmiPin, meters: LAYOUT.stop2Chemist.meters },
         {
-          sequence: 3,
-          label: `${DOCTORS.meera.clinicName} Main Gate: ${DOCTORS.meera.fullName} + ${DOCTORS.arjun.fullName}`,
-          pin: gatePin,
-          meters: LAYOUT.stop3Gate.meters,
+          sequence: 2,
+          label: `${CHEMISTS.lakshmi.name} (linked PRIMARY chemist)`,
+          pin: lakshmiPin,
+          meters: LAYOUT.stop2Chemist.meters,
         },
+        { sequence: 3, label: `${DOCTORS.meera.fullName} (Front Door)`, pin: meeraPin, meters: LAYOUT.stop3Doctor.meters },
+        {
+          sequence: 4,
+          label: `${DOCTORS.gateOwner.clinicName} Main Gate: ${DOCTORS.gateOwner.fullName} + ${DOCTORS.arjun.fullName}`,
+          pin: gatePin,
+          meters: LAYOUT.stop4Gate.meters,
+        },
+        { sequence: 5, label: `${DOCTORS.karthik.fullName} (Front Door)`, pin: karthikPin, meters: LAYOUT.stop5Doctor.meters },
+      ],
+      extras: [
+        { label: `${DOCTORS.sunita.fullName} (Ad-Hoc doctor, not on route)`, pin: sunitaPin, meters: LAYOUT.extraDoctor.meters },
+        { label: `${CHEMISTS.ganesh.name} (Ad-Hoc chemist, not on route)`, pin: ganeshPin, meters: LAYOUT.extraChemist.meters },
       ],
     };
   } catch (err) {
@@ -423,6 +509,10 @@ function printSummary(result: TodayRouteResult): void {
   ];
   for (const stop of result.stops) {
     lines.push(`  Stop ${stop.sequence}  ${String(stop.meters).padStart(3)} m  ${fmt(stop.pin)}  ${stop.label}`);
+  }
+  lines.push("");
+  for (const extra of result.extras) {
+    lines.push(`  Extra   ${String(extra.meters).padStart(3)} m  ${fmt(extra.pin)}  ${extra.label}`);
   }
   lines.push("", "On the phone: pull to refresh Home (forces the morning prefetch), then open the Live Route.", "");
   process.stdout.write(lines.join("\n"));

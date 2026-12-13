@@ -106,8 +106,6 @@ export default function LiveRoute() {
         activeStopId={active?.stopId ?? null}
         topInset={topInset}
         bottomInset={sheetHeight}
-        onOpenStops={() => setOverlay({ kind: "STOPS" })}
-        onAddStop={ended ? null : () => setOverlay({ kind: "AD_HOC" })}
         onGo={go}
         onPinSelected={() => setSheetExpanded(false)}
       />

@@ -22,9 +22,6 @@ type Props = {
   /** Height of the floating header (top) and of the collapsed bottom sheet (bottom) drawn over the map. */
   topInset: number;
   bottomInset: number;
-  onOpenStops: () => void;
-  /** Null once the route has ended. */
-  onAddStop: (() => void) | null;
   onGo: (stopId: string, label: string) => unknown;
   /** A pin was tapped (the screen collapses the sheet so the preview card shows). */
   onPinSelected?: () => void;
@@ -46,21 +43,17 @@ export function LiveRouteMap(props: Props) {
   return <ConfiguredMap {...props} provider={MAP_CHOICE.provider} />;
 }
 
-function MapUnavailable({ onOpenStops, onAddStop, topInset }: Props) {
+function MapUnavailable({ topInset }: Props) {
   return (
     <View style={[styles.container, styles.unavailable, { paddingTop: topInset }]}>
       <Ionicons name="map-outline" size={28} color={colors.textMuted} />
       <Text style={styles.unavailableTitle}>Map is not set up in this build</Text>
       <Text style={styles.unavailableBody}>Arrival detection and visit checks keep working without it.</Text>
-      <View style={styles.unavailableActions}>
-        <MapControl icon="list-outline" label="Today's Stops" onPress={onOpenStops} />
-        {onAddStop ? <MapControl icon="add" label="Add Stop" onPress={onAddStop} accent /> : null}
-      </View>
     </View>
   );
 }
 
-function ConfiguredMap({ pins, focus, userFix, activeStopId, topInset, bottomInset, onOpenStops, onAddStop, onGo, onPinSelected, provider }: Props & { provider: "google" | undefined }) {
+function ConfiguredMap({ pins, focus, userFix, activeStopId, topInset, bottomInset, onGo, onPinSelected, provider }: Props & { provider: "google" | undefined }) {
   const mapRef = useRef<MapView>(null);
   const [layer, setLayer] = useState<MapLayer>(DEFAULT_MAP_LAYER);
   // A selection belongs to the target it was made under: a new active stop clears the preview card.
@@ -144,8 +137,6 @@ function ConfiguredMap({ pins, focus, userFix, activeStopId, topInset, bottomIns
       <View style={[styles.controls, { top: topInset + spacing.xs }]} pointerEvents="box-none">
         <MapLayerToggle layer={layer} onChange={setLayer} />
         <MapControl icon="locate-outline" label="Recenter on Me" onPress={recenter} />
-        <MapControl icon="list-outline" label="Today's Stops" onPress={onOpenStops} />
-        {onAddStop ? <MapControl icon="add" label="Add Stop" onPress={onAddStop} accent /> : null}
       </View>
 
       {selected ? <PinPreviewCard pin={selected} bottom={bottomInset + spacing.sm} onGo={onGo} onClose={() => setSelectedKey(null)} /> : null}
@@ -153,10 +144,10 @@ function ConfiguredMap({ pins, focus, userFix, activeStopId, topInset, bottomIns
   );
 }
 
-function MapControl({ icon, label, onPress, accent = false }: { icon: keyof typeof Ionicons.glyphMap; label: string; onPress: () => void; accent?: boolean }) {
+function MapControl({ icon, label, onPress }: { icon: keyof typeof Ionicons.glyphMap; label: string; onPress: () => void }) {
   return (
-    <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress} style={({ pressed }) => [styles.control, accent && styles.controlAccent, pressed && styles.pressed]}>
-      <Ionicons name={icon} size={accent ? 24 : 22} color={accent ? colors.field.onPrimary : colors.field.primary} />
+    <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress} style={({ pressed }) => [styles.control, pressed && styles.pressed]}>
+      <Ionicons name={icon} size={22} color={colors.field.primary} />
     </Pressable>
   );
 }
@@ -237,7 +228,6 @@ const styles = StyleSheet.create({
   unavailable: { alignItems: "center", justifyContent: "center", gap: spacing.xs, padding: spacing.lg },
   unavailableTitle: { ...typography.heading, color: colors.text, textAlign: "center" },
   unavailableBody: { ...typography.body, color: colors.textSecondary, textAlign: "center" },
-  unavailableActions: { flexDirection: "row", gap: spacing.xs, marginTop: spacing.xs },
   controls: { position: "absolute", right: spacing.sm, gap: spacing.xs },
   control: {
     width: touchTarget.min,
@@ -250,7 +240,6 @@ const styles = StyleSheet.create({
     borderColor: colors.field.controlBorder,
     ...shadows.floating,
   },
-  controlAccent: { backgroundColor: colors.field.primary, borderColor: colors.field.primary },
   pressed: { opacity: 0.85 },
   markerWrap: { alignItems: "center", paddingHorizontal: 2, paddingTop: 2 },
   namePill: {
