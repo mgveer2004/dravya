@@ -15,6 +15,8 @@ import { MetricCards } from "../../../features/home/metric-cards";
 import { resolvePlannerSubtitle } from "../../../features/home/planner-subtitle";
 import { QuickActions } from "../../../features/home/quick-actions";
 import { resolveTodayMetrics } from "../../../features/home/today-metrics";
+import { useTrackerView } from "../../../features/tracker/use-tracker-snapshot";
+import { routeTrackingStatus } from "../../../features/tracker/view-models";
 import { UpcomingButton } from "../../../features/home/upcoming-button";
 import { useRefreshNow } from "../../../features/home/use-refresh-now";
 import { firstName } from "../../../home/territory-label";
@@ -54,11 +56,15 @@ export default function MrHome() {
   const pending = state.pendingOutboxCount;
 
   const areas = useMemo(() => resolveAreaPills((state.bootstrap?.territory.areas ?? []).map((a) => ({ code: a.code, name: a.name }))), [state.bootstrap]);
+  const tracker = useTrackerView();
+  const trackingStatus = routeTrackingStatus(tracker.state, home.kind === "ROUTE" ? home.planId : null);
   const hero = resolveHeroModel({
     home,
-    hydrating: prefetch.result === null && !prefetch.error,
+    // Until the tracker's SQLite read lands, an open route could flash "Start Today's Route".
+    hydrating: (prefetch.result === null && !prefetch.error) || !tracker.hydrated,
     isOnline,
     prefetchStatus: prefetch.result?.status ?? null,
+    trackingStatus,
   });
   const metrics = resolveTodayMetrics(payload, todayIst);
   const monthVisits = resolveMrKpi(kpi.loaded?.data ?? null, todayIst).mtdVisits;
@@ -89,6 +95,7 @@ export default function MrHome() {
   const openPreview = () => router.push("/(mr)/route-preview");
 
   const onHeroPress = async (status: RouteStatus) => {
+    if (trackingStatus === "OPEN") return router.push("/(mr)/live-route");
     if (status === "COMPLETED") return openPreview();
     setStarting(true);
     try {

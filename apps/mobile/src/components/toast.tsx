@@ -3,7 +3,7 @@ import { StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { colors, radii, spacing, typography } from "../theme/tokens";
 
-type ToastTone = "warning" | "info";
+type ToastTone = "warning" | "info" | "danger";
 type Toast = { id: number; message: string; tone: ToastTone };
 type ToastContextValue = { show: (message: string, tone?: ToastTone) => void };
 
@@ -38,7 +38,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
         <View pointerEvents="none" style={[styles.host, { bottom: insets.bottom + spacing.lg }]}>
           <View
             key={toast.id}
-            style={[styles.toast, toast.tone === "warning" ? styles.warning : styles.info]}
+            style={[styles.toast, styles[toast.tone]]}
             accessibilityLiveRegion="polite"
             accessibilityRole="alert"
           >
@@ -61,5 +61,6 @@ const styles = StyleSheet.create({
   toast: { paddingVertical: spacing.sm, paddingHorizontal: spacing.md, borderRadius: radii.md, maxWidth: 480 },
   warning: { backgroundColor: colors.status.warning.fg },
   info: { backgroundColor: colors.action },
+  danger: { backgroundColor: colors.status.error.fg },
   text: { ...typography.bodyStrong, color: colors.textInverse, textAlign: "center" },
 });

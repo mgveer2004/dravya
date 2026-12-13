@@ -14,5 +14,10 @@ export default function MrLayout() {
   // Once per IST day: when the session is ready online, and again on foreground / reconnect.
   useMorningPrefetchAutoRun(true);
 
-  return <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.background } }} />;
+  return (
+    <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.background } }}>
+      {/* An edge swipe would fight map panning; the top-bar Back (or Android back) leaves while tracking keeps running. */}
+      <Stack.Screen name="live-route" options={{ gestureEnabled: false }} />
+    </Stack>
+  );
 }

@@ -20,4 +20,14 @@ export function advanceTrackerClock(clock: TrackerClock, tick: ClockTick): Track
 
 export const elapsedBetween = (from: TrackerTime, to: TrackerTime): number => to.elapsedMs - from.elapsedMs;
 
+/** Monotonic time since the clock's last commit; 0 when the reading is older, restarted or malformed. */
+const sinceLastCommit = (clock: TrackerClock, nowMonotonicMs: number): number =>
+  Number.isFinite(nowMonotonicMs) ? Math.max(0, nowMonotonicMs - clock.lastMonotonicMs) : 0;
+
+/** Read-only projection of the tracker timeline to `nowMonotonicMs` (UI countdowns between engine steps). */
+export const projectElapsedMs = (clock: TrackerClock, nowMonotonicMs: number): number => clock.elapsedMs + sinceLastCommit(clock, nowMonotonicMs);
+
+/** Read-only projection of the wall clock to `nowMonotonicMs`, anchored on the last committed reading. */
+export const projectWallMs = (clock: TrackerClock, nowMonotonicMs: number): number => clock.lastTimestampMs + sinceLastCommit(clock, nowMonotonicMs);
+
 export const isValidTick = (tick: ClockTick): boolean => Number.isFinite(tick.timestampMs) && Number.isFinite(tick.monotonicMs);

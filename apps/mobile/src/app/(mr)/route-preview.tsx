@@ -1,21 +1,31 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { useRouter } from "expo-router";
 import { FlatList, Pressable, StyleSheet, Text, View } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
-import { Banner } from "../../components/banner";
+import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { Button } from "../../components/button";
 import { Badge, ProgressBar } from "../../components/home-ui";
 import { StopRow } from "../../components/stop-row";
+import { LocationRequiredModal } from "../../features/tracker/components/location-required-modal";
+import { useStartNavigation } from "../../features/tracker/use-start-navigation";
+import { useTodayRoutePlan } from "../../features/tracker/use-today-route-plan";
+import { useTrackerView } from "../../features/tracker/use-tracker-snapshot";
+import { routeTrackingStatus } from "../../features/tracker/view-models";
 import { useMrHome } from "../../home/use-mr-home";
 import { colors, spacing, touchTarget, typography } from "../../theme/tokens";
 import { formatIstDateLabel, formatIstTime } from "../../utils/ist-date";
 
-/** Today's Stop List Preview, read from the offline bundle. Live map, geofencing and visit forms arrive in Steps 4.5–4.7. */
+/** Today's Stop List Preview, read from the offline bundle, with Start Navigation pinned in the thumb zone. */
 export default function RoutePreview() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   const { home, prefetch } = useMrHome();
+  const plan = useTodayRoutePlan();
+  const tracker = useTrackerView();
+  const trackingStatus = routeTrackingStatus(tracker.state, plan?.id ?? null);
+  const navigation = useStartNavigation(plan);
   const goBack = () => (router.canGoBack() ? router.back() : router.replace("/(mr)"));
-  const summaryMode = home.kind === "ROUTE" && home.status === "COMPLETED";
+  const summaryMode = (home.kind === "ROUTE" && home.status === "COMPLETED") || trackingStatus === "ENDED";
+  const canNavigate = home.kind === "ROUTE" && !summaryMode && plan !== null && tracker.hydrated;
   const fetchedAt = prefetch.result?.fetchedAt ?? null;
 
   return (
@@ -43,7 +53,6 @@ export default function RoutePreview() {
           contentContainerStyle={styles.list}
           ListHeaderComponent={
             <View style={styles.header}>
-              <Banner tone="info" message="Live GPS Map, Geofencing & Visit Submission unlock in Steps 4.5–4.7" />
               <View style={styles.summary}>
                 <View style={styles.summaryText}>
                   <Text style={styles.routeTitle} numberOfLines={2}>
@@ -72,6 +81,18 @@ export default function RoutePreview() {
           ItemSeparatorComponent={() => <View style={styles.separator} />}
         />
       )}
+
+      {canNavigate ? (
+        <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, spacing.sm) }]}>
+          <Button
+            label={trackingStatus === "OPEN" ? "Resume Navigation" : "Start Navigation"}
+            leadingIcon="navigate"
+            loading={navigation.starting}
+            onPress={navigation.start}
+          />
+        </View>
+      ) : null}
+      <LocationRequiredModal visible={navigation.locationRequired} onCancel={navigation.dismissLocationRequired} />
     </SafeAreaView>
   );
 }
@@ -91,6 +112,7 @@ const styles = StyleSheet.create({
   chips: { flexDirection: "row", flexWrap: "wrap", gap: spacing.xs },
   note: { ...typography.caption, color: colors.textMuted },
   separator: { height: spacing.xs },
+  footer: { paddingHorizontal: spacing.screen, paddingTop: spacing.sm, borderTopWidth: 1, borderTopColor: colors.border, backgroundColor: colors.background },
   empty: { flex: 1, alignItems: "center", justifyContent: "center", padding: spacing.lg, gap: spacing.sm },
   emptyTitle: { ...typography.heading, color: colors.text },
   emptyBody: { ...typography.body, color: colors.textMuted, textAlign: "center" },

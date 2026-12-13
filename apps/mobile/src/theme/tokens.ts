@@ -74,6 +74,9 @@ export const colors = {
   tabActivePill: "#FBF3D5",
   /** Warm-gold shadow tint. */
   shadowGold: "#8A6B1E",
+  /* Live route map: the armed arrival circle of the active stop (translucent gold over the tiles). */
+  geofenceFill: "rgba(212, 164, 38, 0.14)",
+  geofenceStroke: "rgba(154, 112, 8, 0.7)",
   /* Neutral action anchor (Sign In, I Agree, Continue) */
   action: "#23262F",
   onAction: "#FFFFFF",

@@ -25,11 +25,13 @@ export type HeroInput = {
   isOnline?: boolean | null;
   /** Outcome of the latest morning prefetch (NOT_DOWNLOADED = server unreachable and nothing cached). */
   prefetchStatus?: PrefetchStatus | null;
+  /** Today's route on this phone's tracker: OPEN or ENDED here win over a server status that has not synced yet. */
+  trackingStatus?: "OPEN" | "ENDED" | null;
 };
 
 const plural = (count: number, singular: string) => `${count} ${singular}${count === 1 ? "" : "s"}`;
 
-export function resolveHeroModel({ home, hydrating, isOnline = null, prefetchStatus = null }: HeroInput): HeroModel {
+export function resolveHeroModel({ home, hydrating, isOnline = null, prefetchStatus = null, trackingStatus = null }: HeroInput): HeroModel {
   // Benched is known from /api/me before any route data exists, so it never needs the skeleton.
   if (home.kind === "BENCHED") return { kind: "DISABLED", message: HERO_MESSAGES.benched, canDownload: false };
   if (hydrating) return { kind: "LOADING" };
@@ -50,10 +52,11 @@ export function resolveHeroModel({ home, hydrating, isOnline = null, prefetchSta
   }
 
   const targets = home.doctorCount + home.chemistCount + home.linkedChemistCount;
-  if (home.status === "COMPLETED") {
-    return { kind: "ACTIVE", status: home.status, title: "View Today's Summary", subtitle: `${home.completedStops} of ${plural(home.totalStops, "stop")} completed`, live: false };
+  const status: RouteStatus = trackingStatus === "OPEN" ? "IN_PROGRESS" : trackingStatus === "ENDED" ? "COMPLETED" : home.status;
+  if (status === "COMPLETED") {
+    return { kind: "ACTIVE", status, title: "View Today's Summary", subtitle: `${home.completedStops} of ${plural(home.totalStops, "stop")} completed`, live: false };
   }
   const subtitle = `${plural(home.totalStops, "stop")} planned • ${plural(targets, "target")}`;
-  if (home.status === "IN_PROGRESS") return { kind: "ACTIVE", status: home.status, title: "Resume Active Route", subtitle, live: true };
-  return { kind: "ACTIVE", status: home.status, title: "Start Today's Route", subtitle, live: false };
+  if (status === "IN_PROGRESS") return { kind: "ACTIVE", status, title: "Resume Active Route", subtitle, live: true };
+  return { kind: "ACTIVE", status, title: "Start Today's Route", subtitle, live: false };
 }

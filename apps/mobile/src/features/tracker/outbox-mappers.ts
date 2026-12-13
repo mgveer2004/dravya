@@ -1,9 +1,13 @@
 import type { DevicePlatform } from "@dravya/shared";
 import type { NewOutboxItem } from "../../storage/outbox";
-import type { TrackerEvent } from "./types";
+import { projectElapsedMs } from "./clock";
+import { isValidFix } from "./geo";
+import type { SniperEvaluation } from "./sniper";
+import type { ClockTick, LocationPing, ResolveOutcome, TrackerEvent, TrackerState } from "./types";
 
 /** Upper bound of every distance / accuracy field in the sync payload schemas. */
 const PAYLOAD_METERS_MAX = 100_000;
+const TIME_ON_SITE_MAX_SEC = 86_400;
 
 const iso = (ms: number) => new Date(ms).toISOString();
 const meters = (value: number) => Math.min(PAYLOAD_METERS_MAX, Math.round(value * 10) / 10);
@@ -58,6 +62,64 @@ export function trackerEventToOutboxItem(event: TrackerEvent): NewOutboxItem | n
     default:
       return null;
   }
+}
+
+export type VisitSubmissionInput = {
+  state: TrackerState;
+  entityId: string;
+  outcome: ResolveOutcome;
+  /** A passed Sniper Ping: its mode decides which GPS proof travels (clean sniper fix, or the pin's watermark). */
+  evaluation: Extract<SniperEvaluation, { allowed: true }>;
+  fix: LocationPing | null;
+  /** Required (and only sent) for DID_NOT_MEET. */
+  didNotMeetReason?: string;
+  now: ClockTick;
+};
+
+/**
+ * The VISIT_SUBMISSION row committed together with a passed submit. Accuracy and distance are sent unrounded so the
+ * server applies the 20m / 50m bars to exactly the numbers the device evaluated.
+ */
+export function visitSubmissionToOutboxItem(input: VisitSubmissionInput): NewOutboxItem {
+  const { state, entityId, outcome, evaluation, fix, now } = input;
+  const arrivedAt = state.stops.find((stop) => stop.entities.some((entity) => entity.entityId === entityId))?.arrivedAt ?? null;
+  const sniper = fix && !fix.mocked && isValidFix(fix) ? fix : null;
+  const watermark = evaluation.mode === "SUBMITTED_VIA_WATERMARK" ? evaluation.watermark : null;
+  const onSiteSec = arrivedAt ? Math.round((projectElapsedMs(state.clock, now.monotonicMs) - arrivedAt.elapsedMs) / 1000) : null;
+
+  return {
+    event_type: "VISIT_SUBMISSION",
+    occurred_at: iso(now.timestampMs),
+    payload: {
+      route_stop_target_id: entityId,
+      status: outcome,
+      met: outcome !== "DID_NOT_MEET",
+      ...(outcome === "DID_NOT_MEET" ? { did_not_meet_reason: (input.didNotMeetReason ?? "").trim() } : {}),
+      ...(arrivedAt ? { arrived_at: iso(arrivedAt.wallMs) } : {}),
+      ...(onSiteSec !== null ? { time_on_site_seconds: Math.min(TIME_ON_SITE_MAX_SEC, Math.max(0, onSiteSec)) } : {}),
+      ...(sniper
+        ? {
+            sniper_fix: {
+              latitude: sniper.lat,
+              longitude: sniper.lng,
+              accuracy_meters: Math.min(PAYLOAD_METERS_MAX, sniper.accuracyM),
+              ...(evaluation.distanceM !== null ? { distance_meters: Math.min(PAYLOAD_METERS_MAX, evaluation.distanceM) } : {}),
+            },
+          }
+        : {}),
+      ...(watermark
+        ? {
+            watermark_fix: {
+              latitude: watermark.lat,
+              longitude: watermark.lng,
+              accuracy_meters: watermark.accuracyM,
+              captured_at: iso(watermark.capturedAtMs),
+            },
+          }
+        : {}),
+      answers: [],
+    },
+  };
 }
 
 export type HeartbeatReading = {
