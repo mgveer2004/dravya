@@ -1,7 +1,7 @@
 import type { DevicePlatform } from "@dravya/shared";
 import type { RoutePlan } from "../../api/read-models";
 import { advanceTrackerClock, createTrackerClock, elapsedBetween, isValidTick } from "./clock";
-import { arrivalRadiusM, watermarkExpiryM, type TrackerConfig } from "./config";
+import { arrivalRadiusM, MAX_COARSE_ACCURACY_M, watermarkExpiryM, type TrackerConfig } from "./config";
 import { distanceToPinM, isValidFix } from "./geo";
 import { buildTrackerStops } from "./route-stops";
 import { getActiveStop, unresolvedEntities, unresolvedOnPin } from "./state-queries";
@@ -206,8 +206,10 @@ function applyFix(state: TrackerState, ping: LocationPing, now: TrackerTime, con
   const stop = getActiveStop(state);
   if (!stop) return;
   const distances = new Map(stop.pins.map((pin) => [pin.pinId, distanceToPinM(ping, pin)] as const));
+  const locatable = ping.accuracyM <= MAX_COARSE_ACCURACY_M;
 
   if (stop.status === "PLANNED") {
+    if (!locatable) return;
     const radius = arrivalRadiusM(config, state.platform);
     const crossed = stop.pins.find((pin) => {
       const distance = distances.get(pin.pinId);
@@ -236,7 +238,7 @@ function applyFix(state: TrackerState, ping: LocationPing, now: TrackerTime, con
     const distance = distances.get(pin.pinId) ?? null;
     if (!pinState || distance === null || unresolvedOnPin(stop, pin.pinId).length === 0) continue;
     pinState.lastDistanceM = distance;
-    if (distance <= config.doorstepRadiusM && !pinState.dwellStartedAt) {
+    if (locatable && distance <= config.doorstepRadiusM && !pinState.dwellStartedAt) {
       pinState.dwellStartedAt = now;
       events.push({ type: "DWELL_STARTED", atMs: now.wallMs, stopId: stop.stopId, pinId: pin.pinId });
     }

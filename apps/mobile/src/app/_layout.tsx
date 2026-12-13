@@ -4,6 +4,7 @@ import { StatusBar } from "expo-status-bar";
 import { useState } from "react";
 import { StyleSheet, View } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
+import "../features/tracker/background-tasks";
 import { BrandSplash } from "../components/brand";
 import { ToastProvider } from "../components/toast";
 import { PrivacyCurtain, ScreenSecurity } from "../security/screen-security";

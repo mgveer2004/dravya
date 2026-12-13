@@ -3,7 +3,7 @@ import { DEFAULT_TRACKER_CONFIG, trackerConfigFromSettings, type TrackerConfig }
 import { trackerEventToOutboxItem } from "../features/tracker/outbox-mappers";
 import { TRACKER_STATE_VERSION, TrackerStateSchema, type TrackerEvent, type TrackerState, type TrackerStep } from "../features/tracker/types";
 import { APP_META, getMeta, setMeta } from "./app-meta";
-import { enqueueOutboxItem, type OutboxClock } from "./outbox";
+import { enqueueOutboxItem, type NewOutboxItem, type OutboxClock } from "./outbox";
 import { inTransaction, type SqlDatabase } from "./sql";
 
 /* -------------------------------------------------------------------------- */
@@ -55,12 +55,20 @@ export async function enqueueTrackerEvents(db: SqlDatabase, events: readonly Tra
 
 /**
  * Persists one engine step atomically: the outbox rows and the new state commit together, so an app kill between
- * them can neither lose an alert nor replay it on the next launch.
+ * them can neither lose an alert nor replay it on the next launch. `extraItems` (a heartbeat, a visit submission)
+ * are appended after the step's own events, inside the same transaction.
  */
-export async function commitTrackerStep(db: SqlDatabase, userId: string, step: TrackerStep, clock: OutboxClock): Promise<string[]> {
+export async function commitTrackerStep(
+  db: SqlDatabase,
+  userId: string,
+  step: TrackerStep,
+  clock: OutboxClock,
+  extraItems: readonly NewOutboxItem[] = [],
+): Promise<string[]> {
   let clientUuids: string[] = [];
   await inTransaction(db, async () => {
     clientUuids = await enqueueTrackerEvents(db, step.events, clock);
+    for (const item of extraItems) clientUuids.push(await enqueueOutboxItem(db, item, clock));
     await saveTrackerState(db, userId, step.nextState, (clock.now ?? (() => new Date()))());
   });
   return clientUuids;

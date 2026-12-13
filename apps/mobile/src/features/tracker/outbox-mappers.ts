@@ -1,3 +1,4 @@
+import type { DevicePlatform } from "@dravya/shared";
 import type { NewOutboxItem } from "../../storage/outbox";
 import type { TrackerEvent } from "./types";
 
@@ -57,4 +58,28 @@ export function trackerEventToOutboxItem(event: TrackerEvent): NewOutboxItem | n
     default:
       return null;
   }
+}
+
+export type HeartbeatReading = {
+  routePlanId: string;
+  platform: DevicePlatform;
+  fix: { lat: number; lng: number; accuracyM: number; timestampMs: number };
+  batteryPercent: number | null;
+  online: boolean;
+};
+
+/** The route heartbeat (Master Guide §2): the cached / low-power point plus battery and network, stamped at the fix time. */
+export function heartbeatToOutboxItem(reading: HeartbeatReading): NewOutboxItem {
+  const battery = reading.batteryPercent;
+  return {
+    event_type: "LOCATION_HEARTBEAT",
+    occurred_at: iso(reading.fix.timestampMs),
+    payload: {
+      route_plan_id: reading.routePlanId,
+      ...gpsFix(reading.fix),
+      ...(battery !== null && Number.isFinite(battery) ? { battery_percent: Math.min(100, Math.max(0, Math.round(battery))) } : {}),
+      network_status: reading.online ? "ONLINE" : "OFFLINE",
+      platform: reading.platform,
+    },
+  };
 }

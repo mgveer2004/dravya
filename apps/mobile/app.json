@@ -57,8 +57,8 @@
           "motionUsagePermission": false,
           "locationFullAccuracyPermission": "Dravya needs your precise location to confirm you are at the doctor's clinic or chemist's shop.",
           "isIosBackgroundLocationEnabled": true,
-          "isAndroidBackgroundLocationEnabled": false,
-          "isAndroidForegroundServiceEnabled": false
+          "isAndroidBackgroundLocationEnabled": true,
+          "isAndroidForegroundServiceEnabled": true
         }
       ],
       "./plugins/with-android-flag-secure",

@@ -1,6 +1,7 @@
 import { QueryClient } from "@tanstack/react-query";
 import * as Application from "expo-application";
 import * as Crypto from "expo-crypto";
+import { Platform } from "react-native";
 import { createApiClient } from "../api/client";
 import { createDirectoryEndpoints } from "../api/directory-endpoints";
 import { createEndpoints } from "../api/endpoints";
@@ -14,6 +15,10 @@ import { createSessionStore, SIGNED_OUT_STATE } from "../session/session-store";
 import { createSignOutPreservingData, createWipeDeviceSession } from "../session/wipe";
 import { buildConsentRecords } from "../features/directory/add-entity";
 import { DIRECTORY_PREVIEWS_QUERY_KEY, DIRECTORY_QUERY_KEY } from "../features/directory/query-keys";
+import { expoBackgroundTaskAdapter, expoDeviceClock, expoLocationAdapter, expoTelemetryAdapter } from "../features/tracker/expo-adapters";
+import { TrackerRuntime } from "../features/tracker/runtime";
+import { syncTrackerConfig } from "../features/tracker/settings-sync";
+import { APP_META, getMeta } from "../storage/app-meta";
 import { createDatabaseManager } from "../storage/database";
 import { enqueueOutboxItem } from "../storage/outbox";
 import { createSecureVault } from "../storage/secure-vault";
@@ -99,10 +104,33 @@ export const flusher = new OutboxFlusher({
   },
 });
 
+export const trackerRuntime = new TrackerRuntime({
+  platform: Platform.OS === "ios" ? "IOS" : "ANDROID",
+  getDb: () => database.get(),
+  // A headless wake-up has no hydrated session: fall back to the database owner, but only while a session exists,
+  // so a stray wake-up after sign-out never re-creates a wiped database.
+  getUserId: async () => {
+    const signedIn = sessionStore.getState().authUser?.id;
+    if (signedIn) return signedIn;
+    if (!(await vault.getRefreshToken())) return null;
+    return getMeta(await database.get(), APP_META.ownerUserId);
+  },
+  location: expoLocationAdapter,
+  telemetry: expoTelemetryAdapter,
+  backgroundTask: expoBackgroundTaskAdapter,
+  clock: expoDeviceClock,
+  outboxClock: { newUuid: () => Crypto.randomUUID() },
+  flushOutbox: () => flusher.flushNow(),
+  syncConfig: (db) => syncTrackerConfig(endpoints, db),
+});
+
 const wipeDeps = {
   database,
   vault,
-  stopBackgroundTasks: stopAllBackgroundTasks,
+  stopBackgroundTasks: async () => {
+    trackerRuntime.shutdown();
+    await stopAllBackgroundTasks();
+  },
   abortOutbox: () => flusher.abort(),
   clearMemory,
 };

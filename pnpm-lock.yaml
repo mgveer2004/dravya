@@ -309,6 +309,9 @@ importers:
       expo-background-task:
         specifier: ~58.0.14
         version: 58.0.14(c593713fd6c69f572968b9e8b8430d47)
+      expo-battery:
+        specifier: ~58.0.4
+        version: 58.0.4(c593713fd6c69f572968b9e8b8430d47)
       expo-blur:
         specifier: ~58.0.6
         version: 58.0.6(c593713fd6c69f572968b9e8b8430d47)
@@ -3385,6 +3388,12 @@ packages:
     resolution: {integrity: sha512-zTfpL5L20sNLSAF48VYeuD7KQDxR5TdNWEZo37ntLPgmxSsM9sKuNLJ7dk4S7/VVL1KCj9LboRWLgh7xCdBw8A==}
     peerDependencies:
       expo: '*'
+
+  expo-battery@58.0.4:
+    resolution: {integrity: sha512-yX5n2pAUxY95wfL1CU20E5ZDoIA8P8qV1vMf6yZ6e31gMAUEBSpSbnjKJiA5hflIhWg2V3NsnrDSQGXXXJS43Q==}
+    peerDependencies:
+      expo: '*'
+      react: '*'
 
   expo-blur@58.0.6:
     resolution: {integrity: sha512-gjcw+pBi/15Qy9L0vD6n+KbEbutz6owvrjbYr+74kSaNgj0DEf2qJ7cEU3EJ8/f8KcZss0/7sUWWO9FtBEg+Wg==}
@@ -9200,6 +9209,26 @@ snapshots:
       - expo-linking
       - expo-router
       - react
+      - react-dom
+      - react-native
+      - react-native-gesture-handler
+      - react-native-reanimated
+      - react-native-safe-area-context
+      - react-native-screens
+      - react-native-worklets
+
+  expo-battery@58.0.4(c593713fd6c69f572968b9e8b8430d47):
+    dependencies:
+      expo: 58.1.1(5845cc28d7cc52f8fbc5a5a7835dd099)
+      react: 19.3.0
+    transitivePeerDependencies:
+      - '@expo/dom-webview'
+      - '@expo/log-box'
+      - '@expo/metro-runtime'
+      - '@react-native-masked-view/masked-view'
+      - expo-constants
+      - expo-linking
+      - expo-router
       - react-dom
       - react-native
       - react-native-gesture-handler

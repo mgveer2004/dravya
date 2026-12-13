@@ -15,6 +15,9 @@ export type TrackerConfig = {
   watermarkExpiryChemistM: number;
   watermarkExpiryMainGateM: number;
   sniperPingTimeoutSec: number;
+  heartbeatAndroidMin: number;
+  heartbeatIosMin: number;
+  trackingDistanceFilterM: number;
 };
 
 /** Seed values of system_settings; used until GET /api/tracking-settings has been cached on the device. */
@@ -31,7 +34,16 @@ export const DEFAULT_TRACKER_CONFIG: Readonly<TrackerConfig> = Object.freeze({
   watermarkExpiryChemistM: 100,
   watermarkExpiryMainGateM: 250,
   sniperPingTimeoutSec: 10,
+  heartbeatAndroidMin: 5,
+  heartbeatIosMin: 15,
+  trackingDistanceFilterM: 20,
 });
+
+/**
+ * Sanity cap, not a business threshold: a fix vaguer than this is a cell-tower blob and can neither mark a stop
+ * ARRIVED nor start a doorstep dwell. Ordinary 20–100m urban GPS still does both.
+ */
+export const MAX_COARSE_ACCURACY_M = 100;
 
 /** system_settings.key for each threshold. */
 export const TRACKER_SETTING_KEYS: Readonly<Record<keyof TrackerConfig, string>> = Object.freeze({
@@ -47,6 +59,9 @@ export const TRACKER_SETTING_KEYS: Readonly<Record<keyof TrackerConfig, string>>
   watermarkExpiryChemistM: "watermark_expiry_chemist_m",
   watermarkExpiryMainGateM: "watermark_expiry_main_gate_m",
   sniperPingTimeoutSec: "sniper_ping_timeout_sec",
+  heartbeatAndroidMin: "heartbeat_android_min",
+  heartbeatIosMin: "heartbeat_ios_min",
+  trackingDistanceFilterM: "tracking_distance_filter_m",
 });
 
 const isUsableThreshold = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value > 0;

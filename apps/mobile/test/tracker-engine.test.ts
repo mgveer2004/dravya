@@ -237,6 +237,35 @@ describe("arrival and multi-pin stops", () => {
   });
 });
 
+describe("coarse cell-tower guard", () => {
+  it("a 350m-accuracy blob on the pin neither arrives nor starts the dwell; a 40m urban GPS fix does both", () => {
+    const { routePlan, doctor } = singleDoctorRoute();
+    const sim = createTrackerSim(routePlan);
+    const pinId = sim.pinIdOf(doctor.id);
+
+    assert.deepEqual(typesOf(sim.ping(north(10), { accuracyM: 350 })), ["LOCATION_PING"]);
+    assert.equal(sim.state.stops[0]?.status, "PLANNED");
+    sim.advance(DWELL);
+    assert.deepEqual(sim.tick(), [], "no dwell was ever started");
+
+    assert.deepEqual(typesOf(sim.ping(north(10), { accuracyM: 40 })), ["LOCATION_PING", "ARRIVED", "DWELL_STARTED"]);
+    assert.equal(sim.state.pins[pinId]?.watermark, null, "40m is never sharp enough for a watermark");
+    sim.advance(DWELL);
+    assert.deepEqual(typesOf(sim.tick()), ["DWELL_UNLOCKED"]);
+  });
+
+  it("after arrival, a blob landing inside 50m still cannot start the doorstep dwell", () => {
+    const { routePlan, doctor } = singleDoctorRoute();
+    const sim = createTrackerSim(routePlan);
+    sim.ping(north(90), { accuracyM: 15 });
+    assert.equal(sim.state.stops[0]?.status, "ARRIVED");
+
+    assert.deepEqual(typesOf(sim.ping(north(5), { accuracyM: 350 })), ["LOCATION_PING"]);
+    assert.equal(sim.state.pins[sim.pinIdOf(doctor.id)]?.dwellStartedAt, null);
+    assert.deepEqual(typesOf(sim.ping(north(5), { accuracyM: 100 })), ["LOCATION_PING", "DWELL_STARTED"], "exactly 100m still counts");
+  });
+});
+
 describe("non-resetting doorstep lock", () => {
   it("keeps the clock running after drifting to 75 m and through dead GPS", () => {
     const { routePlan, doctor } = singleDoctorRoute();

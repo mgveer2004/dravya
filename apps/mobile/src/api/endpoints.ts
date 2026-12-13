@@ -3,10 +3,12 @@ import {
   MrSummaryResponseSchema,
   ProductListResponseSchema,
   TeamSummaryResponseSchema,
+  TrackingSettingsResponseSchema,
   type JointVisitListResponse,
   type MrSummaryResponse,
   type ProductListResponse,
   type TeamSummaryResponse,
+  type TrackingSettingsResponse,
 } from "@dravya/shared";
 import type { z } from "zod";
 import type { ApiClient } from "./client";
@@ -101,6 +103,10 @@ export function createEndpoints(api: Pick<ApiClient, "request">) {
       query: { limit?: number; cursor?: string; unread?: "true" | "false" } = {},
       signal?: AbortSignal,
     ): Promise<NotificationListResponse> => get(`/api/notifications${buildQuery(query)}`, NotificationListResponseSchema, signal),
+
+    /** GET /api/tracking-settings: the live system_settings thresholds (a small fixed table, intentionally unpaginated). */
+    getTrackingSettings: (signal?: AbortSignal): Promise<TrackingSettingsResponse> =>
+      get("/api/tracking-settings", TrackingSettingsResponseSchema, signal),
 
     /** PATCH /api/notifications/:id/read: idempotent (the original read time is kept). */
     markNotificationRead: async (id: string, signal?: AbortSignal): Promise<NotificationItem> => {
