@@ -81,6 +81,29 @@ export const colors = {
   action: "#23262F",
   onAction: "#FFFFFF",
 
+  /* Dravya Field Palette (Live Route): sunlight-legible field actions, champagne controls, crimson End Route, map pins */
+  field: {
+    primary: "#145348",
+    primaryPressed: "#0F3F37",
+    onPrimary: "#FFFDF9",
+    primaryTint: "#E8F2EF",
+    primaryTintBorder: "#B8D4CB",
+    disabled: "#E5E0D5",
+    onDisabled: "#8C8476",
+    control: "#FBF6EB",
+    controlBorder: "#E7D8B6",
+    bronze: "#5C4620",
+    danger: "#C62828",
+    dangerTint: "#FEF2F2",
+    dangerBorder: "#FCA5A5",
+    onDanger: "#FFFFFF",
+    pinPlanned: "#5E6573",
+    pinSkipped: "#B7791F",
+    pinSkippedTint: "#FDF3E1",
+    pinDone: "#157A42",
+    mapPill: "rgba(255, 255, 255, 0.96)",
+  },
+
   /* Text */
   text: "#1C1E26",
   textSecondary: "#5E6573",
@@ -236,6 +259,14 @@ export const shadows = {
     shadowOpacity: 0.14,
     shadowRadius: 24,
     elevation: 6,
+  },
+  /** Controls, pills and cards floating over satellite map tiles. */
+  floating: {
+    shadowColor: colors.text,
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.16,
+    shadowRadius: 10,
+    elevation: 4,
   },
   /** Faint warm glow behind the gold logo halo. */
   halo: {

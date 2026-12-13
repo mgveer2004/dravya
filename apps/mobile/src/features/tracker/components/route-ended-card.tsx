@@ -2,73 +2,67 @@ import Ionicons from "@expo/vector-icons/Ionicons";
 import { StyleSheet, Text, View } from "react-native";
 import { Button } from "../../../components/button";
 import { useSinglePress } from "../../../hooks/use-single-press";
-import { colors, radii, shadows, spacing, typography } from "../../../theme/tokens";
+import { colors, fontScale, radii, spacing, typography } from "../../../theme/tokens";
 import type { RouteSummaryCounts } from "../view-models";
 import { RouteSummaryGrid } from "./route-summary-grid";
 
-/** Shown once End Route committed: tracking has stopped, today's counts, and the way back Home. */
-export function RouteEndedCard({ counts, onHome }: { counts: RouteSummaryCounts; onHome: () => void }) {
-  const goHome = useSinglePress(onHome);
+function PanelHeading({ icon, title, body }: { icon: keyof typeof Ionicons.glyphMap; title: string; body: string }) {
   return (
-    <View style={styles.card}>
-      <View style={styles.header}>
-        <View style={styles.icon}>
-          <Ionicons name="flag-outline" size={20} color={colors.status.success.fg} />
-        </View>
-        <View style={styles.text}>
-          <Text style={styles.title} accessibilityRole="header">
-            Route Ended
-          </Text>
-          <Text style={styles.body}>Tracking has stopped. Your visits are saved on this phone and sync when you are online.</Text>
-        </View>
+    <View style={styles.header}>
+      <View style={styles.icon}>
+        <Ionicons name={icon} size={20} color={colors.field.primary} />
       </View>
-      <RouteSummaryGrid counts={counts} stage="ENDED" />
-      <Button label="Back to Home" onPress={goHome} trailingIcon="home-outline" />
+      <View style={styles.text}>
+        <Text style={styles.title} accessibilityRole="header" maxFontSizeMultiplier={fontScale.header}>
+          {title}
+        </Text>
+        <Text style={styles.body}>{body}</Text>
+      </View>
     </View>
   );
 }
 
-/** Every stop is finished but the route is still open: the MR closes the day with End Route. */
-export function AllStopsDoneCard({ onEndRoute }: { onEndRoute: () => void }) {
-  const end = useSinglePress(onEndRoute);
+/** Shown once End Route committed: tracking has stopped, today's counts, and the way back Home. */
+export function RouteEndedPanel({ counts, onHome }: { counts: RouteSummaryCounts; onHome: () => void }) {
+  const goHome = useSinglePress(onHome);
   return (
-    <View style={styles.card}>
-      <View style={styles.header}>
-        <View style={styles.icon}>
-          <Ionicons name="checkmark-done-outline" size={20} color={colors.status.success.fg} />
-        </View>
-        <View style={styles.text}>
-          <Text style={styles.title} accessibilityRole="header">
-            All Stops Completed
-          </Text>
-          <Text style={styles.body}>Every stop on today&apos;s route is finished. Tap End Route to stop tracking.</Text>
-        </View>
-      </View>
-      <Button label="End Route" onPress={end} leadingIcon="flag-outline" />
+    <View style={styles.panel}>
+      <PanelHeading icon="flag-outline" title="Route Ended" body="Tracking has stopped. Your visits are saved on this phone and sync when you are online." />
+      <RouteSummaryGrid counts={counts} stage="ENDED" />
+      <Button label="Back to Home" variant="field" onPress={goHome} trailingIcon="home-outline" />
+    </View>
+  );
+}
+
+/** Every visit is final (nothing pending, nothing skipped): close the day, or add a last-minute stop. */
+export function AllStopsDonePanel({ onEndRoute, onAddStop }: { onEndRoute: () => void; onAddStop: () => void }) {
+  const end = useSinglePress(onEndRoute);
+  const add = useSinglePress(onAddStop);
+  return (
+    <View style={styles.panel}>
+      <PanelHeading
+        icon="checkmark-done-outline"
+        title="All Stops Completed"
+        body="Every visit on today's route is final. End your route with a short note for your ASM."
+      />
+      <Button label="End Route & Add Daily Note" variant="danger" leadingIcon="flag-outline" onPress={end} />
+      <Button label="Add Stop" variant="tint" leadingIcon="add" onPress={add} accessibilityHint="Add a doctor or chemist from your areas" />
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  card: {
-    gap: spacing.md,
-    padding: spacing.md,
-    borderRadius: radii.xl,
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.borderElevated,
-    ...shadows.elevated,
-  },
+  panel: { gap: spacing.sm },
   header: { flexDirection: "row", gap: spacing.sm, alignItems: "flex-start" },
   icon: {
-    width: 36,
-    height: 36,
+    width: 40,
+    height: 40,
     borderRadius: radii.pill,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: colors.status.success.bg,
+    backgroundColor: colors.field.primaryTint,
     borderWidth: 1,
-    borderColor: colors.status.success.border,
+    borderColor: colors.field.primaryTintBorder,
   },
   text: { flex: 1, minWidth: 0, gap: 2 },
   title: { ...typography.heading, color: colors.text },

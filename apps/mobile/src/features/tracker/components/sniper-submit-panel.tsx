@@ -108,9 +108,10 @@ export function SniperSubmitPanel({ pinId, entityId, purpose, submitLabel, disab
         </View>
       ) : null}
       {closedForGood ? (
-        <Button label="Close" variant="secondary" onPress={onDone} />
+        <Button label="Close" variant="tint" onPress={onDone} />
       ) : (
         <Button
+          variant="field"
           label={phase.kind === "VERIFYING" ? TRACKER_COPY.verifying : phase.kind === "IDLE" ? submitLabel : "Try Again"}
           loading={phase.kind === "VERIFYING"}
           disabled={disabled}

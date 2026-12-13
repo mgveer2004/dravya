@@ -3,12 +3,15 @@ import MaterialCommunityIcons from "@expo/vector-icons/MaterialCommunityIcons";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import MapView, { Circle, Marker } from "react-native-maps";
-import { colors, radii, shadows, spacing, tabularNums, touchTarget, typography } from "../../../theme/tokens";
-import { MAP_CHOICE, MAP_STYLE } from "../../directory/components/map-choice";
+import { colors, fontScale, radii, shadows, spacing, touchTarget, typography } from "../../../theme/tokens";
+import { MAP_CHOICE } from "../../directory/components/map-choice";
+import { MapLayerToggle } from "../../directory/components/map-layer-toggle";
+import { DEFAULT_MAP_LAYER, mapStyleFor, type MapLayer } from "../../directory/map-layer";
 import { computeMapRegion } from "../../directory/map-pins";
-import type { LatLng, PinKind } from "../types";
-import type { MapPinDescriptor } from "../view-models";
-import { TONE_COLORS } from "./tracker-pill";
+import type { LatLng } from "../types";
+import type { MapPinDescriptor, PillTone } from "../view-models";
+import { PIN_ICON } from "./pin-icons";
+import { PinPreviewCard } from "./pin-preview-card";
 
 type Props = {
   pins: readonly MapPinDescriptor[];
@@ -16,45 +19,59 @@ type Props = {
   userFix: LatLng | null;
   /** The camera re-fits whenever the active stop changes. */
   activeStopId: string | null;
+  /** Height of the floating header (top) and of the collapsed bottom sheet (bottom) drawn over the map. */
+  topInset: number;
+  bottomInset: number;
   onOpenStops: () => void;
+  /** Null once the route has ended. */
+  onAddStop: (() => void) | null;
+  onGo: (stopId: string, label: string) => unknown;
+  /** A pin was tapped (the screen collapses the sheet so the preview card shows). */
+  onPinSelected?: () => void;
 };
 
-const FIT_PADDING = { top: 72, right: 72, bottom: 56, left: 56 };
+const FIT_PADDING = { top: 48, right: 64, bottom: 48, left: 48 };
 const RECENTER_DELTA = 0.008;
-
-const PIN_ICON: Record<PinKind, keyof typeof MaterialCommunityIcons.glyphMap> = {
-  FRONT_DOOR: "stethoscope",
-  MAIN_GATE: "hospital-building",
-  CHEMIST: "storefront",
-};
+const MARKER_SETTLE_MS = 500;
 
 const toCoordinate = (point: LatLng) => ({ latitude: point.lat, longitude: point.lng });
 
 /**
- * Live route map on the same tiles and clean style as the Territory Map. Only the active stop's pins are drawn armed
- * (gold, with the arrival circle); upcoming stops are muted gray and finished stops carry a check. Drawing only: the
- * arrival, doorstep and leave checks all run in the tracker engine from raw GPS fixes.
+ * Live route map: hybrid satellite by default (Standard switches to the clean road style), free rotation and tilt, and
+ * a readable name pill on every pin. Only the active stop's pins are drawn armed with the arrival circle. Drawing only:
+ * the arrival, doorstep and leave checks all run in the tracker engine from raw GPS fixes.
  */
 export function LiveRouteMap(props: Props) {
-  if (!MAP_CHOICE.available) return <MapUnavailable onOpenStops={props.onOpenStops} />;
+  if (!MAP_CHOICE.available) return <MapUnavailable {...props} />;
   return <ConfiguredMap {...props} provider={MAP_CHOICE.provider} />;
 }
 
-function MapUnavailable({ onOpenStops }: { onOpenStops: () => void }) {
+function MapUnavailable({ onOpenStops, onAddStop, topInset }: Props) {
   return (
-    <View style={[styles.container, styles.unavailable]}>
+    <View style={[styles.container, styles.unavailable, { paddingTop: topInset }]}>
       <Ionicons name="map-outline" size={28} color={colors.textMuted} />
       <Text style={styles.unavailableTitle}>Map is not set up in this build</Text>
       <Text style={styles.unavailableBody}>Arrival detection and visit checks keep working without it.</Text>
-      <MapControl icon="list-outline" label="Today's Stops" onPress={onOpenStops} />
+      <View style={styles.unavailableActions}>
+        <MapControl icon="list-outline" label="Today's Stops" onPress={onOpenStops} />
+        {onAddStop ? <MapControl icon="add" label="Add Stop" onPress={onAddStop} accent /> : null}
+      </View>
     </View>
   );
 }
 
-function ConfiguredMap({ pins, focus, userFix, activeStopId, onOpenStops, provider }: Props & { provider: "google" | undefined }) {
+function ConfiguredMap({ pins, focus, userFix, activeStopId, topInset, bottomInset, onOpenStops, onAddStop, onGo, onPinSelected, provider }: Props & { provider: "google" | undefined }) {
   const mapRef = useRef<MapView>(null);
+  const [layer, setLayer] = useState<MapLayer>(DEFAULT_MAP_LAYER);
+  // A selection belongs to the target it was made under: a new active stop clears the preview card.
+  const [selection, setSelection] = useState<{ key: string; activeStopId: string | null } | null>(null);
+  const selectedKey = selection?.activeStopId === activeStopId ? selection.key : null;
+  const setSelectedKey = (key: string | null) => setSelection(key === null ? null : { key, activeStopId });
   const cameraPoints = useMemo(() => [...focus, ...(userFix ? [userFix] : [])].map(toCoordinate), [focus, userFix]);
   const [initialRegion] = useState(() => computeMapRegion(cameraPoints));
+  const mapStyle = useMemo(() => mapStyleFor(layer), [layer]);
+  const mapPadding = useMemo(() => ({ top: topInset, right: 0, bottom: bottomInset, left: 0 }), [topInset, bottomInset]);
+  const selected = pins.find((pin) => pin.key === selectedKey) ?? null;
 
   const fit = useCallback(() => {
     const map = mapRef.current;
@@ -77,23 +94,34 @@ function ConfiguredMap({ pins, focus, userFix, activeStopId, onOpenStops, provid
     mapRef.current?.animateToRegion({ ...toCoordinate(userFix), latitudeDelta: RECENTER_DELTA, longitudeDelta: RECENTER_DELTA }, 450);
   }, [fit, userFix]);
 
+  const select = (key: string) => {
+    setSelectedKey(key);
+    onPinSelected?.();
+  };
+
   return (
     <View style={styles.container}>
       <MapView
         ref={mapRef}
         style={StyleSheet.absoluteFill}
         provider={provider}
-        customMapStyle={MAP_STYLE}
+        mapType={layer}
+        customMapStyle={mapStyle}
+        mapPadding={mapPadding}
         initialRegion={initialRegion}
         showsUserLocation
         showsMyLocationButton={false}
+        showsCompass
         showsPointsOfInterests={false}
         showsBuildings={false}
         showsTraffic={false}
         showsIndoors={false}
         toolbarEnabled={false}
-        rotateEnabled={false}
-        pitchEnabled={false}
+        scrollEnabled
+        zoomEnabled
+        rotateEnabled
+        pitchEnabled
+        onPress={() => setSelectedKey(null)}
         accessibilityLabel="Live route map"
       >
         {pins.map((pin) =>
@@ -103,70 +131,103 @@ function ConfiguredMap({ pins, focus, userFix, activeStopId, onOpenStops, provid
               center={{ latitude: pin.latitude, longitude: pin.longitude }}
               radius={pin.radiusM}
               strokeColor={colors.geofenceStroke}
-              strokeWidth={1.5}
+              strokeWidth={2}
               fillColor={colors.geofenceFill}
             />
           ),
         )}
         {pins.map((pin) => (
-          <StopPinMarker key={pin.key} pin={pin} />
+          <StopPinMarker key={pin.key} pin={pin} selected={pin.key === selectedKey} onPress={() => select(pin.key)} />
         ))}
       </MapView>
 
-      <View style={styles.controls} pointerEvents="box-none">
+      <View style={[styles.controls, { top: topInset + spacing.xs }]} pointerEvents="box-none">
+        <MapLayerToggle layer={layer} onChange={setLayer} />
         <MapControl icon="locate-outline" label="Recenter on Me" onPress={recenter} />
         <MapControl icon="list-outline" label="Today's Stops" onPress={onOpenStops} />
+        {onAddStop ? <MapControl icon="add" label="Add Stop" onPress={onAddStop} accent /> : null}
       </View>
+
+      {selected ? <PinPreviewCard pin={selected} bottom={bottomInset + spacing.sm} onGo={onGo} onClose={() => setSelectedKey(null)} /> : null}
     </View>
   );
 }
 
-function MapControl({ icon, label, onPress }: { icon: keyof typeof Ionicons.glyphMap; label: string; onPress: () => void }) {
+function MapControl({ icon, label, onPress, accent = false }: { icon: keyof typeof Ionicons.glyphMap; label: string; onPress: () => void; accent?: boolean }) {
   return (
-    <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress} style={({ pressed }) => [styles.control, pressed && styles.pressed]}>
-      <Ionicons name={icon} size={22} color={colors.text} />
+    <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress} style={({ pressed }) => [styles.control, accent && styles.controlAccent, pressed && styles.pressed]}>
+      <Ionicons name={icon} size={accent ? 24 : 22} color={accent ? colors.field.onPrimary : colors.field.primary} />
     </Pressable>
   );
 }
 
-/** Custom marker; its bitmap only re-renders briefly after mount or a category change. */
-function StopPinMarker({ pin }: { pin: MapPinDescriptor }) {
-  const renderKey = `${pin.category}|${pin.tone}`;
+type PinLook = { head: string; pill: string; pillBorder: string; text: string; tag: string | null; tagBg: string };
+
+const COMPLETED_HEAD: Readonly<Record<PillTone, string>> = {
+  success: colors.field.pinDone,
+  danger: colors.status.error.fg,
+  warning: colors.field.pinPlanned,
+  neutral: colors.field.pinPlanned,
+  brand: colors.field.pinPlanned,
+  info: colors.field.pinPlanned,
+};
+
+function lookOf(pin: MapPinDescriptor): PinLook {
+  switch (pin.category) {
+    case "ACTIVE_ARMED":
+      return { head: colors.field.primary, pill: colors.field.primary, pillBorder: colors.surface, text: colors.field.onPrimary, tag: null, tagBg: "transparent" };
+    case "UPCOMING_PLANNED":
+      return { head: colors.field.pinPlanned, pill: colors.field.mapPill, pillBorder: colors.borderInput, text: colors.text, tag: colors.textMuted, tagBg: colors.surfaceMuted };
+    case "DIVERTED_REVISIT":
+      return { head: colors.field.pinSkipped, pill: colors.field.mapPill, pillBorder: colors.field.pinSkipped, text: colors.text, tag: colors.field.pinSkipped, tagBg: colors.field.pinSkippedTint };
+    case "COMPLETED":
+      return { head: COMPLETED_HEAD[pin.tone], pill: colors.field.mapPill, pillBorder: colors.border, text: colors.textSecondary, tag: null, tagBg: "transparent" };
+  }
+}
+
+/** Name pill above a compact pin. The marker bitmap only re-renders briefly after mount or a look / selection change. */
+function StopPinMarker({ pin, selected, onPress }: { pin: MapPinDescriptor; selected: boolean; onPress: () => void }) {
+  const renderKey = `${pin.category}|${pin.tone}|${pin.label}|${selected}`;
   const [settledKey, setSettledKey] = useState<string | null>(null);
   useEffect(() => {
-    const timer = setTimeout(() => setSettledKey(renderKey), 400);
+    const timer = setTimeout(() => setSettledKey(renderKey), MARKER_SETTLE_MS);
     return () => clearTimeout(timer);
   }, [renderKey]);
 
   const active = pin.category === "ACTIVE_ARMED";
-  const tone = TONE_COLORS[pin.tone];
+  const done = pin.category === "COMPLETED";
+  const look = lookOf(pin);
   return (
     <Marker
       coordinate={{ latitude: pin.latitude, longitude: pin.longitude }}
       tracksViewChanges={settledKey !== renderKey}
-      anchor={{ x: 0.5, y: active ? 1 : 0.5 }}
-      zIndex={active ? 10 : pin.category === "COMPLETED" ? 2 : 1}
-      accessibilityLabel={`${pin.title}, ${active ? "active" : pin.category === "COMPLETED" ? "finished" : "upcoming"}`}
+      anchor={{ x: 0.5, y: 1 }}
+      zIndex={selected ? 20 : active ? 10 : done ? 1 : 2}
+      onPress={onPress}
+      accessibilityLabel={`${pin.label}, ${pin.sublabel}`}
     >
-      {active ? (
-        <View style={styles.activeWrap}>
-          <View style={styles.activeHead}>
-            <MaterialCommunityIcons name={PIN_ICON[pin.kind]} size={18} color={colors.goldInk} />
-            <View style={styles.badge}>
-              <Text style={styles.badgeText}>{pin.stopNumber}</Text>
+      <View style={styles.markerWrap}>
+        <View style={[styles.namePill, done && styles.namePillDone, { backgroundColor: look.pill, borderColor: selected ? colors.goldFocus : look.pillBorder }]}>
+          <Text style={[styles.nameText, done && styles.nameTextDone, { color: look.text }]} numberOfLines={1} maxFontSizeMultiplier={fontScale.header}>
+            {pin.label}
+          </Text>
+          {look.tag ? (
+            <View style={[styles.tag, { backgroundColor: look.tagBg }]}>
+              <Text style={[styles.tagText, { color: look.tag }]} maxFontSizeMultiplier={fontScale.header}>
+                {pin.sublabel}
+              </Text>
             </View>
-          </View>
-          <View style={styles.activeTip} />
+          ) : null}
         </View>
-      ) : pin.category === "COMPLETED" ? (
-        <View style={[styles.smallPin, { backgroundColor: tone.bg, borderColor: tone.fg }]}>
-          <Ionicons name="checkmark" size={14} color={tone.fg} />
+        <View style={[done ? styles.headDone : active ? styles.headActive : styles.head, { backgroundColor: look.head }, selected && styles.headSelected]}>
+          {done ? (
+            <Ionicons name="checkmark" size={13} color={colors.textInverse} />
+          ) : (
+            <MaterialCommunityIcons name={PIN_ICON[pin.kind]} size={active ? 18 : 14} color={active ? colors.goldHighlight : colors.textInverse} />
+          )}
         </View>
-      ) : (
-        <View style={[styles.smallPin, styles.upcomingPin]}>
-          <Text style={styles.upcomingText}>{pin.stopNumber}</Text>
-        </View>
-      )}
+        {done ? null : <View style={[styles.tip, { borderTopColor: look.head }]} />}
+      </View>
     </Marker>
   );
 }
@@ -176,7 +237,8 @@ const styles = StyleSheet.create({
   unavailable: { alignItems: "center", justifyContent: "center", gap: spacing.xs, padding: spacing.lg },
   unavailableTitle: { ...typography.heading, color: colors.text, textAlign: "center" },
   unavailableBody: { ...typography.body, color: colors.textSecondary, textAlign: "center" },
-  controls: { position: "absolute", top: spacing.sm, right: spacing.sm, gap: spacing.xs },
+  unavailableActions: { flexDirection: "row", gap: spacing.xs, marginTop: spacing.xs },
+  controls: { position: "absolute", right: spacing.sm, gap: spacing.xs },
   control: {
     width: touchTarget.min,
     height: touchTarget.min,
@@ -185,46 +247,40 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     backgroundColor: colors.surface,
     borderWidth: 1,
-    borderColor: colors.borderInput,
-    ...shadows.card,
+    borderColor: colors.field.controlBorder,
+    ...shadows.floating,
   },
+  controlAccent: { backgroundColor: colors.field.primary, borderColor: colors.field.primary },
   pressed: { opacity: 0.85 },
-  activeWrap: { alignItems: "center", padding: 4 },
-  activeHead: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
+  markerWrap: { alignItems: "center", paddingHorizontal: 2, paddingTop: 2 },
+  namePill: {
+    flexDirection: "row",
     alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: colors.goldHero,
-    borderWidth: 3,
-    borderColor: colors.surface,
+    gap: spacing.xxs,
+    maxWidth: 176,
+    paddingHorizontal: spacing.xs,
+    paddingVertical: 3,
+    marginBottom: 3,
+    borderRadius: radii.pill,
+    borderWidth: 1.5,
   },
-  activeTip: {
+  namePillDone: { paddingVertical: 1, borderWidth: 1, maxWidth: 140 },
+  nameText: { ...typography.label, flexShrink: 1 },
+  nameTextDone: { ...typography.micro },
+  tag: { paddingHorizontal: 5, borderRadius: radii.pill },
+  tagText: { fontSize: 9, lineHeight: 13, fontWeight: "700", letterSpacing: 0.4, textTransform: "uppercase" },
+  head: { width: 28, height: 28, borderRadius: 14, alignItems: "center", justifyContent: "center", borderWidth: 2, borderColor: colors.surface },
+  headActive: { width: 40, height: 40, borderRadius: 20, alignItems: "center", justifyContent: "center", borderWidth: 3, borderColor: colors.surface },
+  headDone: { width: 22, height: 22, borderRadius: 11, alignItems: "center", justifyContent: "center", borderWidth: 2, borderColor: colors.surface, marginBottom: 2 },
+  headSelected: { borderColor: colors.goldHighlight },
+  tip: {
     marginTop: -2,
     width: 0,
     height: 0,
-    borderLeftWidth: 7,
-    borderRightWidth: 7,
-    borderTopWidth: 9,
+    borderLeftWidth: 6,
+    borderRightWidth: 6,
+    borderTopWidth: 8,
     borderLeftColor: "transparent",
     borderRightColor: "transparent",
-    borderTopColor: colors.goldHero,
   },
-  badge: {
-    position: "absolute",
-    top: -8,
-    right: -10,
-    minWidth: 18,
-    height: 18,
-    paddingHorizontal: 4,
-    borderRadius: 9,
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: colors.action,
-  },
-  badgeText: { fontSize: 11, lineHeight: 13, fontWeight: "700", color: colors.onAction, ...tabularNums },
-  smallPin: { width: 26, height: 26, borderRadius: 13, alignItems: "center", justifyContent: "center", borderWidth: 2 },
-  upcomingPin: { backgroundColor: colors.surfaceMuted, borderColor: colors.textMuted },
-  upcomingText: { fontSize: 11, lineHeight: 13, fontWeight: "700", color: colors.textSecondary, ...tabularNums },
 });

@@ -9,17 +9,24 @@ import { runSniperPingForEntity } from "../src/features/tracker/sniper-runner";
 import { runStartNavigation } from "../src/features/tracker/start-navigation";
 import { commitVisitResolution } from "../src/features/tracker/submit-visit";
 import {
+  buildDivertTargetOptions,
   buildEndRouteSummary,
   buildLiveRouteViewModel,
   buildModalHubViewModel,
   buildStopAdvanceMessage,
   composeReason,
   deriveTrackerFeedback,
+  divertCtaLabel,
+  formatStopTargetLabel,
+  groupStopRows,
   RESOLVED_BADGES,
+  resolveRouteSheetMode,
   routeTrackingStatus,
   SNIPER_MESSAGES,
   sniperOutcomeCopy,
+  switchLockReason,
   TRACKER_COPY,
+  validateEodNote,
 } from "../src/features/tracker/view-models";
 import { resolveMrHomeState } from "../src/home/mr-home-state";
 import { peekOutboxBatch, toSyncItem } from "../src/storage/outbox";
@@ -65,14 +72,16 @@ describe("Live Route view-model: Visit Complete gate", () => {
     ["ANDROID", 120],
     ["IOS", 200],
   ] as const) {
-    it(`${platform}: EN_ROUTE keeps Visit Complete disabled with "Move within ${radius}m to unlock"`, () => {
+    it(`${platform}: EN_ROUTE keeps Visit Complete disabled with "Within ${radius}m to unlock"`, () => {
       const { sim, now } = simulate(threeStops().routePlan, { platform });
       const vm = buildLiveRouteViewModel(sim.state, CONFIG, now());
       assert.equal(vm.phase, "EN_ROUTE");
+      assert.equal(vm.sheetMode, "ACTIVE_STOP");
       assert.equal(vm.visitCompleteEnabled, false);
-      assert.equal(vm.visitCompleteLabel, `Move within ${radius}m to unlock`);
-      assert.deepEqual(vm.statusPill, { label: "Driving to Stop 1", tone: "info" });
-      assert.equal(vm.progressLabel, "Stop 1 of 3");
+      assert.equal(vm.visitCompleteLabel, `Within ${radius}m to unlock`);
+      assert.deepEqual(vm.statusPill, { label: "Driving · Dr. One", tone: "brand" });
+      assert.equal(vm.activeStop?.title, "Dr. One");
+      assert.equal(vm.activeStop?.progressLabel, "1 of 3");
       assert.equal(vm.divertEnabled, true, "a formal divert is allowed before arrival");
     });
   }
@@ -84,9 +93,9 @@ describe("Live Route view-model: Visit Complete gate", () => {
     assert.equal(vm.phase, "ARRIVED");
     assert.equal(vm.visitCompleteEnabled, true);
     assert.equal(vm.visitCompleteLabel, "Visit Complete");
-    assert.deepEqual(vm.statusPill, { label: "Arrived at Stop 1", tone: "success" });
+    assert.deepEqual(vm.statusPill, { label: "Arrived · Dr. One", tone: "success" });
     assert.equal(vm.activeStop?.arrived, true);
-    assert.equal(vm.activeStop?.distanceLabel, "60 m away");
+    assert.equal(vm.activeStop?.distanceLabel, "Within 120m");
     assert.deepEqual(vm.activeStop?.directions, BASE);
   });
 });
@@ -106,17 +115,17 @@ describe("Live Route view-model: map pins", () => {
       [
         [1, "COMPLETED", null, "success"],
         [2, "ACTIVE_ARMED", 120, "brand"],
-        [3, "UPCOMING_DISARMED", null, "neutral"],
+        [3, "UPCOMING_PLANNED", null, "neutral"],
       ],
     );
     assert.deepEqual(vm.focus, [north(5000)], "the camera frames the armed stop");
-    assert.equal(vm.progressLabel, "Stop 2 of 3");
+    assert.equal(vm.activeStop?.progressLabel, "2 of 3");
     assert.deepEqual(
       vm.stops.map((row) => [row.number, row.status.label, row.active]),
       [
         [1, "Completed", false],
         [2, "Active", true],
-        [3, "Upcoming", false],
+        [3, "Planned", false],
       ],
     );
   });
@@ -162,18 +171,21 @@ describe("Live Route view-model: GPS indicator and phases", () => {
     assert.equal(buildLiveRouteViewModel(sim.state, CONFIG, now()).gps.label, "Indoor", "two silent minutes at the stop");
   });
 
-  it("ALL_STOPS_DONE once nothing is armed, ENDED after End Route", () => {
-    const doctor = doctorAt(BASE);
+  it("a diverted last stop leaves the route open for a revisit (not All Done); ENDED after End Route", () => {
+    const doctor = doctorAt(BASE, "FRONT_DOOR", "Dr. Solo");
     const { sim, now } = simulate(plan([stop(1, [doctor])]));
     sim.divert("Clinic Closed");
-    const done = buildLiveRouteViewModel(sim.state, CONFIG, now());
-    assert.equal(done.phase, "ALL_STOPS_DONE");
-    assert.deepEqual(done.statusPill, { label: "All Stops Completed", tone: "success" });
-    assert.equal(done.activeStop, null);
-    assert.equal(done.divertEnabled, false);
+    const skipped = buildLiveRouteViewModel(sim.state, CONFIG, now());
+    assert.equal(skipped.phase, "ALL_STOPS_DONE");
+    assert.equal(skipped.sheetMode, "REVISIT_SKIPPED");
+    assert.deepEqual(skipped.statusPill, { label: "Skipped stops · 1 to revisit", tone: "warning" });
+    assert.equal(skipped.activeStop, null);
+    assert.equal(skipped.divertEnabled, false);
 
     sim.end();
-    assert.equal(buildLiveRouteViewModel(sim.state, CONFIG, now()).phase, "ENDED");
+    const ended = buildLiveRouteViewModel(sim.state, CONFIG, now());
+    assert.equal(ended.phase, "ENDED");
+    assert.equal(ended.sheetMode, "ENDED");
   });
 
   it("shows the Joint Visit chip only on a joint visit day", () => {
@@ -181,6 +193,207 @@ describe("Live Route view-model: GPS indicator and phases", () => {
     const { sim, now } = simulate(routePlan);
     assert.equal(buildLiveRouteViewModel(sim.state, CONFIG, now(), routePlan).jointVisitDay, false);
     assert.equal(buildLiveRouteViewModel(sim.state, CONFIG, now(), { ...routePlan, is_joint_visit_day: true }).jointVisitDay, true);
+  });
+});
+
+/** Four Front Door stops 5 km apart: Dr. A, Dr. B, Dr. C, Dr. D. */
+function fourStops() {
+  const doctors = ["Dr. A", "Dr. B", "Dr. C", "Dr. D"].map((name, index) => doctorAt(north(index * 5000), "FRONT_DOOR", name));
+  return { doctors, routePlan: plan(doctors.map((doctor, index) => stop(index + 1, [doctor]))) };
+}
+
+describe("Pass 3.5B: real target names", () => {
+  it("names a stop by its doctor, `+N` when several share it, or the hospital of a multi-doctor Main Gate", () => {
+    const solo = doctorAt(BASE, "FRONT_DOOR", "Dr. Ananya Sharma");
+    const shared = doctorAt(north(3000), "FRONT_DOOR", "Dr. Vikram Rao");
+    const sharedChemist = chemistAt(north(3050), "Rao Medicals");
+    const gateA = doctorAt(north(6000), "MAIN_GATE", "Dr. Gate A");
+    const gateB = doctorAt(north(6000), "MAIN_GATE", "Dr. Gate B");
+    gateA.clinic_name = "City Care Hospital";
+    gateB.clinic_name = "City Care Hospital";
+    const { sim } = simulate(plan([stop(1, [solo]), stop(2, [shared, sharedChemist]), stop(3, [gateA, gateB])]));
+    assert.deepEqual(
+      sim.state.stops.map((routeStop) => formatStopTargetLabel(routeStop)),
+      ["Dr. Ananya Sharma", "Dr. Vikram Rao +1", "City Care Hospital"],
+    );
+  });
+
+  it("status pill: Driving · <hospital>, Arrived · <doctor>, then Skipped stops · N to revisit", () => {
+    const gateA = doctorAt(BASE, "MAIN_GATE", "Dr. Gate A");
+    const gateB = doctorAt(BASE, "MAIN_GATE", "Dr. Gate B");
+    gateA.clinic_name = "City Care Hospital";
+    gateB.clinic_name = "City Care Hospital";
+    const { sim, now } = simulate(plan([stop(1, [gateA, gateB]), stop(2, [doctorAt(north(5000), "FRONT_DOOR", "Dr. Ananya Sharma")])]));
+    const pill = () => buildLiveRouteViewModel(sim.state, CONFIG, now()).statusPill;
+
+    assert.deepEqual(pill(), { label: "Driving · City Care Hospital", tone: "brand" });
+    sim.divert("Clinic Closed");
+    sim.ping(north(5010));
+    assert.deepEqual(pill(), { label: "Arrived · Dr. Ananya Sharma", tone: "success" });
+    sim.divert("Doctor Unavailable");
+    assert.deepEqual(pill(), { label: "Skipped stops · 2 to revisit", tone: "warning" });
+  });
+
+  it("status pill reads `All visits completed` only once every visit is final", () => {
+    const doctor = doctorAt(BASE, "FRONT_DOOR", "Dr. Solo");
+    const { sim, now, advance } = simulate(plan([stop(1, [doctor])]));
+    sim.ping(north(10));
+    advance(DWELL);
+    sim.tick();
+    sim.resolve(doctor.id, "ON_SITE");
+    const vm = buildLiveRouteViewModel(sim.state, CONFIG, now());
+    assert.deepEqual(vm.statusPill, { label: "All visits completed", tone: "success" });
+    assert.equal(vm.sheetMode, "ALL_DONE");
+  });
+});
+
+describe("Pass 3.5B: map pins and GO", () => {
+  it("labels every pin with its real name and Active / Planned / Skipped / Done (never a bare number)", () => {
+    const { doctors, routePlan } = fourStops();
+    const { sim, now, advance } = simulate(routePlan);
+    sim.ping(north(10));
+    advance(DWELL);
+    sim.tick();
+    sim.resolve(doctors[0]!.id, "ON_SITE");
+    sim.divert("Doctor Refused");
+
+    const vm = buildLiveRouteViewModel(sim.state, CONFIG, now());
+    assert.deepEqual(
+      vm.pins.map((pin) => [pin.label, pin.sublabel, pin.category]),
+      [
+        ["Dr. A", "Done", "COMPLETED"],
+        ["Dr. B", "Skipped", "DIVERTED_REVISIT"],
+        ["Dr. C", "Active", "ACTIVE_ARMED"],
+        ["Dr. D", "Planned", "UPCOMING_PLANNED"],
+      ],
+    );
+    assert.ok(vm.pins.every((pin) => !/^\d+$/.test(pin.label)));
+    assert.deepEqual(
+      groupStopRows(vm.stops).map((section) => [section.title, section.rows.map((row) => row.title)]),
+      [
+        ["Active now", ["Dr. C"]],
+        ["Planned", ["Dr. D"]],
+        ["Skipped · revisit", ["Dr. B"]],
+        ["Completed", ["Dr. A"]],
+      ],
+    );
+  });
+
+  it("canGoNow is true while EN_ROUTE and false with the exact reason while ARRIVED with open visits", () => {
+    const { sim, now } = simulate(threeStops().routePlan);
+    const goState = () => buildLiveRouteViewModel(sim.state, CONFIG, now()).pins.map((pin) => [pin.label, pin.canGoNow, pin.goBlockedReason]);
+
+    assert.deepEqual(goState(), [
+      ["Dr. One", false, null],
+      ["Dr. Two", true, null],
+      ["Dr. Three", true, null],
+    ]);
+    assert.equal(switchLockReason(sim.state), null);
+
+    sim.ping(north(10));
+    const blocked = "Finish or divert your current stop first";
+    assert.deepEqual(goState(), [
+      ["Dr. One", false, null],
+      ["Dr. Two", false, blocked],
+      ["Dr. Three", false, blocked],
+    ]);
+    const vm = buildLiveRouteViewModel(sim.state, CONFIG, now());
+    assert.equal(vm.switchLockReason, blocked);
+    assert.ok(vm.stops.every((row) => !row.canGo));
+  });
+
+  it("with nothing armed every skipped stop can be GO'd at once, and GO reopens it", () => {
+    const { sim, now } = simulate(plan([stop(1, [doctorAt(BASE, "FRONT_DOOR", "Dr. One")]), stop(2, [doctorAt(north(5000), "FRONT_DOOR", "Dr. Two")])]));
+    sim.divert("Clinic Closed");
+    sim.divert("Road / Access Issue");
+    const vm = buildLiveRouteViewModel(sim.state, CONFIG, now());
+    assert.equal(sim.state.activeStopId, null);
+    assert.ok(vm.pins.every((pin) => pin.canGoNow && pin.goBlockedReason === null));
+    assert.deepEqual(vm.revisitStops.map((row) => [row.title, row.category, row.canGo]), [
+      ["Dr. One", "DIVERTED_REVISIT", true],
+      ["Dr. Two", "DIVERTED_REVISIT", true],
+    ]);
+
+    sim.go(vm.revisitStops[1]!.stopId);
+    assert.equal(resolveRouteSheetMode(sim.state), "ACTIVE_STOP");
+    assert.equal(buildLiveRouteViewModel(sim.state, CONFIG, now()).statusPill.label, "Driving · Dr. Two");
+  });
+});
+
+describe("Pass 3.5B: target-pick divert", () => {
+  it("excludes the active stop, lists planned stops before skipped ones and pre-selects the next planned stop", () => {
+    const { sim } = simulate(fourStops().routePlan);
+    const [a, b, c, d] = sim.state.stops.map((routeStop) => routeStop.stopId);
+    sim.divert("Clinic Closed", c);
+    assert.equal(sim.state.activeStopId, c);
+
+    const targets = buildDivertTargetOptions(sim.state);
+    assert.deepEqual(
+      targets.options.map((option) => [option.stopId, option.label, option.kind, option.badge.label]),
+      [
+        [b, "Dr. B", "PLANNED", "Planned"],
+        [d, "Dr. D", "PLANNED", "Planned"],
+        [a, "Dr. A", "SKIPPED", "Skipped"],
+      ],
+    );
+    assert.equal(targets.defaultStopId, b);
+    assert.equal(targets.allowNoTarget, false);
+    assert.equal(divertCtaLabel(targets.options[1]!), "Divert & Go to Dr. D");
+    assert.equal(divertCtaLabel(null), "Confirm Divert");
+
+    sim.divert("Doctor Refused", d);
+    assert.equal(sim.state.activeStopId, d, "the MR can jump past the next planned stop");
+  });
+
+  it("offers `Decide later` only when no planned stop is left", () => {
+    const { sim } = simulate(plan([stop(1, [doctorAt(BASE, "FRONT_DOOR", "Dr. One")]), stop(2, [doctorAt(north(5000), "FRONT_DOOR", "Dr. Two")])]));
+    sim.divert("Clinic Closed");
+    const targets = buildDivertTargetOptions(sim.state);
+    assert.deepEqual(targets.options.map((option) => [option.label, option.kind]), [["Dr. One", "SKIPPED"]]);
+    assert.equal(targets.defaultStopId, null);
+    assert.equal(targets.allowNoTarget, true);
+  });
+});
+
+describe("Pass 3.5B: bottom-sheet mode", () => {
+  it("REVISIT_SKIPPED (never ALL_DONE) while only MR_DIVERTED stops remain; ALL_DONE once every visit is final", () => {
+    const one = doctorAt(BASE, "FRONT_DOOR", "Dr. One");
+    const two = doctorAt(north(5000), "FRONT_DOOR", "Dr. Two");
+    const { sim, advance } = simulate(plan([stop(1, [one]), stop(2, [two])]));
+    assert.equal(resolveRouteSheetMode(sim.state), "ACTIVE_STOP");
+
+    sim.ping(north(10));
+    advance(DWELL);
+    sim.tick();
+    sim.resolve(one.id, "ON_SITE");
+    const twoStopId = sim.state.activeStopId!;
+    sim.divert("Clinic Closed");
+    assert.equal(resolveRouteSheetMode(sim.state), "REVISIT_SKIPPED");
+
+    sim.go(twoStopId);
+    sim.ping(north(5010));
+    advance(DWELL);
+    sim.tick();
+    sim.resolve(two.id, "ON_SITE");
+    assert.equal(resolveRouteSheetMode(sim.state), "ALL_DONE");
+
+    sim.end();
+    assert.equal(resolveRouteSheetMode(sim.state), "ENDED");
+  });
+});
+
+describe("Pass 3.5B: mandatory end-of-day note", () => {
+  it("rejects blank and short notes with a live counter, and accepts 5+ trimmed characters", () => {
+    for (const [note, length] of [
+      ["", 0],
+      ["   ", 0],
+      ["abcd", 4],
+      ["Good ", 4],
+    ] as const) {
+      assert.deepEqual(validateEodNote(note), { trimmedLength: length, minLength: 5, isValid: false, helperText: `${length} / 5 characters minimum` }, JSON.stringify(note));
+    }
+    assert.deepEqual(validateEodNote("Good day"), { trimmedLength: 8, minLength: 5, isValid: true, helperText: "Ready to send to your ASM" });
+    assert.equal(validateEodNote("  Hello  ").isValid, true);
   });
 });
 
@@ -265,14 +478,14 @@ describe("Modal Hub view-model", () => {
     sim.tick();
     assert.equal(buildStopAdvanceMessage(sim.state, firstStopId), null, "still on the opened stop");
     sim.resolve(doctors[0]!.id, "ON_SITE");
-    assert.equal(buildStopAdvanceMessage(sim.state, firstStopId), "Stop 1 Complete — Arming Stop 2");
+    assert.equal(buildStopAdvanceMessage(sim.state, firstStopId), "Dr. One done — heading to Dr. Two");
 
     const secondStopId = sim.state.activeStopId!;
     sim.divert("Road / Access Issue");
-    assert.equal(buildStopAdvanceMessage(sim.state, secondStopId), "Stop 2 Diverted — Arming Stop 3");
+    assert.equal(buildStopAdvanceMessage(sim.state, secondStopId), "Dr. Two diverted — heading to Dr. Three");
     const thirdStopId = sim.state.activeStopId!;
     sim.divert("Clinic Closed");
-    assert.equal(buildStopAdvanceMessage(sim.state, thirdStopId), "Stop 3 Diverted — Revisit a diverted stop or End Route");
+    assert.equal(buildStopAdvanceMessage(sim.state, thirdStopId), "Dr. Three diverted — revisit a skipped stop or End Route");
     assert.deepEqual(buildModalHubViewModel(sim.state, CONFIG, now()).rows, []);
   });
 });
@@ -309,7 +522,7 @@ describe("End Route summary", () => {
       remainingToAutoClose: 2,
     });
 
-    assert.deepEqual(deriveTrackerFeedback(arrived, sim.state), [{ kind: "ARRIVED", message: "Arrived at Stop 3." }]);
+    assert.deepEqual(deriveTrackerFeedback(arrived, sim.state), [{ kind: "ARRIVED", message: "Arrived at Dr. D." }]);
     assert.deepEqual(deriveTrackerFeedback(left, sim.state), [
       { kind: "LEFT_WITHOUT_SUBMIT", message: "Visit auto-diverted due to leaving location.", entityNames: ["Dr. D"] },
     ]);
@@ -324,7 +537,7 @@ describe("End Route summary", () => {
       endOfDay: 2,
       remainingToAutoClose: 0,
     });
-    assert.equal(TRACKER_COPY.eodReassurance, "Unfinished stops will close as end-of-day with no Red Alert.");
+    assert.equal(TRACKER_COPY.eodReassurance, "Unfinished planned stops will close as end-of-day with no Red Alert.");
   });
 });
 

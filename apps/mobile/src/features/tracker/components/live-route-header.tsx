@@ -1,88 +1,132 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
-import { Pressable, StyleSheet, Text, View } from "react-native";
-import { colors, fontScale, radii, spacing, tabularNums, touchTarget, typography } from "../../../theme/tokens";
-import type { LiveRouteViewModel } from "../view-models";
-import { TrackerPill } from "./tracker-pill";
+import { StyleSheet, Text, View, type LayoutChangeEvent } from "react-native";
+import { PressableScale } from "../../../components/pressable-scale";
+import { useSinglePress } from "../../../hooks/use-single-press";
+import { colors, fontScale, radii, shadows, spacing, tabularNums, touchTarget, typography, type StatusTone } from "../../../theme/tokens";
+import type { LiveRouteViewModel, PillTone } from "../view-models";
+import { TONE_COLORS } from "./tracker-pill";
 
-type TopBarProps = {
-  progressLabel: string;
+type Props = Pick<LiveRouteViewModel, "statusPill" | "gps" | "jointVisitDay"> & {
   /** Hidden once the route has ended. */
   showEndRoute: boolean;
   onBack: () => void;
   onEndRoute: () => void;
+  onLayout?: (event: LayoutChangeEvent) => void;
 };
 
-/** Back (tracking keeps running) · `Stop X of Y` · a quiet outlined End Route, far from the bottom thumb zone. */
-export function LiveRouteTopBar({ progressLabel, showEndRoute, onBack, onEndRoute }: TopBarProps) {
+/** Arrived reads in soft emerald, Driving in warm champagne; the rest keep their semantic tint. */
+const STATUS_TONES: Partial<Record<PillTone, StatusTone>> = {
+  success: { fg: colors.field.primary, bg: colors.field.primaryTint, border: colors.field.primaryTintBorder },
+  brand: { fg: colors.field.bronze, bg: colors.field.control, border: colors.field.controlBorder },
+};
+
+/**
+ * Floating chrome over the satellite map: Back (tracking keeps running) · the real-name status pill with a compact GPS
+ * chip and Joint Visit marker · crimson End Route, far from the bottom thumb zone.
+ */
+export function LiveRouteHeader({ statusPill, gps, jointVisitDay, showEndRoute, onBack, onEndRoute, onLayout }: Props) {
+  const back = useSinglePress(onBack);
+  const end = useSinglePress(onEndRoute);
+  const tone = STATUS_TONES[statusPill.tone] ?? TONE_COLORS[statusPill.tone];
+  const gpsTone = TONE_COLORS[gps.tone];
+
   return (
-    <View style={styles.topBar}>
-      <Pressable accessibilityRole="button" accessibilityLabel="Back. Tracking keeps running" onPress={onBack} style={styles.iconButton} hitSlop={4}>
-        <Ionicons name="arrow-back" size={24} color={colors.text} />
-      </Pressable>
-      <View style={styles.progress}>
-        <View style={styles.progressPill}>
-          <Text style={styles.progressText} numberOfLines={1} maxFontSizeMultiplier={fontScale.header} accessibilityRole="header">
-            {progressLabel}
+    <View style={styles.bar} onLayout={onLayout} pointerEvents="box-none">
+      <PressableScale accessibilityRole="button" accessibilityLabel="Back. Tracking keeps running" onPress={back} hitSlop={4} style={styles.back}>
+        <Ionicons name="arrow-back" size={22} color={colors.text} />
+      </PressableScale>
+
+      <View style={styles.center} pointerEvents="box-none">
+        <View style={[styles.status, { backgroundColor: tone.bg, borderColor: tone.border }]} accessible accessibilityRole="header" accessibilityLabel={statusPill.label}>
+          <View style={[styles.dot, { backgroundColor: tone.fg }]} />
+          <Text style={[styles.statusText, { color: tone.fg }]} numberOfLines={1} maxFontSizeMultiplier={fontScale.header}>
+            {statusPill.label}
           </Text>
         </View>
+        <View style={styles.chips}>
+          <View style={styles.chip} accessible accessibilityLabel={`GPS ${gps.label}`}>
+            <View style={[styles.chipDot, { backgroundColor: gpsTone.fg }]} />
+            <Text style={styles.chipText} numberOfLines={1} maxFontSizeMultiplier={fontScale.header}>
+              {gps.label}
+            </Text>
+          </View>
+          {jointVisitDay ? (
+            <View style={styles.chip} accessible accessibilityLabel="Joint Visit day">
+              <Ionicons name="people-outline" size={12} color={colors.goldText} />
+              <Text style={styles.chipText} numberOfLines={1} maxFontSizeMultiplier={fontScale.header}>
+                Joint Visit
+              </Text>
+            </View>
+          ) : null}
+        </View>
       </View>
+
       {showEndRoute ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="End Route"
-          onPress={onEndRoute}
-          hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
-          style={({ pressed }) => [styles.endRoute, pressed && styles.pressed]}
-        >
+        <PressableScale accessibilityRole="button" accessibilityLabel="End Route" onPress={end} hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }} style={styles.endRoute}>
+          <Ionicons name="flag-outline" size={16} color={colors.field.danger} />
           <Text style={styles.endRouteText} numberOfLines={1} maxFontSizeMultiplier={fontScale.header}>
             End Route
           </Text>
-        </Pressable>
+        </PressableScale>
       ) : (
-        <View style={styles.iconButton} />
+        <View style={styles.spacer} />
       )}
     </View>
   );
 }
 
-type StripProps = Pick<LiveRouteViewModel, "statusPill" | "gps" | "jointVisitDay">;
-
-/** Arrival state, GPS quality and (on a Joint Visit Day) the joint chip, in one compact wrapping row. */
-export function LiveRouteStatusStrip({ statusPill, gps, jointVisitDay }: StripProps) {
-  return (
-    <View style={styles.strip}>
-      <TrackerPill label={statusPill.label} tone={statusPill.tone} dot />
-      <TrackerPill label={gps.label} tone={gps.tone} icon={gps.kind === "INDOOR" ? "business-outline" : "navigate-outline"} />
-      {jointVisitDay ? <TrackerPill label="Joint Visit" tone="brand" icon="people-outline" /> : null}
-    </View>
-  );
-}
-
 const styles = StyleSheet.create({
-  topBar: { flexDirection: "row", alignItems: "center", gap: spacing.xs, minHeight: touchTarget.min + spacing.xs },
-  iconButton: { width: touchTarget.min, height: touchTarget.min, alignItems: "center", justifyContent: "center" },
-  progress: { flex: 1, alignItems: "center", minWidth: 0 },
-  progressPill: {
-    maxWidth: "100%",
-    height: 32,
+  bar: { flexDirection: "row", alignItems: "flex-start", gap: spacing.xs, paddingHorizontal: spacing.sm },
+  back: {
+    width: touchTarget.min,
+    height: touchTarget.min,
+    borderRadius: radii.pill,
+    alignItems: "center",
     justifyContent: "center",
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.borderElevated,
+    ...shadows.floating,
+  },
+  center: { flex: 1, minWidth: 0, alignItems: "center", gap: spacing.xxs },
+  status: {
+    maxWidth: "100%",
+    height: touchTarget.min,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.xs,
     paddingHorizontal: spacing.sm,
     borderRadius: radii.pill,
     borderWidth: 1,
-    borderColor: colors.goldBorder,
-    backgroundColor: colors.surfaceTint,
+    ...shadows.floating,
   },
-  progressText: { ...typography.bodyStrong, ...tabularNums, color: colors.goldInk },
+  dot: { width: 8, height: 8, borderRadius: radii.pill },
+  statusText: { ...typography.bodyStrong, flexShrink: 1 },
+  chips: { flexDirection: "row", gap: spacing.xxs, maxWidth: "100%" },
+  chip: {
+    height: 24,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingHorizontal: spacing.xs,
+    borderRadius: radii.pill,
+    backgroundColor: colors.field.mapPill,
+    ...shadows.card,
+  },
+  chipDot: { width: 6, height: 6, borderRadius: radii.pill },
+  chipText: { ...typography.micro, ...tabularNums, color: colors.textSecondary, flexShrink: 1 },
   endRoute: {
-    height: 36,
-    justifyContent: "center",
+    height: touchTarget.min,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.xxs,
     paddingHorizontal: spacing.sm,
     borderRadius: radii.md,
+    backgroundColor: colors.field.dangerTint,
     borderWidth: 1,
-    borderColor: colors.borderInput,
-    backgroundColor: colors.surface,
+    borderColor: colors.field.dangerBorder,
+    ...shadows.floating,
   },
-  pressed: { opacity: 0.85 },
-  endRouteText: { ...typography.label, color: colors.text },
-  strip: { flexDirection: "row", flexWrap: "wrap", gap: spacing.xs },
+  endRouteText: { ...typography.label, fontWeight: "700", color: colors.field.danger },
+  spacer: { width: touchTarget.min },
 });

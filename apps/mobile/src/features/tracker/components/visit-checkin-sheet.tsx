@@ -21,7 +21,7 @@ export function VisitCheckInSheet({ row, facility, form, onCommit, onBusyChange,
   return (
     <View style={styles.wrapper}>
       <View style={styles.entity}>
-        <Ionicons name={row.isChemist ? "storefront-outline" : "medkit-outline"} size={20} color={colors.goldText} />
+        <Ionicons name={row.isChemist ? "storefront-outline" : "medkit-outline"} size={20} color={colors.field.primary} />
         <View style={styles.entityText}>
           <Text style={styles.name} numberOfLines={2}>
             {row.name}
@@ -56,7 +56,7 @@ const styles = StyleSheet.create({
   entityText: { flex: 1, minWidth: 0, gap: 2 },
   name: { ...typography.heading, color: colors.text },
   detail: { ...typography.caption, color: colors.textSecondary },
-  form: { gap: spacing.xxs, padding: spacing.md, borderRadius: radii.md, backgroundColor: colors.surfaceTint, borderWidth: 1, borderColor: colors.goldBorder },
+  form: { gap: spacing.xxs, padding: spacing.md, borderRadius: radii.md, backgroundColor: colors.field.control, borderWidth: 1, borderColor: colors.field.controlBorder },
   formTitle: { ...typography.cardTitle, color: colors.text },
   formText: { ...typography.body, color: colors.textSecondary },
 });

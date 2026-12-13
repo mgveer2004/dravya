@@ -11,7 +11,7 @@ import { expoDeviceClock } from "../expo-adapters";
 import { commitVisitResolution, type PassedSniperRun } from "../submit-visit";
 import type { ResolveOutcome, TrackerState } from "../types";
 import { useModalHubClockTick } from "../use-tracker-snapshot";
-import { buildModalHubViewModel, buildStopAdvanceMessage, type HubRow } from "../view-models";
+import { buildDivertTargetOptions, buildModalHubViewModel, buildStopAdvanceMessage, type HubRow } from "../view-models";
 import { DidNotMeetSheet } from "./did-not-meet-sheet";
 import { FormalDivertForm } from "./formal-divert-sheet";
 import { HubEntityRow } from "./hub-entity-row";
@@ -54,8 +54,8 @@ export function ModalHubSheet({ state, config, nowMonotonicMs, plan, onClose, on
   useEffect(() => {
     if (reported.current || page.kind !== "LIST" || !stopFinished) return;
     reported.current = true;
-    finishedListener.current(openedStopId ? buildStopAdvanceMessage(state, openedStopId) : null);
-  }, [page.kind, stopFinished, state, openedStopId]);
+    finishedListener.current(openedStopId ? buildStopAdvanceMessage(state, openedStopId, plan) : null);
+  }, [page.kind, stopFinished, state, openedStopId, plan]);
 
   const toList = () => setPage({ kind: "LIST" });
   const back = useSinglePress(toList);
@@ -71,9 +71,7 @@ export function ModalHubSheet({ state, config, nowMonotonicMs, plan, onClose, on
         ? "Did Not Meet"
         : page.kind === "DIVERT"
           ? "Divert Remaining"
-          : hub.stopNumber
-            ? `Stop ${hub.stopNumber} · ${hub.title}`
-            : "Check-In";
+          : hub.title || "Check-In";
 
   return (
     <SheetModal visible title={title} onClose={requestClose}>
@@ -105,10 +103,17 @@ export function ModalHubSheet({ state, config, nowMonotonicMs, plan, onClose, on
         {page.kind === "DID_NOT_MEET" ? (
           <DidNotMeetSheet row={page.row} onCommit={(run, reason) => commit(page.row.entityId, "DID_NOT_MEET", run, reason)} onBusyChange={setBusy} onDone={toList} />
         ) : null}
-        {page.kind === "DIVERT" ? <FormalDivertForm onSubmit={(reason) => trackerRuntime.divertStop(reason)} onBusyChange={setBusy} onDone={toList} /> : null}
+        {page.kind === "DIVERT" ? (
+          <FormalDivertForm
+            targets={buildDivertTargetOptions(state, plan)}
+            onSubmit={(reason, nextStopId) => trackerRuntime.divertStop(reason, nextStopId)}
+            onBusyChange={setBusy}
+            onDone={toList}
+          />
+        ) : null}
       </ScrollView>
       {page.kind === "LIST" && hub.hasUnresolvedEntities ? (
-        <Button label="Divert Remaining" variant="secondary" leadingIcon="return-up-forward-outline" onPress={openDivert} />
+        <Button label="Divert Remaining" variant="tint" leadingIcon="swap-horizontal-outline" onPress={openDivert} />
       ) : null}
     </SheetModal>
   );

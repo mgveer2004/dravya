@@ -1,14 +1,13 @@
-import { EOD_NOTE_MAX_LENGTH } from "@dravya/shared";
 import { useState } from "react";
-import { StyleSheet, View } from "react-native";
+import { ScrollView, StyleSheet, View } from "react-native";
 import { Banner } from "../../../components/banner";
 import { Button } from "../../../components/button";
-import { TextField } from "../../../components/text-field";
+import { SheetModal } from "../../../components/sheet-modal";
 import { useSinglePress } from "../../../hooks/use-single-press";
 import { spacing } from "../../../theme/tokens";
 import { TrackerInputError } from "../engine";
-import { TRACKER_COPY, type RouteSummaryCounts } from "../view-models";
-import { PopupModal } from "./popup-modal";
+import { TRACKER_COPY, validateEodNote, type RouteSummaryCounts } from "../view-models";
+import { EodNoteField } from "./eod-note-field";
 import { RouteSummaryGrid } from "./route-summary-grid";
 
 type Props = {
@@ -19,13 +18,15 @@ type Props = {
   onEnded: () => void;
 };
 
-/** End Route confirmation: today's counts, the mandatory day note for the ASM and the end-of-day reassurance. Mounted only while open. */
+/** End Route: today's counts, the end-of-day reassurance and the mandatory day note for the ASM. Mounted only while open. */
 export function EndRouteModal({ counts, onCancel, onConfirm, onEnded }: Props) {
   const [note, setNote] = useState("");
   const [ending, setEnding] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const check = validateEodNote(note);
 
   const confirm = useSinglePress(async () => {
+    if (!check.isValid) return;
     setEnding(true);
     setError(null);
     try {
@@ -38,20 +39,32 @@ export function EndRouteModal({ counts, onCancel, onConfirm, onEnded }: Props) {
   });
 
   return (
-    <PopupModal visible title="End today's route?" onRequestClose={ending ? undefined : onCancel}>
-      <RouteSummaryGrid counts={counts} stage="BEFORE_END" />
-      <TextField label="Note for your ASM" value={note} onChangeText={setNote} multiline maxLength={EOD_NOTE_MAX_LENGTH} editable={!ending} />
-      <Banner tone="info" message={TRACKER_COPY.eodReassurance} />
-      {error ? <Banner tone="danger" message={error} /> : null}
+    <SheetModal visible title="End today's route?" onClose={ending ? () => undefined : onCancel}>
+      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+        <RouteSummaryGrid counts={counts} stage="BEFORE_END" />
+        <Banner tone="info" message={TRACKER_COPY.eodReassurance} />
+        <EodNoteField value={note} onChange={setNote} editable={!ending} />
+        {error ? <Banner tone="danger" message={error} /> : null}
+      </ScrollView>
       <View style={styles.actions}>
-        <Button label="Keep Tracking" variant="secondary" onPress={onCancel} disabled={ending} containerStyle={styles.flex} />
-        <Button label={ending ? "Ending…" : "End Route"} onPress={confirm} loading={ending} containerStyle={styles.flex} />
+        <Button label="Keep Tracking" variant="tint" onPress={onCancel} disabled={ending} containerStyle={styles.flex} dense />
+        <Button
+          label={ending ? "Ending…" : "End Route"}
+          variant="danger"
+          leadingIcon="flag-outline"
+          onPress={confirm}
+          loading={ending}
+          disabled={!check.isValid}
+          containerStyle={styles.flex}
+          dense
+        />
       </View>
-    </PopupModal>
+    </SheetModal>
   );
 }
 
 const styles = StyleSheet.create({
+  content: { gap: spacing.md, paddingBottom: spacing.xs },
   actions: { flexDirection: "row", gap: spacing.sm },
   flex: { flex: 1 },
 });

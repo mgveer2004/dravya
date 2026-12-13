@@ -1,28 +1,33 @@
 import { useState } from "react";
-import { StyleSheet, View } from "react-native";
+import { ScrollView, StyleSheet, View } from "react-native";
 import { Banner } from "../../../components/banner";
 import { Button } from "../../../components/button";
 import { SheetModal } from "../../../components/sheet-modal";
 import { useSinglePress } from "../../../hooks/use-single-press";
 import { spacing } from "../../../theme/tokens";
 import { TrackerInputError } from "../engine";
-import { composeReason, DIVERT_REASONS, TRACKER_COPY } from "../view-models";
+import { composeReason, DIVERT_REASONS, divertCtaLabel, TRACKER_COPY, type DivertTargets } from "../view-models";
+import { DivertTargetPicker } from "./divert-target-picker";
 import { ReasonPicker } from "./reason-picker";
 
 type FormProps = {
-  /** trackerRuntime.divertStop(reason): every unfinished doctor / chemist on the stop becomes MR_DIVERTED. */
-  onSubmit: (reason: string) => Promise<void>;
+  /** Where to go after diverting (buildDivertTargetOptions); with no options left the picker is hidden. */
+  targets: DivertTargets;
+  /** trackerRuntime.divertStop(reason, nextStopId): unfinished doctors / chemists become MR_DIVERTED, then the target is armed. */
+  onSubmit: (reason: string, nextStopId: string | undefined) => Promise<void>;
   onBusyChange?: (busy: boolean) => void;
   onDone: () => void;
 };
 
-/** Reason form shared by the Divert Stop sheet and the Modal Hub's Divert Remaining page. */
-export function FormalDivertForm({ onSubmit, onBusyChange, onDone }: FormProps) {
+/** Reason + next-target form shared by the Divert sheet and the Modal Hub's Divert Remaining page. */
+export function FormalDivertForm({ targets, onSubmit, onBusyChange, onDone }: FormProps) {
   const [choice, setChoice] = useState<string | null>(null);
   const [note, setNote] = useState("");
+  const [nextStopId, setNextStopId] = useState<string | null>(targets.defaultStopId);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const reason = composeReason(choice, note);
+  const target = targets.options.find((option) => option.stopId === nextStopId) ?? null;
 
   const submit = useSinglePress(async () => {
     if (!reason.ok) return;
@@ -30,7 +35,7 @@ export function FormalDivertForm({ onSubmit, onBusyChange, onDone }: FormProps) 
     onBusyChange?.(true);
     setError(null);
     try {
-      await onSubmit(reason.reason);
+      await onSubmit(reason.reason, target?.stopId);
       onBusyChange?.(false);
       onDone();
     } catch (err) {
@@ -53,24 +58,44 @@ export function FormalDivertForm({ onSubmit, onBusyChange, onDone }: FormProps) 
         error={choice !== null && !reason.ok ? reason.error : null}
         disabled={busy}
       />
+      {targets.options.length > 0 ? (
+        <DivertTargetPicker options={targets.options} allowNoTarget={targets.allowNoTarget} value={target?.stopId ?? null} onChange={setNextStopId} disabled={busy} />
+      ) : null}
       {error ? <Banner tone="danger" message={error} /> : null}
-      <Button label="Divert Remaining Visits" leadingIcon="return-up-forward-outline" onPress={submit} loading={busy} disabled={!reason.ok} />
+      <Button
+        label={divertCtaLabel(target)}
+        variant="field"
+        leadingIcon={target ? "navigate" : "return-up-forward-outline"}
+        onPress={submit}
+        loading={busy}
+        disabled={!reason.ok}
+      />
     </View>
   );
 }
 
-type SheetProps = { stopNumber: number; onSubmit: (reason: string) => Promise<void>; onClose: () => void; onDiverted: () => void };
+type SheetProps = {
+  /** Real name of the stop being diverted. */
+  stopLabel: string;
+  targets: DivertTargets;
+  onSubmit: (reason: string, nextStopId: string | undefined) => Promise<void>;
+  onClose: () => void;
+  onDiverted: () => void;
+};
 
-/** Divert Stop from the active stop card, before (or without) arriving. Mounted only while open. */
-export function FormalDivertSheet({ stopNumber, onSubmit, onClose, onDiverted }: SheetProps) {
+/** Divert from the route sheet, before (or without) arriving. Mounted only while open. */
+export function FormalDivertSheet({ stopLabel, targets, onSubmit, onClose, onDiverted }: SheetProps) {
   const [busy, setBusy] = useState(false);
   return (
-    <SheetModal visible title={`Divert Stop ${stopNumber}`} onClose={busy ? () => undefined : onClose}>
-      <FormalDivertForm onSubmit={onSubmit} onBusyChange={setBusy} onDone={onDiverted} />
+    <SheetModal visible title={`Divert · ${stopLabel}`} onClose={busy ? () => undefined : onClose}>
+      <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+        <FormalDivertForm targets={targets} onSubmit={onSubmit} onBusyChange={setBusy} onDone={onDiverted} />
+      </ScrollView>
     </SheetModal>
   );
 }
 
 const styles = StyleSheet.create({
   wrapper: { gap: spacing.md },
+  scroll: { paddingBottom: spacing.xs },
 });

@@ -16,8 +16,8 @@ export function LocationRequiredModal({ visible, onCancel }: Props) {
         <Text style={styles.message}>{TRACKER_COPY.locationRequired}</Text>
       </View>
       <View style={styles.actions}>
-        <Button label="Cancel" variant="secondary" onPress={onCancel} containerStyle={styles.flex} />
-        <Button label="Open Settings" onPress={() => void Linking.openSettings()} containerStyle={styles.flex} />
+        <Button label="Cancel" variant="tint" onPress={onCancel} containerStyle={styles.flex} />
+        <Button label="Open Settings" variant="field" onPress={() => void Linking.openSettings()} containerStyle={styles.flex} />
       </View>
     </PopupModal>
   );

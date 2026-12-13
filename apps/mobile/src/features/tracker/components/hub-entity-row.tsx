@@ -17,7 +17,7 @@ export function HubEntityRow({ row, onLogVisit, onDidNotMeet }: Props) {
   return (
     <View style={[styles.row, resolved && styles.rowResolved]}>
       <View style={styles.header}>
-        <Ionicons name={row.isChemist ? "storefront-outline" : "medkit-outline"} size={18} color={colors.textSecondary} />
+        <Ionicons name={row.isChemist ? "storefront-outline" : "medkit-outline"} size={18} color={colors.field.primary} />
         <View style={styles.headerText}>
           <Text style={styles.name} numberOfLines={1}>
             {row.name}
@@ -45,8 +45,8 @@ export function HubEntityRow({ row, onLogVisit, onDidNotMeet }: Props) {
 
       {resolved ? null : (
         <View style={styles.actions}>
-          <Button label="Log Visit" onPress={logVisit} disabled={!row.actionsEnabled} containerStyle={styles.flex} />
-          <Button label="Did Not Meet" variant="secondary" onPress={didNotMeet} disabled={!row.actionsEnabled} containerStyle={styles.flex} />
+          <Button label="Log Visit" variant="field" dense onPress={logVisit} disabled={!row.actionsEnabled} containerStyle={styles.flex} />
+          <Button label="Did Not Meet" variant="tint" dense onPress={didNotMeet} disabled={!row.actionsEnabled} containerStyle={styles.flex} />
         </View>
       )}
     </View>
@@ -64,7 +64,7 @@ const styles = StyleSheet.create({
   message: { ...typography.body, ...tabularNums, color: colors.textSecondary, flexShrink: 1 },
   distance: { ...typography.caption, ...tabularNums, color: colors.textMuted },
   track: { height: 6, borderRadius: radii.pill, backgroundColor: colors.surfaceMuted, overflow: "hidden" },
-  fill: { height: 6, borderRadius: radii.pill, backgroundColor: colors.gold },
+  fill: { height: 6, borderRadius: radii.pill, backgroundColor: colors.field.primary },
   actions: { flexDirection: "row", gap: spacing.sm },
   flex: { flex: 1 },
 });

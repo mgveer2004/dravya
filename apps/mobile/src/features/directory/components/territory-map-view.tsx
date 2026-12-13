@@ -3,11 +3,14 @@ import MaterialCommunityIcons from "@expo/vector-icons/MaterialCommunityIcons";
 import * as Location from "expo-location";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Animated, Easing, Pressable, StyleSheet, Text, View } from "react-native";
-import MapView, { Marker } from "react-native-maps";
-import { colors, radii, shadows, spacing, touchTarget, typography } from "../../../theme/tokens";
+import MapView, { Marker, type Region } from "react-native-maps";
+import { colors, fontScale, radii, shadows, spacing, touchTarget, typography } from "../../../theme/tokens";
+import { mapPinLabel, showNameLabels } from "../map-labels";
+import { DEFAULT_MAP_LAYER, mapStyleFor, type MapLayer } from "../map-layer";
 import { computeMapRegion, PIN_COLORS, type MapPin } from "../map-pins";
 import { EntityIconBadge } from "./entity-icons";
-import { MAP_CHOICE, MAP_STYLE } from "./map-choice";
+import { MAP_CHOICE } from "./map-choice";
+import { MapLayerToggle } from "./map-layer-toggle";
 
 type Props = {
   pins: readonly MapPin[];
@@ -26,7 +29,8 @@ const PIN_ICON: Record<MapPin["kind"], keyof typeof MaterialCommunityIcons.glyph
 };
 
 /**
- * Clutter-free Territory Map: Google tiles with every third-party business hidden, only Dravya's colour-coded pins.
+ * Territory Map: hybrid satellite by default (Standard switches to the clean road style with third-party businesses
+ * hidden), free rotation and tilt, and Dravya's colour-coded pins with name pills once zoomed in enough to read them.
  * Google Maps draws tiles and pins only; no geofencing, distance or geocoding ever runs through it (TRD §3.6).
  */
 export function TerritoryMapView(props: Props) {
@@ -66,6 +70,11 @@ function ConfiguredMap({ pins, onViewProfile, emptyMessage, provider }: Props & 
   const region = useMemo(() => computeMapRegion(pins, deviceCenter), [pins, deviceCenter]);
   const selected = useMemo(() => pins.find((pin) => pin.id === selectedId) ?? null, [pins, selectedId]);
   const hasPending = pins.some((pin) => pin.pending);
+  const [layer, setLayer] = useState<MapLayer>(DEFAULT_MAP_LAYER);
+  const mapStyle = useMemo(() => mapStyleFor(layer), [layer]);
+  const [latitudeDelta, setLatitudeDelta] = useState(region.latitudeDelta);
+  const labelled = showNameLabels(latitudeDelta, pins.length);
+  const onRegionChangeComplete = useCallback((next: Region) => setLatitudeDelta(next.latitudeDelta), []);
 
   // The camera follows the filtered pin set (Area, search, entity type, chip): a selection whose pin was filtered away
   // resolves to null above, and the map smoothly re-fits whenever the set of visible pins changes.
@@ -100,22 +109,27 @@ function ConfiguredMap({ pins, onViewProfile, emptyMessage, provider }: Props & 
         ref={mapRef}
         style={StyleSheet.absoluteFill}
         provider={provider}
-        customMapStyle={MAP_STYLE}
+        mapType={layer}
+        customMapStyle={mapStyle}
         initialRegion={region}
+        onRegionChangeComplete={onRegionChangeComplete}
         showsUserLocation
         showsMyLocationButton={false}
+        showsCompass
         showsPointsOfInterests={false}
         showsBuildings={false}
         showsTraffic={false}
         showsIndoors={false}
         toolbarEnabled={false}
-        rotateEnabled={false}
-        pitchEnabled={false}
+        scrollEnabled
+        zoomEnabled
+        rotateEnabled
+        pitchEnabled
         onPress={() => setSelectedId(null)}
         accessibilityLabel="Territory map"
       >
         {pins.map((pin) => (
-          <PinMarker key={pin.id} pin={pin} selected={pin.id === selectedId} onPress={() => setSelectedId(pin.id)} />
+          <PinMarker key={pin.id} pin={pin} selected={pin.id === selectedId} labelled={labelled} onPress={() => setSelectedId(pin.id)} />
         ))}
       </MapView>
 
@@ -126,9 +140,12 @@ function ConfiguredMap({ pins, onViewProfile, emptyMessage, provider }: Props & 
           <LegendItem color={PIN_COLORS.CHEMIST} label="Chemist" />
           {hasPending ? <LegendItem color={PIN_COLORS.PENDING} label="Pending" /> : null}
         </View>
-        <Pressable accessibilityRole="button" accessibilityLabel="Re-center map" onPress={recenter} style={styles.recenter}>
-          <Ionicons name="locate-outline" size={22} color={colors.text} />
-        </Pressable>
+        <View style={styles.controls} pointerEvents="box-none">
+          <Pressable accessibilityRole="button" accessibilityLabel="Re-center map" onPress={recenter} style={styles.recenter}>
+            <Ionicons name="locate-outline" size={22} color={colors.field.primary} />
+          </Pressable>
+          <MapLayerToggle layer={layer} onChange={setLayer} />
+        </View>
       </View>
 
       {pins.length === 0 ? (
@@ -153,9 +170,10 @@ function LegendItem({ color, label }: { color: string; label: string }) {
   );
 }
 
-/** Custom colour-coded pin. The marker bitmap only re-renders briefly after mount / selection changes. */
-function PinMarker({ pin, selected, onPress }: { pin: MapPin; selected: boolean; onPress: () => void }) {
-  const renderKey = `${selected}|${pin.color}|${pin.doctorCount}`;
+/** Colour-coded pin with its name pill. The marker bitmap only re-renders briefly after mount / selection / label changes. */
+function PinMarker({ pin, selected, labelled, onPress }: { pin: MapPin; selected: boolean; labelled: boolean; onPress: () => void }) {
+  const showName = labelled || selected;
+  const renderKey = `${selected}|${showName}|${pin.color}|${pin.doctorCount}|${pin.title}`;
   const [settledKey, setSettledKey] = useState<string | null>(null);
   const tracking = settledKey !== renderKey;
   useEffect(() => {
@@ -173,6 +191,14 @@ function PinMarker({ pin, selected, onPress }: { pin: MapPin; selected: boolean;
       accessibilityLabel={`${pin.title}, ${pin.subtitle}`}
     >
       <View style={styles.pinWrap}>
+        {showName ? (
+          <View style={[styles.namePill, { borderColor: selected ? colors.field.primary : pin.color }]}>
+            <MaterialCommunityIcons name={PIN_ICON[pin.kind]} size={12} color={pin.color} />
+            <Text style={styles.nameText} numberOfLines={1} maxFontSizeMultiplier={fontScale.header}>
+              {mapPinLabel(pin)}
+            </Text>
+          </View>
+        ) : null}
         <View style={[styles.pinHead, { backgroundColor: pin.color }, selected && styles.pinHeadSelected]}>
           <MaterialCommunityIcons name={PIN_ICON[pin.kind]} size={selected ? 18 : 15} color={colors.textInverse} />
           {pin.doctorCount > 1 ? (
@@ -269,6 +295,7 @@ const styles = StyleSheet.create({
   legendItem: { flexDirection: "row", alignItems: "center", gap: 5 },
   legendDot: { width: 9, height: 9, borderRadius: 5 },
   legendLabel: { ...typography.label, color: colors.text },
+  controls: { gap: spacing.xs },
   recenter: {
     width: touchTarget.min,
     height: touchTarget.min,
@@ -277,8 +304,8 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     backgroundColor: colors.surface,
     borderWidth: 1,
-    borderColor: colors.borderInput,
-    ...shadows.card,
+    borderColor: colors.field.controlBorder,
+    ...shadows.floating,
   },
   empty: { position: "absolute", left: spacing.lg, right: spacing.lg, bottom: spacing.xl, alignItems: "center" },
   emptyText: {
@@ -291,6 +318,19 @@ const styles = StyleSheet.create({
     overflow: "hidden",
   },
   pinWrap: { alignItems: "center", padding: 2 },
+  namePill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 3,
+    maxWidth: 160,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    marginBottom: 3,
+    borderRadius: radii.pill,
+    borderWidth: 1,
+    backgroundColor: colors.field.mapPill,
+  },
+  nameText: { ...typography.micro, color: colors.text, flexShrink: 1 },
   pinHead: {
     width: 30,
     height: 30,

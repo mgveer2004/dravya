@@ -5,6 +5,8 @@ import { motion } from "../theme/tokens";
 type PressableScaleProps = Omit<PressableProps, "style" | "children"> & {
   children: ReactNode | ((state: { pressed: boolean }) => ReactNode);
   style?: StyleProp<ViewStyle>;
+  /** Layered over `style` while pressed (e.g. the darker field-emerald fill). */
+  pressedStyle?: StyleProp<ViewStyle>;
   /** Style of the outer Pressable (hit area), e.g. for `flex: 1` tiles. */
   containerStyle?: StyleProp<ViewStyle>;
 };
@@ -13,7 +15,7 @@ const PRESSED_SCALE = 0.98;
 const PRESSED_OPACITY = 0.9;
 
 /** Pressable with the design system's tactile feedback: 100ms scale to 0.98 and opacity 0.9, on the native thread. */
-export function PressableScale({ children, style, containerStyle, onPressIn, onPressOut, disabled, ...rest }: PressableScaleProps) {
+export function PressableScale({ children, style, pressedStyle, containerStyle, onPressIn, onPressOut, disabled, ...rest }: PressableScaleProps) {
   const [progress] = useState(() => new Animated.Value(0));
 
   const animate = (to: number) =>
@@ -37,7 +39,7 @@ export function PressableScale({ children, style, containerStyle, onPressIn, onP
       {...rest}
     >
       {({ pressed }) => (
-        <Animated.View style={[style, { transform: [{ scale }], opacity }]}>
+        <Animated.View style={[style, pressed && pressedStyle, { transform: [{ scale }], opacity }]}>
           {typeof children === "function" ? children({ pressed }) : children}
         </Animated.View>
       )}
