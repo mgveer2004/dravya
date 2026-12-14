@@ -8,6 +8,10 @@ import {
 import { CursorPaginationQuerySchema } from "./pagination.ts";
 import { ROUTE_LIST_MAX_RANGE_DAYS, ROUTE_MAX_TARGETS_PER_STOP } from "./routes.ts";
 
+/** Step 4.5 execution forms (doctor visit, Did Not Meet details, chemist audit) are part of the visit contract. */
+export * from "./chemist-audit.ts";
+export * from "./visit-execution.ts";
+
 /**
  * Visit execution, on-route ad-hoc stops, joint-visit bell cards and End Route (Step 3D, drizzle/0001 + 0011).
  *

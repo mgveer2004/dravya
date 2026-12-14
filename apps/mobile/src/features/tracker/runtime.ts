@@ -1,8 +1,8 @@
 import type { DevicePlatform } from "@dravya/shared";
 import type { RoutePlan } from "../../api/read-models";
-import type { NewOutboxItem, OutboxClock } from "../../storage/outbox";
+import type { EnqueueableItem, OutboxClock } from "../../storage/outbox";
 import type { SqlDatabase } from "../../storage/sql";
-import { clearTrackerState, commitTrackerStep, loadTrackerConfig, loadTrackerState } from "../../storage/tracker-state";
+import { clearTrackerState, commitTrackerStep, loadTrackerConfig, loadTrackerState, type TrackerCommitEffect } from "../../storage/tracker-state";
 import { getCurrentIstDateString } from "../../utils/ist-date";
 import {
   isLocationReady,
@@ -186,9 +186,17 @@ export class TrackerRuntime {
     });
   }
 
-  /** A passed submit (after the Sniper Ping) or a Did Not Meet; `extraItems` (the visit submission) commit with it. */
-  submitEntityResolution(entityId: string, outcome: ResolveOutcome, extraItems: readonly NewOutboxItem[] = []): Promise<void> {
-    return this.userAction((state, now) => engine.resolveEntity(state, entityId, outcome, now.timestampMs), extraItems);
+  /**
+   * A passed submit (after the Sniper Ping) or a Did Not Meet. `extraItems` (the visit submission) and `effect`
+   * (draft delete, local doctor stage, launch-survey completion) commit in the same SQLite transaction.
+   */
+  submitEntityResolution(
+    entityId: string,
+    outcome: ResolveOutcome,
+    extraItems: readonly EnqueueableItem[] = [],
+    effect?: TrackerCommitEffect,
+  ): Promise<void> {
+    return this.userAction((state, now) => engine.resolveEntity(state, entityId, outcome, now.timestampMs), extraItems, effect);
   }
 
   /** GO: arms `stopId` (reopening its MR_DIVERTED entities) and re-arms the geofences to exactly that stop's pins. */
@@ -370,7 +378,11 @@ export class TrackerRuntime {
   }
 
   /** Engine actions run after a clock catch-up, so an alert that came due first is never skipped by a tap. */
-  private userAction(act: (state: TrackerState, now: ClockTick) => TrackerStep, extraItems: readonly NewOutboxItem[] = []): Promise<void> {
+  private userAction(
+    act: (state: TrackerState, now: ClockTick) => TrackerStep,
+    extraItems: readonly EnqueueableItem[] = [],
+    effect?: TrackerCommitEffect,
+  ): Promise<void> {
     return this.enqueue(async () => {
       const ctx = await this.load();
       if (ctx?.state?.status !== "TRACKING") throw new engine.TrackerInputError("ROUTE_ENDED", "The route has ended.");
@@ -383,12 +395,18 @@ export class TrackerRuntime {
         if (caughtUp.events.length > 0) await this.commit(ctx, caughtUp);
         throw err;
       }
-      await this.commit(ctx, chain(caughtUp, acted), extraItems);
+      await this.commit(ctx, chain(caughtUp, acted), extraItems, false, effect);
     });
   }
 
-  private async commit(ctx: Context, step: TrackerStep, extraItems: readonly NewOutboxItem[] = [], forceGeofences = false): Promise<void> {
-    await commitTrackerStep(ctx.db, ctx.userId, step, this.deps.outboxClock, extraItems);
+  private async commit(
+    ctx: Context,
+    step: TrackerStep,
+    extraItems: readonly EnqueueableItem[] = [],
+    forceGeofences = false,
+    effect?: TrackerCommitEffect,
+  ): Promise<void> {
+    await commitTrackerStep(ctx.db, ctx.userId, step, this.deps.outboxClock, extraItems, effect);
     ctx.state = step.nextState;
     await this.afterTransition(ctx, step.events, forceGeofences);
   }

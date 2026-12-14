@@ -1,5 +1,5 @@
-import type { DevicePlatform } from "@dravya/shared";
-import type { NewOutboxItem } from "../../storage/outbox";
+import type { ChemistAuditExecution, DevicePlatform, DidNotMeetDetails, DoctorVisitExecution } from "@dravya/shared";
+import type { EnqueueableItem, NewOutboxItem, VisitExecutionAttachment } from "../../storage/outbox";
 import { projectElapsedMs } from "./clock";
 import { isValidFix } from "./geo";
 import type { SniperEvaluation } from "./sniper";
@@ -95,23 +95,37 @@ export type VisitSubmissionInput = {
   fix: LocationPing | null;
   /** Required (and only sent) for DID_NOT_MEET. */
   didNotMeetReason?: string;
+  /** Step 4.5 forms. At most one is set; they are stored on the payload under the server's camelCase keys. */
+  doctorVisitExecution?: DoctorVisitExecution;
+  chemistAuditExecution?: ChemistAuditExecution;
+  didNotMeetDetails?: DidNotMeetDetails;
   now: ClockTick;
 };
+
+function executionOf(input: VisitSubmissionInput): VisitExecutionAttachment | undefined {
+  const execution: VisitExecutionAttachment = {};
+  if (input.doctorVisitExecution) execution.doctorVisitExecution = input.doctorVisitExecution;
+  if (input.chemistAuditExecution) execution.chemistAuditExecution = input.chemistAuditExecution;
+  if (input.didNotMeetDetails) execution.didNotMeetDetails = input.didNotMeetDetails;
+  return Object.keys(execution).length === 0 ? undefined : execution;
+}
 
 /**
  * The VISIT_SUBMISSION row committed together with a passed submit. Accuracy and distance are sent unrounded so the
  * server applies the 20m / 50m bars to exactly the numbers the device evaluated.
  */
-export function visitSubmissionToOutboxItem(input: VisitSubmissionInput): NewOutboxItem {
+export function visitSubmissionToOutboxItem(input: VisitSubmissionInput): EnqueueableItem {
   const { state, entityId, outcome, evaluation, fix, now } = input;
   const arrivedAt = state.stops.find((stop) => stop.entities.some((entity) => entity.entityId === entityId))?.arrivedAt ?? null;
   const sniper = fix && !fix.mocked && isValidFix(fix) ? fix : null;
   const watermark = evaluation.mode === "SUBMITTED_VIA_WATERMARK" ? evaluation.watermark : null;
   const onSiteSec = arrivedAt ? Math.round((projectElapsedMs(state.clock, now.monotonicMs) - arrivedAt.elapsedMs) / 1000) : null;
 
+  const execution = executionOf(input);
   return {
     event_type: "VISIT_SUBMISSION",
     occurred_at: iso(now.timestampMs),
+    ...(execution ? { execution } : {}),
     payload: {
       route_stop_target_id: entityId,
       status: outcome,

@@ -7,7 +7,6 @@ import {
   MeResponseSchema,
   RefreshTokenRequestSchema,
   RefreshTokenResponseSchema,
-  SyncBatchRequestSchema,
   SyncBatchResponseSchema,
   type ChangePasswordRequest,
   type LoginRequest,
@@ -32,6 +31,7 @@ import {
   SessionExpiredError,
   type AccountTerminatedCode,
 } from "./errors";
+import { buildSyncBatchBody } from "./sync-batch";
 
 export const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
 const LOGOUT_TIMEOUT_MS = 5_000;
@@ -244,7 +244,7 @@ export function createApiClient(deps: ApiClientDeps) {
     postSyncBatch: (items: SyncItem[], signal?: AbortSignal): Promise<SyncBatchResponse> =>
       request("/api/sync/batch", {
         method: "POST",
-        body: SyncBatchRequestSchema.parse({ items }),
+        body: buildSyncBatchBody(items),
         schema: SyncBatchResponseSchema,
         signal,
       }),

@@ -1,0 +1,106 @@
+import type { DoctorBundleMetadata, LaunchSurveySummary, ProductCatalogItem, Role } from "@dravya/shared";
+import type { RequestHandler } from "express";
+import type { Sessions } from "../db/session.ts";
+import type { RouteSpec } from "../http/routes.ts";
+import { authOf } from "../middleware/require-auth.ts";
+
+export type MorningBundleDeps = { sessions: Sessions };
+
+const MR_ONLY: readonly Role[] = ["MR"];
+
+/** Naturally bounded prefetch (no cursor): the active catalog, live surveys and the MR's own territory. */
+const PRODUCTS_MAX = 500;
+const SURVEYS_MAX = 50;
+const DOCTORS_MAX = 2000;
+
+export type MorningBundleResponse = {
+  products: ProductCatalogItem[];
+  launchSurveys: LaunchSurveySummary[];
+  /** Keyed by doctor id: every ACTIVE doctor in the MR's micro areas. */
+  doctors: Record<string, DoctorBundleMetadata>;
+};
+
+type ProductRow = { id: string; name: string; category: string; default_competitors: unknown };
+type SurveyRow = {
+  id: string;
+  title: string;
+  product_name: string;
+  category_name: string;
+  area_ids: string[];
+  starts_at: Date | string;
+  ends_at: Date | string;
+  completed_chemist_ids: string[];
+};
+type DoctorRow = { id: string; completed_visit_stage: number; is_dispensing: boolean; has_whatsapp: boolean };
+
+const isoOf = (value: Date | string) => new Date(value).toISOString();
+const stringList = (value: unknown): string[] => (Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : []);
+
+/**
+ * Step 4.5 read-only metadata for the offline visit forms, read through the MR's own RLS session:
+ * - `products`: the active catalog with its competitor presets;
+ * - `launchSurveys`: active surveys open today (IST) in the MR's Areas, with the chemists already surveyed;
+ * - `doctors`: the visit stage, dispensing flag and WhatsApp presence of each territory doctor.
+ */
+export function morningBundleRoutes(deps: MorningBundleDeps): RouteSpec[] {
+  const { sessions } = deps;
+
+  const bundle: RequestHandler = async (req, res) => {
+    const { userId, role } = authOf(req);
+    const body = await sessions.withSession(userId, role, async (client): Promise<MorningBundleResponse> => {
+      const { rows: products } = await client.query<ProductRow>(
+        `SELECT p.id, p.name, p.category, p.default_competitors
+         FROM public.products AS p
+         WHERE p.is_active
+         ORDER BY p.name, p.packaging, p.id
+         LIMIT $1`,
+        [PRODUCTS_MAX],
+      );
+      const { rows: surveys } = await client.query<SurveyRow>(
+        `WITH mine AS (SELECT a::text AS area_id FROM app.my_area_ids() AS a)
+         SELECT s.id, s.title, s.product_name, s.category_name, s.starts_at, s.ends_at,
+                ARRAY(SELECT x FROM jsonb_array_elements_text(s.area_ids) AS x WHERE x IN (SELECT area_id FROM mine) ORDER BY x) AS area_ids,
+                ARRAY(SELECT r.chemist_id::text FROM public.chemist_survey_responses AS r WHERE r.survey_id = s.id ORDER BY r.chemist_id) AS completed_chemist_ids
+         FROM public.launch_surveys AS s
+         WHERE s.is_active
+           AND s.ends_at > now()
+           AND s.starts_at < ((date_trunc('day', now() AT TIME ZONE 'Asia/Kolkata') + interval '1 day') AT TIME ZONE 'Asia/Kolkata')
+           AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(s.area_ids) AS x WHERE x IN (SELECT area_id FROM mine))
+         ORDER BY s.ends_at, s.id
+         LIMIT $1`,
+        [SURVEYS_MAX],
+      );
+      const { rows: doctors } = await client.query<DoctorRow>(
+        `SELECT d.id, d.completed_visit_stage, d.is_dispensing, nullif(btrim(d.whatsapp_number), '') IS NOT NULL AS has_whatsapp
+         FROM public.doctors AS d
+         WHERE d.status = 'ACTIVE' AND d.micro_area_id IN (SELECT app.my_micro_area_ids())
+         ORDER BY d.id
+         LIMIT $1`,
+        [DOCTORS_MAX],
+      );
+
+      return {
+        products: products.map((p) => ({ id: p.id, name: p.name, category: p.category, defaultCompetitors: stringList(p.default_competitors) })),
+        launchSurveys: surveys.map((s) => ({
+          id: s.id,
+          title: s.title,
+          productName: s.product_name,
+          categoryName: s.category_name,
+          areaIds: s.area_ids,
+          startsAt: isoOf(s.starts_at),
+          endsAt: isoOf(s.ends_at),
+          completedChemistIds: s.completed_chemist_ids,
+        })),
+        doctors: Object.fromEntries(
+          doctors.map((d) => [
+            d.id,
+            { completedVisitStage: d.completed_visit_stage, isDispensingDoctor: d.is_dispensing, hasWhatsappNumber: d.has_whatsapp },
+          ]),
+        ),
+      };
+    });
+    res.status(200).json(body);
+  };
+
+  return [{ method: "get", path: "/api/morning-bundle", access: { kind: "protected", roles: MR_ONLY }, handlers: [bundle] }];
+}

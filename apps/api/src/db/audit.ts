@@ -9,7 +9,7 @@ import { pgConnectionParams } from "./connection.ts";
 
 const APP_ROLES = ["app_request", "app_import_matcher", "app_reporting", "app_admin"] as const;
 const API_ROLES = ["anon", "authenticated", "service_role"] as const;
-const EXPECTED_PUBLIC_TABLES = 39;
+const EXPECTED_PUBLIC_TABLES = 46;
 /** Zero-privilege runtime logins (migration 0012) and the single constrained role each may SET ROLE into. */
 const LOGIN_ROLES = [
   { login: "dravya_api_request", target: "app_request" },

@@ -1,11 +1,15 @@
 import type { Product } from "@dravya/shared";
 import type { Endpoints } from "../api/endpoints";
+import { ApiError, ResponseContractError } from "../api/errors";
+import type { MorningBundleResponse } from "../api/morning-bundle";
 import type { EntityDetail, MorningPrefetchPayload, MyTerritoriesResponse, RoutePlan } from "../api/read-models";
-import { loadMorningPrefetch, saveMorningPrefetch } from "../storage/home-cache";
-import { ApiError } from "../api/errors";
 import { bestEffort, isServerUnreachable, mapWithConcurrency } from "../api/resilience";
+import { loadMorningPrefetch, saveMorningPrefetch } from "../storage/home-cache";
 import type { SqlDatabase } from "../storage/sql";
+import { saveVisitBundle } from "../storage/visit-bundle-cache";
 import { getCurrentIstDateString } from "../utils/ist-date";
+
+export { getActiveLaunchSurveyForChemist, getCachedProducts, getDoctorExecutionMeta } from "../storage/visit-bundle-cache";
 
 export const ENTITY_DETAIL_CONCURRENCY = 4;
 export const ENTITY_DETAIL_CAP = 60;
@@ -29,7 +33,8 @@ export type PrefetchResult = {
   source: "NETWORK" | "CACHE" | "NONE";
 };
 
-type PrefetchEndpoints = Pick<Endpoints, "getRoutes" | "getProductsPage" | "getMyTerritories" | "getDoctorDetail" | "getChemistDetail">;
+type PrefetchEndpoints = Pick<Endpoints, "getRoutes" | "getProductsPage" | "getMyTerritories" | "getDoctorDetail" | "getChemistDetail"> &
+  Partial<Pick<Endpoints, "getMorningBundle">>;
 
 export type MorningPrefetchDeps = {
   getDb: () => Promise<SqlDatabase>;
@@ -76,9 +81,24 @@ export function createMorningPrefetch(deps: MorningPrefetchDeps) {
     return products;
   };
 
+  /**
+   * Step 4.5 metadata. Missing on older test doubles, and a network / 5xx / 404 / contract failure leaves the
+   * previously cached catalog in place instead of failing the route download.
+   */
+  const fetchMorningBundle = async (): Promise<MorningBundleResponse | null> => {
+    const getBundle = deps.endpoints.getMorningBundle;
+    if (!getBundle) return null;
+    try {
+      return await getBundle();
+    } catch (err) {
+      if (isServerUnreachable(err) || err instanceof ResponseContractError || (err instanceof ApiError && err.status === 404)) return null;
+      throw err;
+    }
+  };
+
   /** Everything Home and Route Preview need, composed from the live read endpoints. */
-  const download = async (istDate: string): Promise<MorningPrefetchPayload> => {
-    const [routes, products, territory] = await Promise.all([
+  const download = async (istDate: string): Promise<{ payload: MorningPrefetchPayload; bundle: MorningBundleResponse | null }> => {
+    const [routes, products, territory, bundle] = await Promise.all([
       // The server answering 404 means "no route published for this day": a successful, empty answer, not a failure.
       deps.endpoints.getRoutes({ from: istDate, to: istDate, limit: 100 }).catch((err: unknown) => {
         if (err instanceof ApiError && err.status === 404) return { from: istDate, to: istDate, items: [], next_cursor: null };
@@ -86,6 +106,7 @@ export function createMorningPrefetch(deps: MorningPrefetchDeps) {
       }),
       fetchAllProducts(),
       bestEffort<MyTerritoriesResponse | null>(deps.endpoints.getMyTerritories(), null),
+      fetchMorningBundle(),
     ]);
     const routePlans = routes.items.filter((plan) => plan.plan_date === istDate);
 
@@ -103,11 +124,14 @@ export function createMorningPrefetch(deps: MorningPrefetchDeps) {
     });
 
     return {
-      ist_date: istDate,
-      route_plans: routePlans,
-      products,
-      territory: territory?.role === "MR" ? territory : null,
-      entity_details: entityDetails,
+      payload: {
+        ist_date: istDate,
+        route_plans: routePlans,
+        products,
+        territory: territory?.role === "MR" ? territory : null,
+        entity_details: entityDetails,
+      },
+      bundle,
     };
   };
 
@@ -121,10 +145,11 @@ export function createMorningPrefetch(deps: MorningPrefetchDeps) {
     }
 
     try {
-      const payload = await download(istDate);
+      const downloaded = await download(istDate);
       const fetchedAt = now();
-      await saveMorningPrefetch(db, userId, payload, fetchedAt);
-      return { status: "SYNCED_TODAY", istDate, payload, fetchedAt: fetchedAt.toISOString(), source: "NETWORK" };
+      await saveMorningPrefetch(db, userId, downloaded.payload, fetchedAt);
+      if (downloaded.bundle) await saveVisitBundle(db, downloaded.bundle);
+      return { status: "SYNCED_TODAY", istDate, payload: downloaded.payload, fetchedAt: fetchedAt.toISOString(), source: "NETWORK" };
     } catch (err) {
       if (!isServerUnreachable(err)) throw err;
       return cached

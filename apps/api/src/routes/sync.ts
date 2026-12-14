@@ -24,6 +24,7 @@ import { perUserRateLimiter, type Limit } from "../middleware/rate-limit.ts";
 import { readPublication } from "../realtime/queries.ts";
 import { markEffects, newEffects, restoreEffects, type FieldEffects, type LivePublisher } from "../realtime/types.ts";
 import { notifyAdHocStop } from "./ad-hoc-notify.ts";
+import { executionFits, recordVisitExecution, splitVisitExecution, type VisitExecution } from "./execution-payload.ts";
 import { canClose, closeTarget, EMPTY_FIELDS, loadTarget, visitExists, type TargetRow, type VisitFields } from "./field-closing.ts";
 import { FieldReject, failureOf, haversineMeters } from "./field-common.ts";
 import { answerJointCard } from "./joint-visits.ts";
@@ -71,16 +72,18 @@ function snapshotQuestions(snapshot: unknown): Map<string, SnapshotQuestion> {
   return questions;
 }
 
-async function handleVisitSubmission(ctx: Ctx, item: SyncItemOf<"VISIT_SUBMISSION">): Promise<Outcome> {
+async function handleVisitSubmission(ctx: Ctx, item: SyncItemOf<"VISIT_SUBMISSION">, execution: VisitExecution): Promise<Outcome> {
   const { client } = ctx;
   const p = item.payload;
 
+  // The Step 4.5 rows are written in the same savepoint as the visit, so this also covers their client_event_id.
   if (await visitExists(client, item.client_uuid)) return ACCEPTED;
 
   const target = await loadTarget(client, p.route_stop_target_id, ctx.userId);
   if (!target) throw new FieldReject("NOT_FOUND");
   // A PLANNED target, or the revisit of one the MR diverted earlier; every other outcome is final.
   if (!canClose(target, p.status)) throw new FieldReject("TARGET_ALREADY_CLOSED");
+  if (!executionFits(target.target_type, p.met, execution)) throw new FieldReject("VALIDATION_FAILED");
 
   // Sniper Ping: the server recomputes the distance from the pin; a sharp fix far from the pin always blocks.
   let sniperDistance: number | null = p.sniper_fix?.distance_meters ?? null;
@@ -173,6 +176,8 @@ async function handleVisitSubmission(ctx: Ctx, item: SyncItemOf<"VISIT_SUBMISSIO
       [visitId, target.doctor_id, target.chemist_id, item.occurred_at, stockChecks.map((s) => s.product_id), stockChecks.map((s) => s.quantity)],
     );
   }
+
+  await recordVisitExecution(ctx, { clientUuid: item.client_uuid, occurredAt: item.occurred_at, target }, execution);
   return ACCEPTED;
 }
 
@@ -435,10 +440,10 @@ async function handleJointAnswer(ctx: Ctx, item: SyncItemOf<"JOINT_VISIT_ANSWER"
 /* Dispatch                                                                   */
 /* -------------------------------------------------------------------------- */
 
-function dispatch(ctx: Ctx, item: SyncItem): Promise<Outcome> {
+function dispatch(ctx: Ctx, item: SyncItem, execution: VisitExecution): Promise<Outcome> {
   switch (item.event_type) {
     case "VISIT_SUBMISSION":
-      return handleVisitSubmission(ctx, item);
+      return handleVisitSubmission(ctx, item, execution);
     case "MR_DIVERTED":
     case "LEFT_WITHOUT_SUBMIT":
     case "EOD_AUTO_DIVERT":
@@ -480,7 +485,9 @@ function validationCode(issues: readonly { message: string }[]): SyncErrorCode {
  */
 async function processItem(ctx: Ctx, raw: { client_uuid: string }): Promise<SyncItemResult> {
   const clientUuid = raw.client_uuid;
-  const parsed = SyncItemSchema.safeParse(raw);
+  const split = splitVisitExecution(raw);
+  if (!split.ok) return rejected(clientUuid, "VALIDATION_FAILED");
+  const parsed = SyncItemSchema.safeParse(split.item);
   if (!parsed.success) return rejected(clientUuid, validationCode(parsed.error.issues));
 
   const item = parsed.data;
@@ -491,7 +498,7 @@ async function processItem(ctx: Ctx, raw: { client_uuid: string }): Promise<Sync
   const mark = markEffects(ctx.effects);
   await ctx.client.query("SAVEPOINT sync_item");
   try {
-    const outcome = await dispatch(ctx, item);
+    const outcome = await dispatch(ctx, item, split.execution);
     await ctx.client.query("RELEASE SAVEPOINT sync_item");
     return outcome.ok ? { client_uuid: clientUuid, status: "ACCEPTED" } : rejected(clientUuid, outcome.code, outcome.retryable);
   } catch (err) {

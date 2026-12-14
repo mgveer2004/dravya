@@ -27,6 +27,7 @@ import { linkRequestRoutes } from "./routes/link-requests.ts";
 import { liveMapRoutes } from "./routes/live-map.ts";
 import { meRoutes } from "./routes/me.ts";
 import { microAreaRoutes } from "./routes/micro-areas.ts";
+import { morningBundleRoutes } from "./routes/morning-bundle.ts";
 import { mrAssignmentRoutes } from "./routes/mr-assignments.ts";
 import { myPlannerRoutes } from "./routes/my-planner.ts";
 import { notificationRoutes } from "./routes/notifications.ts";
@@ -114,6 +115,7 @@ export function createApp(deps: AppDeps): Express {
       ...visitRoutes({ sessions: deps.sessions }),
       ...jointVisitRoutes({ sessions: deps.sessions }),
       ...productRoutes({ sessions: deps.sessions }),
+      ...morningBundleRoutes({ sessions: deps.sessions }),
       ...liveMapRoutes({ sessions: deps.sessions, hub }),
       ...alertRoutes({ sessions: deps.sessions }),
       ...trackingSettingsRoutes({ sessions: deps.sessions }),

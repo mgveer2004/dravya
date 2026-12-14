@@ -114,6 +114,46 @@ export const MIGRATIONS: readonly string[] = [
     updated_at TEXT NOT NULL
   );
   `,
+  // v5 (Step 4.5): offline visit-form metadata and crash-safe drafts. The caches are rebuildable server mirrors.
+  // visit_form_drafts keeps the original form_opened_at for the life of the draft so closing the sheet cannot
+  // restart the speed-tap clock. doctor_execution_meta is separate from the directory JSON snapshot.
+  `
+  CREATE TABLE IF NOT EXISTS doctor_execution_meta (
+    doctor_id TEXT PRIMARY KEY NOT NULL,
+    completed_visit_stage INTEGER NOT NULL DEFAULT 0 CHECK (completed_visit_stage BETWEEN 0 AND 10),
+    is_dispensing_doctor INTEGER NOT NULL DEFAULT 0 CHECK (is_dispensing_doctor IN (0, 1)),
+    has_whatsapp_number INTEGER NOT NULL DEFAULT 0 CHECK (has_whatsapp_number IN (0, 1))
+  );
+
+  CREATE TABLE IF NOT EXISTS product_catalog (
+    id TEXT PRIMARY KEY NOT NULL,
+    name TEXT NOT NULL,
+    category TEXT NOT NULL,
+    default_competitors_json TEXT NOT NULL,
+    is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1))
+  );
+
+  CREATE TABLE IF NOT EXISTS launch_surveys (
+    id TEXT PRIMARY KEY NOT NULL,
+    title TEXT NOT NULL,
+    product_name TEXT NOT NULL,
+    category_name TEXT NOT NULL,
+    area_ids_json TEXT NOT NULL,
+    starts_at TEXT NOT NULL,
+    ends_at TEXT NOT NULL,
+    completed_chemist_ids_json TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS visit_form_drafts (
+    route_plan_id TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    entity_type TEXT NOT NULL CHECK (entity_type IN ('DOCTOR', 'CHEMIST')),
+    form_opened_at TEXT NOT NULL,
+    draft_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (route_plan_id, entity_id)
+  );
+  `,
 ];
 
 export async function getUserVersion(db: SqlDatabase): Promise<number> {

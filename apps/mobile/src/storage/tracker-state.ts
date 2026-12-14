@@ -3,7 +3,7 @@ import { DEFAULT_TRACKER_CONFIG, trackerConfigFromSettings, type TrackerConfig }
 import { trackerEventToOutboxItem } from "../features/tracker/outbox-mappers";
 import { TRACKER_STATE_VERSION, TrackerStateSchema, type TrackerEvent, type TrackerState, type TrackerStep } from "../features/tracker/types";
 import { APP_META, getMeta, setMeta } from "./app-meta";
-import { enqueueOutboxItem, type NewOutboxItem, type OutboxClock } from "./outbox";
+import { enqueueOutboxItem, type EnqueueableItem, type OutboxClock } from "./outbox";
 import { inTransaction, type SqlDatabase } from "./sql";
 
 /* -------------------------------------------------------------------------- */
@@ -53,23 +53,29 @@ export async function enqueueTrackerEvents(db: SqlDatabase, events: readonly Tra
   return clientUuids;
 }
 
+/** Runs inside the commit transaction, after the outbox rows and the new tracker state are written. */
+export type TrackerCommitEffect = (db: SqlDatabase) => Promise<void>;
+
 /**
  * Persists one engine step atomically: the outbox rows and the new state commit together, so an app kill between
  * them can neither lose an alert nor replay it on the next launch. `extraItems` (a heartbeat, a visit submission)
- * are appended after the step's own events, inside the same transaction.
+ * are appended after the step's own events. `effect` (draft delete, local stage, launch-survey completion) shares
+ * that same transaction and rolls back with the visit if it throws.
  */
 export async function commitTrackerStep(
   db: SqlDatabase,
   userId: string,
   step: TrackerStep,
   clock: OutboxClock,
-  extraItems: readonly NewOutboxItem[] = [],
+  extraItems: readonly EnqueueableItem[] = [],
+  effect?: TrackerCommitEffect,
 ): Promise<string[]> {
   let clientUuids: string[] = [];
   await inTransaction(db, async () => {
     clientUuids = await enqueueTrackerEvents(db, step.events, clock);
     for (const item of extraItems) clientUuids.push(await enqueueOutboxItem(db, item, clock));
     await saveTrackerState(db, userId, step.nextState, (clock.now ?? (() => new Date()))());
+    if (effect) await effect(db);
   });
   return clientUuids;
 }

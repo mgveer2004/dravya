@@ -38,6 +38,42 @@ export type NewOutboxItem<T extends SyncEventType = SyncEventType> = {
   payload: SyncItemOf<T>["payload"];
 };
 
+/**
+ * Step 4.5 keys the server lifts off a VISIT_SUBMISSION before the strict sync schema runs.
+ * They travel beside the validated payload and are merged into `payload_json` at insert time.
+ */
+export const VISIT_EXECUTION_KEYS = ["doctorVisitExecution", "chemistAuditExecution", "didNotMeetDetails"] as const;
+export type VisitExecutionKey = (typeof VISIT_EXECUTION_KEYS)[number];
+export type VisitExecutionAttachment = Partial<Record<VisitExecutionKey, unknown>>;
+
+export type EnqueueableItem<T extends SyncEventType = SyncEventType> = NewOutboxItem<T> & {
+  execution?: VisitExecutionAttachment;
+};
+
+function definedExecution(execution: VisitExecutionAttachment | undefined): Record<string, unknown> {
+  if (!execution) return {};
+  const stored: Record<string, unknown> = {};
+  for (const key of VISIT_EXECUTION_KEYS) {
+    const value = execution[key];
+    if (value !== undefined) stored[key] = value;
+  }
+  return stored;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function splitExecution(payload: Record<string, unknown>): { base: Record<string, unknown>; execution: Record<string, unknown> } {
+  const base: Record<string, unknown> = {};
+  const execution: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(payload)) {
+    if ((VISIT_EXECUTION_KEYS as readonly string[]).includes(key)) execution[key] = value;
+    else base[key] = value;
+  }
+  return { base, execution };
+}
+
 export type OutboxClock = { newUuid: () => string; now?: () => Date };
 
 /**
@@ -46,7 +82,7 @@ export type OutboxClock = { newUuid: () => string; now?: () => Date };
  */
 export async function enqueueOutboxItem<T extends SyncEventType>(
   db: SqlDatabase,
-  item: NewOutboxItem<T>,
+  item: EnqueueableItem<T>,
   clock: OutboxClock,
 ): Promise<string> {
   const clientUuid = clock.newUuid();
@@ -56,6 +92,8 @@ export async function enqueueOutboxItem<T extends SyncEventType>(
     occurred_at: item.occurred_at,
     payload: item.payload,
   });
+  const execution = definedExecution(item.execution);
+  const storedPayload = Object.keys(execution).length === 0 ? parsed.payload : { ...parsed.payload, ...execution };
   const now = (clock.now ?? (() => new Date()))();
   await db.runAsync(
     `INSERT INTO local_outbox_queue (client_uuid, priority, event_type, occurred_at, payload_json, created_at)
@@ -65,7 +103,7 @@ export async function enqueueOutboxItem<T extends SyncEventType>(
       SYNC_EVENT_PRIORITY[parsed.event_type],
       parsed.event_type,
       parsed.occurred_at,
-      JSON.stringify(parsed.payload),
+      JSON.stringify(storedPayload),
       now.toISOString(),
     ],
   );
@@ -95,12 +133,18 @@ export async function peekOutboxBatch(
 }
 
 export function toSyncItem(row: OutboxRow): SyncItem {
-  return SyncItemSchema.parse({
+  const raw = JSON.parse(row.payload_json) as unknown;
+  const payload = isRecord(raw) ? raw : {};
+  const { base, execution } = row.event_type === "VISIT_SUBMISSION" ? splitExecution(payload) : { base: payload, execution: {} };
+  const parsed = SyncItemSchema.parse({
     client_uuid: row.client_uuid,
     event_type: row.event_type,
     occurred_at: row.occurred_at,
-    payload: JSON.parse(row.payload_json) as unknown,
+    payload: base,
   });
+  if (Object.keys(execution).length === 0) return parsed;
+  // The strict sync item type predates these keys. They stay on the object the flusher sends; the server lifts them off.
+  return { ...parsed, payload: { ...parsed.payload, ...execution } } as SyncItem;
 }
 
 const placeholders = (n: number) => Array.from({ length: n }, () => "?").join(", ");

@@ -1,0 +1,270 @@
+import {
+  COMPETITOR_PRESET_PREFIX,
+  detectDoctorContradictions,
+  isCompetitorPresetOptionCode,
+  NOT_OBSERVED_OPTION_CODE,
+  POST_HANDOVER_VISIT_STAGE,
+  PROFILING_VISIT_STAGE_MAX,
+  QUESTION_SOURCE_WEIGHTS,
+  type DidNotMeetDetails,
+  type DoctorVisitExecution,
+} from "@dravya/shared";
+import type { DbClient } from "../db/types.ts";
+import {
+  CONTRADICTION_Q_FACTOR,
+  DOCTOR_SPEED_TAP_SECONDS,
+  formDurationSec,
+  isClonedAnswerSet,
+  QUALITY_REASONS,
+  roundQ,
+  SPEED_TAP_Q,
+} from "./execution-gates.ts";
+import { assertActiveProducts, insertShelfStocks, isJointVisitDay, type ExecutionCtx, type ExecutionVisit } from "./execution-store.ts";
+import { FieldReject } from "./field-common.ts";
+
+type DoctorFacts = { is_dispensing: boolean; completed_visit_stage: number; has_whatsapp: boolean };
+
+async function loadDoctorFacts(client: DbClient, doctorId: string): Promise<DoctorFacts> {
+  const { rows } = await client.query<DoctorFacts>(
+    `SELECT is_dispensing, completed_visit_stage, nullif(btrim(whatsapp_number), '') IS NOT NULL AS has_whatsapp
+     FROM public.doctors WHERE id = $1`,
+    [doctorId],
+  );
+  const facts = rows[0];
+  if (!facts) throw new FieldReject("NOT_FOUND");
+  return facts;
+}
+
+const targetDoctorId = (visit: ExecutionVisit): string => {
+  if (visit.target.target_type !== "DOCTOR" || visit.target.doctor_id === null) throw new FieldReject("VALIDATION_FAILED");
+  return visit.target.doctor_id;
+};
+
+/** V3_Q1 `PRESET:<brand>` answers must name a competitor preset of an active catalog product (case-insensitive). */
+async function assertCompetitorPresets(client: DbClient, form: DoctorVisitExecution): Promise<void> {
+  const brands = [
+    ...new Set(
+      form.answers
+        .filter((a) => isCompetitorPresetOptionCode(a.optionCode))
+        .map((a) => a.optionCode.slice(COMPETITOR_PRESET_PREFIX.length).trim().toLowerCase()),
+    ),
+  ];
+  if (brands.length === 0) return;
+  const { rows } = await client.query<{ n: number }>(
+    `SELECT count(DISTINCT lower(btrim(c.brand)))::int AS n
+     FROM public.products AS p
+     CROSS JOIN LATERAL jsonb_array_elements_text(p.default_competitors) AS c(brand)
+     WHERE p.is_active AND lower(btrim(c.brand)) = ANY($1::text[])`,
+    [brands],
+  );
+  if (rows[0]?.n !== brands.length) throw new FieldReject("VALIDATION_FAILED");
+}
+
+/** AQ-1: this MR's MET logs at the same stage submitted on the same IST day whose answers clone the current set. */
+async function findClonedLogs(
+  client: DbClient,
+  input: { mrId: string; visitStage: number; submittedAt: string; answers: Record<string, string> },
+): Promise<string[]> {
+  const { rows } = await client.query<{ id: string; answers: Record<string, string> }>(
+    `SELECT l.id, jsonb_object_agg(a.question_code, a.option_code) AS answers
+     FROM public.doctor_visit_logs AS l
+     JOIN public.doctor_visit_answers AS a ON a.visit_log_id = l.id
+     WHERE l.mr_id = $1 AND l.outcome = 'MET' AND l.visit_stage = $2
+       AND l.form_submitted_at >= (date_trunc('day', $3::timestamptz AT TIME ZONE 'Asia/Kolkata') AT TIME ZONE 'Asia/Kolkata')
+       AND l.form_submitted_at < ((date_trunc('day', $3::timestamptz AT TIME ZONE 'Asia/Kolkata') + interval '1 day') AT TIME ZONE 'Asia/Kolkata')
+     GROUP BY l.id`,
+    [input.mrId, input.visitStage, input.submittedAt],
+  );
+  return rows.filter((row) => isClonedAnswerSet(input.answers, row.answers)).map((row) => row.id);
+}
+
+async function quarantineClonedLogs(client: DbClient, logIds: readonly string[]): Promise<void> {
+  if (logIds.length === 0) return;
+  await client.query(
+    `UPDATE public.doctor_visit_logs
+     SET is_quarantined = true,
+         quality_multiplier_q = 0,
+         quarantine_reasons = CASE WHEN quarantine_reasons ? $2::text THEN quarantine_reasons
+                                   ELSE quarantine_reasons || jsonb_build_array($2::text) END
+     WHERE id = ANY($1::uuid[])`,
+    [logIds, QUALITY_REASONS.CLONED_ANSWERS],
+  );
+  await client.query(
+    "UPDATE public.doctor_visit_answers SET is_quarantined = true, quality_multiplier_q = 0 WHERE visit_log_id = ANY($1::uuid[])",
+    [logIds],
+  );
+}
+
+/** Latest non-quarantined, observed answer per question, plus whether any earlier POB or samples are on record. */
+async function loadDoctorHistory(
+  client: DbClient,
+  doctorId: string,
+): Promise<{ answers: Record<string, string>; hasPobOrSamples: boolean }> {
+  const { rows: answerRows } = await client.query<{ question_code: string; option_code: string }>(
+    `SELECT DISTINCT ON (question_code) question_code, option_code
+     FROM public.doctor_visit_answers
+     WHERE doctor_id = $1 AND NOT is_quarantined AND option_code <> $2
+     ORDER BY question_code, created_at DESC, id DESC`,
+    [doctorId, NOT_OBSERVED_OPTION_CODE],
+  );
+  const { rows } = await client.query<{ has: boolean }>(
+    `SELECT EXISTS (
+              SELECT 1 FROM public.doctor_visit_logs AS l
+              WHERE l.doctor_id = $1 AND (coalesce(l.dispensing_pob_amount_inr, 0) > 0 OR jsonb_array_length(l.samples_given) > 0)
+            )
+         OR EXISTS (SELECT 1 FROM public.chemist_visit_audits AS c WHERE c.pob_attributed_doctor_ids ? $1::text) AS has`,
+    [doctorId],
+  );
+  return {
+    answers: Object.fromEntries(answerRows.map((r) => [r.question_code, r.option_code])),
+    hasPobOrSamples: rows[0]?.has === true,
+  };
+}
+
+/**
+ * A met doctor visit with its Step 4.5 form. Gates lower Q and record reasons; they never reject the visit. The stage
+ * itself is advanced by the 0018 AFTER INSERT trigger, which skips quarantined logs and a disputed Visit 9.
+ */
+export async function recordDoctorVisit(ctx: ExecutionCtx, visit: ExecutionVisit, form: DoctorVisitExecution): Promise<void> {
+  const { client } = ctx;
+  const doctorId = targetDoctorId(visit);
+  const facts = await loadDoctorFacts(client, doctorId);
+
+  // Single-source Point of Business: only a Dispensing Doctor carries clinic stock or a doctor POB amount.
+  const clinicStock = form.dispensingClinicStock ?? [];
+  if (!facts.is_dispensing && (form.dispensingPobAmountInr !== undefined || clinicStock.length > 0)) {
+    throw new FieldReject("VALIDATION_FAILED");
+  }
+  await assertActiveProducts(client, [
+    ...form.productsDetailedIds,
+    ...form.samplesGiven.map((s) => s.productId),
+    ...clinicStock.map((s) => s.productId),
+  ]);
+  await assertCompetitorPresets(client, form);
+
+  const whatsappAnswer = form.answers.find((a) => a.questionCode === "V8_Q1" && a.optionCode === "WHATSAPP");
+  let hasWhatsapp = facts.has_whatsapp;
+  if (whatsappAnswer?.capturedWhatsappNumber !== undefined && !hasWhatsapp) {
+    await client.query(
+      "UPDATE public.doctors SET whatsapp_number = $2 WHERE id = $1 AND nullif(btrim(whatsapp_number), '') IS NULL",
+      [doctorId, whatsappAnswer.capturedWhatsappNumber],
+    );
+    hasWhatsapp = true;
+  }
+
+  const durationSec = formDurationSec(form);
+  const reasons: string[] = [];
+  let logQ = 1;
+  const profiling = form.visitStage <= PROFILING_VISIT_STAGE_MAX;
+
+  // Gate 1 (AQ-3): a profiling form filled in under 40 seconds.
+  if (profiling && durationSec < DOCTOR_SPEED_TAP_SECONDS) {
+    logQ = SPEED_TAP_Q;
+    reasons.push(QUALITY_REASONS.SPEED_ENTRY);
+  }
+
+  // Gate 2 (AQ-1): a same-day clone quarantines both submissions.
+  const currentOptions = Object.fromEntries(form.answers.map((a) => [a.questionCode, a.optionCode]));
+  const clonedLogIds = profiling
+    ? await findClonedLogs(client, { mrId: ctx.userId, visitStage: form.visitStage, submittedAt: form.formSubmittedAt, answers: currentOptions })
+    : [];
+  const quarantined = clonedLogIds.length > 0;
+  if (quarantined) {
+    await quarantineClonedLogs(client, clonedLogIds);
+    reasons.push(QUALITY_REASONS.CLONED_ANSWERS);
+  }
+
+  // Gate 3 (CX): contradictions against this doctor's earlier trusted answers.
+  const history = await loadDoctorHistory(client, doctorId);
+  const observed = Object.fromEntries(form.answers.filter((a) => a.optionCode !== NOT_OBSERVED_OPTION_CODE).map((a) => [a.questionCode, a.optionCode]));
+  const contradictions = detectDoctorContradictions({
+    currentAnswers: observed,
+    historicalAnswers: history.answers,
+    coreBlock: { timeSpent: form.timeSpent, evidenceLadder: form.evidenceLadder, hasPobOrSamplesHistory: history.hasPobOrSamples },
+    hasDoctorWhatsappNumber: hasWhatsapp,
+  });
+  const conflictsByQuestion = new Map<string, string[]>();
+  for (const found of contradictions) {
+    const affected = found.questionCodes.filter((code) => observed[code] !== undefined);
+    if (affected.length === 0) {
+      // Only the Core Block is current (e.g. CX_CORE_TIME against a historical answer): the log carries the conflict.
+      reasons.push(found.code);
+      logQ *= CONTRADICTION_Q_FACTOR;
+    }
+    for (const code of affected) conflictsByQuestion.set(code, [...(conflictsByQuestion.get(code) ?? []), found.code]);
+  }
+
+  const visit9Disputed = form.visit9Confirmation?.agreesWithProposedProfile === false;
+  if (visit9Disputed) reasons.push(QUALITY_REASONS.VISIT_9_DISPUTE);
+
+  const { rows } = await client.query<{ id: string }>(
+    `INSERT INTO public.doctor_visit_logs
+       (client_event_id, route_plan_id, route_target_id, doctor_id, mr_id, visit_stage, outcome, is_joint_visit,
+        time_spent, evidence_ladder, products_detailed_ids, samples_given, dispensing_pob_amount_inr, next_step_agreed,
+        visit9_agrees_profile, visit9_dispute_reason, private_note, form_opened_at, form_submitted_at, form_duration_sec,
+        quality_multiplier_q, is_quarantined, quarantine_reasons)
+     VALUES ($1, $2, $3, $4, $5, $6, 'MET', $7, $8, $9, $10::jsonb, $11::jsonb, $12, $13, $14, $15, $16,
+             $17::timestamptz, $18::timestamptz, $19, $20, $21, $22::jsonb)
+     ON CONFLICT (client_event_id) DO NOTHING
+     RETURNING id`,
+    [
+      visit.clientUuid, visit.target.route_plan_id, visit.target.id, doctorId, ctx.userId, form.visitStage,
+      await isJointVisitDay(client, visit.target.route_plan_id), form.timeSpent, form.evidenceLadder,
+      JSON.stringify(form.productsDetailedIds), JSON.stringify(form.samplesGiven),
+      form.dispensingPobAmountInr === undefined ? null : Math.round(form.dispensingPobAmountInr), form.nextStepAgreed,
+      form.visit9Confirmation?.agreesWithProposedProfile ?? null, form.visit9Confirmation?.disputeReason ?? null,
+      form.privateNote ?? null, form.formOpenedAt, form.formSubmittedAt, durationSec, quarantined ? 0 : roundQ(logQ),
+      quarantined, JSON.stringify(reasons),
+    ],
+  );
+  const logId = rows[0]?.id;
+  if (logId === undefined) return; // replay: already recorded
+
+  if (form.answers.length > 0) {
+    const answerQ = (code: string) =>
+      quarantined ? 0 : roundQ(logQ * (conflictsByQuestion.has(code) ? CONTRADICTION_Q_FACTOR : 1));
+    await client.query(
+      `INSERT INTO public.doctor_visit_answers
+         (visit_log_id, doctor_id, mr_id, visit_stage, question_code, option_code, other_text, source_tag, source_weight_s,
+          quality_multiplier_q, is_quarantined, conflict_codes)
+       SELECT $1::uuid, $2::uuid, $3::uuid, $4::integer, u.question_code, u.option_code, u.other_text, u.source_tag,
+              u.source_weight_s, u.quality_multiplier_q, $5::boolean, u.conflict_codes::jsonb
+       FROM unnest($6::text[], $7::text[], $8::text[], $9::text[], $10::numeric[], $11::numeric[], $12::text[])
+         AS u(question_code, option_code, other_text, source_tag, source_weight_s, quality_multiplier_q, conflict_codes)`,
+      [
+        logId, doctorId, ctx.userId, form.visitStage, quarantined,
+        form.answers.map((a) => a.questionCode),
+        form.answers.map((a) => a.optionCode),
+        form.answers.map((a) => a.otherText ?? null),
+        form.answers.map((a) => a.sourceTag),
+        form.answers.map((a) => QUESTION_SOURCE_WEIGHTS[a.sourceTag]),
+        form.answers.map((a) => answerQ(a.questionCode)),
+        form.answers.map((a) => JSON.stringify(conflictsByQuestion.get(a.questionCode) ?? [])),
+      ],
+    );
+  }
+  if (facts.is_dispensing) await insertShelfStocks(client, { doctorVisitLogId: logId }, clinicStock);
+}
+
+/**
+ * Upgraded Did Not Meet: logged against the stage the doctor is due for, never advancing it (the trigger only
+ * advances MET logs). A refusal is the bottom of the evidence ladder.
+ */
+export async function recordDoctorDidNotMeet(ctx: ExecutionCtx, visit: ExecutionVisit, details: DidNotMeetDetails): Promise<void> {
+  const { client } = ctx;
+  const doctorId = targetDoctorId(visit);
+  const facts = await loadDoctorFacts(client, doctorId);
+  await client.query(
+    `INSERT INTO public.doctor_visit_logs
+       (client_event_id, route_plan_id, route_target_id, doctor_id, mr_id, visit_stage, outcome,
+        did_not_meet_reason_code, did_not_meet_note, is_joint_visit, evidence_ladder)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+     ON CONFLICT (client_event_id) DO NOTHING`,
+    [
+      visit.clientUuid, visit.target.route_plan_id, visit.target.id, doctorId, ctx.userId,
+      Math.min(POST_HANDOVER_VISIT_STAGE, facts.completed_visit_stage + 1), details.category, details.reasonCode,
+      details.note ?? null, await isJointVisitDay(client, visit.target.route_plan_id),
+      details.category === "REFUSED_TO_MEET" ? 0 : null,
+    ],
+  );
+}

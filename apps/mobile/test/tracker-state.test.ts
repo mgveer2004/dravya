@@ -55,8 +55,8 @@ describe("SQLCipher migration v4 (tracker_state)", () => {
     await db.execAsync("PRAGMA user_version = 3");
     await enqueueOutboxItem(db, outboxFixture(2), clock);
 
-    assert.equal(await runMigrations(db), 4);
-    assert.equal(await getUserVersion(db), 4);
+    assert.equal(await runMigrations(db), MIGRATIONS.length);
+    assert.equal(await getUserVersion(db), MIGRATIONS.length);
     const tables = await db.getAllAsync<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'tracker_state'", []);
     assert.equal(tables.length, 1);
     assert.equal(await outboxCount(db), 1);

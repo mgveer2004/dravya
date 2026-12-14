@@ -127,6 +127,13 @@
       "when": 1796807322717,
       "tag": "0017_route_eod_note_and_revisitable_diverts",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1796893722717,
+      "tag": "0018_visit_execution_and_quality_gates",
+      "breakpoints": true
     }
   ]
 }

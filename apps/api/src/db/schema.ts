@@ -545,6 +545,8 @@ export const doctors = pgTable(
     approvedAt: timestamptz("approved_at"),
     rejectionReason: text("rejection_reason"),
     totalVisitCount: integer("total_visit_count").notNull().default(0),
+    // Highest profiling stage completed (migration 0018); raised only by the doctor_visit_logs_advance_stage trigger.
+    completedVisitStage: integer("completed_visit_stage").notNull().default(0),
     // Generated: the canonical forms every duplicate guard and the same-RBM matcher compare.
     normalizedName: text("normalized_name").generatedAlwaysAs(
       sql`btrim(regexp_replace(regexp_replace(lower(btrim(full_name)), '^(dr|doctor)[. ]+', ''), '[^[:alnum:]]+', ' ', 'g'))`,
@@ -584,6 +586,7 @@ export const doctors = pgTable(
     check("doctors_gender_domain", sql`gender IS NULL OR gender IN ('MALE', 'FEMALE', 'OTHER', 'PREFER_NOT_TO_SAY')`),
     check("doctors_opd_window_domain", sql`opd_window IS NULL OR opd_window IN ('MORNING', 'EVENING', 'BOTH')`),
     check("doctors_total_visit_count_non_negative", sql`total_visit_count >= 0`),
+    check("doctors_completed_visit_stage_range", sql`completed_visit_stage BETWEEN 0 AND 9`),
     check("doctors_code_format", sql`code ~ '${sql.raw(DOCTOR_CODE_PATTERN)}'`),
     // Approval-time stamping: a code exists exactly while the row is ACTIVE or INACTIVE.
     check("doctors_code_matches_status", sql`(status::text IN ('ACTIVE', 'INACTIVE')) = (code IS NOT NULL)`),
@@ -1109,11 +1112,21 @@ export const products = pgTable(
     id: uuid("id").primaryKey().defaultRandom(),
     name: text("name").notNull(),
     packaging: text("packaging").notNull(),
+    // Migration 0018: catalog category and the competitor brand presets offered for V3_Q1 / the chemist audit.
+    category: text("category").notNull().default("General"),
+    defaultCompetitors: jsonb("default_competitors").notNull().default(sql`'[]'::jsonb`),
     isActive: boolean("is_active").notNull().default(true),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
-  (t) => [unique("products_name_packaging_key").on(t.name, t.packaging)],
+  (t) => [
+    unique("products_name_packaging_key").on(t.name, t.packaging),
+    check("products_category_length", sql`length(btrim(category)) BETWEEN 1 AND 120`),
+    check(
+      "products_default_competitors_shape",
+      sql`jsonb_typeof(default_competitors) = 'array' AND jsonb_array_length(default_competitors) <= 20`,
+    ),
+  ],
 ).enableRLS();
 
 /**
@@ -1145,6 +1158,277 @@ export const visitStockChecks = pgTable(
     check(
       "visit_stock_checks_exactly_one_party",
       sql`(doctor_id IS NOT NULL AND chemist_id IS NULL) OR (chemist_id IS NOT NULL AND doctor_id IS NULL)`,
+    ),
+  ],
+).enableRLS();
+
+/* ========================================================================== */
+/* 4b. Step 4.5 structured visit execution (migration 0018)                   */
+/* ========================================================================== */
+
+const qualityMultiplier = () => numeric("quality_multiplier_q", { precision: 4, scale: 3 }).notNull().default("1.000");
+const jsonArray = (name: string) => jsonb(name).notNull().default(sql`'[]'::jsonb`);
+
+/**
+ * One doctor visit outcome: the Core Block of a MET visit, or a Did Not Meet record. Idempotent on client_event_id
+ * (the sync item's client_uuid). Quality flags are one-way for the request path (app_private.quality_flags_one_way).
+ */
+export const doctorVisitLogs = pgTable(
+  "doctor_visit_logs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    clientEventId: text("client_event_id").notNull().unique("doctor_visit_logs_client_event_id_key"),
+    routePlanId: uuid("route_plan_id")
+      .notNull()
+      .references(() => routePlans.id, { onDelete: "cascade" }),
+    routeTargetId: uuid("route_target_id").references(() => routeStopTargets.id, { onDelete: "set null" }),
+    doctorId: uuid("doctor_id")
+      .notNull()
+      .references(() => doctors.id, { onDelete: "cascade" }),
+    mrId: uuid("mr_id")
+      .notNull()
+      .references(() => users.id),
+    visitStage: integer("visit_stage").notNull(),
+    outcome: text("outcome").notNull(),
+    didNotMeetReasonCode: text("did_not_meet_reason_code"),
+    didNotMeetNote: text("did_not_meet_note"),
+    isJointVisit: boolean("is_joint_visit").notNull().default(false),
+    timeSpent: text("time_spent"),
+    evidenceLadder: integer("evidence_ladder"),
+    productsDetailedIds: jsonArray("products_detailed_ids"),
+    samplesGiven: jsonArray("samples_given"),
+    dispensingPobAmountInr: integer("dispensing_pob_amount_inr"),
+    nextStepAgreed: text("next_step_agreed"),
+    visit9AgreesProfile: boolean("visit9_agrees_profile"),
+    visit9DisputeReason: text("visit9_dispute_reason"),
+    privateNote: text("private_note"),
+    formOpenedAt: timestamptz("form_opened_at"),
+    formSubmittedAt: timestamptz("form_submitted_at"),
+    formDurationSec: integer("form_duration_sec"),
+    qualityMultiplierQ: qualityMultiplier(),
+    isQuarantined: boolean("is_quarantined").notNull().default(false),
+    quarantineReasons: jsonArray("quarantine_reasons"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("doctor_visit_logs_doctor_idx").on(t.doctorId, t.createdAt),
+    index("doctor_visit_logs_mr_stage_idx").on(t.mrId, t.visitStage, t.formSubmittedAt),
+    index("doctor_visit_logs_route_plan_idx").on(t.routePlanId),
+    check("doctor_visit_logs_outcome_domain", sql`outcome IN ('MET', 'NOT_AVAILABLE', 'MET_STAFF_ONLY', 'REFUSED_TO_MEET')`),
+    check("doctor_visit_logs_visit_stage_range", sql`visit_stage BETWEEN 1 AND 10`),
+    check(
+      "doctor_visit_logs_time_spent_domain",
+      sql`time_spent IS NULL OR time_spent IN ('UNDER_1_MIN', 'ONE_TO_THREE_MIN', 'THREE_TO_FIVE_MIN', 'OVER_5_MIN')`,
+    ),
+    check("doctor_visit_logs_evidence_ladder_range", sql`evidence_ladder IS NULL OR evidence_ladder BETWEEN 0 AND 4`),
+    check(
+      "doctor_visit_logs_met_has_core_block",
+      sql`outcome <> 'MET' OR (time_spent IS NOT NULL AND evidence_ladder IS NOT NULL AND next_step_agreed IS NOT NULL)`,
+    ),
+    check("doctor_visit_logs_did_not_meet_has_reason", sql`outcome = 'MET' OR did_not_meet_reason_code IS NOT NULL`),
+    check("doctor_visit_logs_refused_is_ladder_zero", sql`outcome <> 'REFUSED_TO_MEET' OR evidence_ladder = 0`),
+    check("doctor_visit_logs_pob_non_negative", sql`dispensing_pob_amount_inr IS NULL OR dispensing_pob_amount_inr >= 0`),
+    check("doctor_visit_logs_duration_non_negative", sql`form_duration_sec IS NULL OR form_duration_sec >= 0`),
+    check("doctor_visit_logs_q_range", sql`quality_multiplier_q BETWEEN 0 AND 1`),
+    check(
+      "doctor_visit_logs_json_arrays",
+      sql`jsonb_typeof(products_detailed_ids) = 'array' AND jsonb_typeof(samples_given) = 'array' AND jsonb_typeof(quarantine_reasons) = 'array'`,
+    ),
+  ],
+).enableRLS();
+
+/** The five normalized answers of a MET profiling visit (stages 1..9). */
+export const doctorVisitAnswers = pgTable(
+  "doctor_visit_answers",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    visitLogId: uuid("visit_log_id")
+      .notNull()
+      .references(() => doctorVisitLogs.id, { onDelete: "cascade" }),
+    doctorId: uuid("doctor_id")
+      .notNull()
+      .references(() => doctors.id, { onDelete: "cascade" }),
+    mrId: uuid("mr_id")
+      .notNull()
+      .references(() => users.id),
+    visitStage: integer("visit_stage").notNull(),
+    questionCode: text("question_code").notNull(),
+    optionCode: text("option_code").notNull(),
+    otherText: text("other_text"),
+    sourceTag: text("source_tag").notNull(),
+    sourceWeightS: numeric("source_weight_s", { precision: 4, scale: 3 }).notNull(),
+    qualityMultiplierQ: qualityMultiplier(),
+    isQuarantined: boolean("is_quarantined").notNull().default(false),
+    conflictCodes: jsonArray("conflict_codes"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique("doctor_visit_answers_log_question_key").on(t.visitLogId, t.questionCode),
+    index("doctor_visit_answers_doctor_question_idx").on(t.doctorId, t.questionCode, t.createdAt),
+    check("doctor_visit_answers_visit_stage_range", sql`visit_stage BETWEEN 1 AND 9`),
+    check("doctor_visit_answers_question_code_format", sql`question_code ~ '^V[1-9]_Q[1-5]$'`),
+    check(
+      "doctor_visit_answers_source_tag_domain",
+      sql`source_tag IN ('SAW_MYSELF', 'DOCTOR_SAID', 'CHEMIST_STAFF', 'MY_IMPRESSION', 'NOT_OBSERVED')`,
+    ),
+    check("doctor_visit_answers_weight_range", sql`source_weight_s BETWEEN 0 AND 1`),
+    check("doctor_visit_answers_q_range", sql`quality_multiplier_q BETWEEN 0 AND 1`),
+    check("doctor_visit_answers_conflicts_is_array", sql`jsonb_typeof(conflict_codes) = 'array'`),
+  ],
+).enableRLS();
+
+/** One chemist visit outcome: the Core Audit of a MET visit, or a Did Not Meet record. */
+export const chemistVisitAudits = pgTable(
+  "chemist_visit_audits",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    clientEventId: text("client_event_id").notNull().unique("chemist_visit_audits_client_event_id_key"),
+    routePlanId: uuid("route_plan_id")
+      .notNull()
+      .references(() => routePlans.id, { onDelete: "cascade" }),
+    routeTargetId: uuid("route_target_id").references(() => routeStopTargets.id, { onDelete: "set null" }),
+    chemistId: uuid("chemist_id")
+      .notNull()
+      .references(() => chemists.id, { onDelete: "cascade" }),
+    mrId: uuid("mr_id")
+      .notNull()
+      .references(() => users.id),
+    outcome: text("outcome").notNull(),
+    didNotMeetReasonCode: text("did_not_meet_reason_code"),
+    didNotMeetNote: text("did_not_meet_note"),
+    topCompetitorBrand: text("top_competitor_brand"),
+    competitorIssue: text("competitor_issue"),
+    dravyaCounterIssue: text("dravya_counter_issue"),
+    pobAmountInr: integer("pob_amount_inr"),
+    pobAttributedDoctorIds: jsonArray("pob_attributed_doctor_ids"),
+    privateNote: text("private_note"),
+    formOpenedAt: timestamptz("form_opened_at"),
+    formSubmittedAt: timestamptz("form_submitted_at"),
+    formDurationSec: integer("form_duration_sec"),
+    qualityMultiplierQ: qualityMultiplier(),
+    isQuarantined: boolean("is_quarantined").notNull().default(false),
+    quarantineReasons: jsonArray("quarantine_reasons"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("chemist_visit_audits_chemist_idx").on(t.chemistId, t.createdAt),
+    index("chemist_visit_audits_mr_idx").on(t.mrId, t.createdAt),
+    check("chemist_visit_audits_outcome_domain", sql`outcome IN ('MET', 'DID_NOT_MEET')`),
+    check(
+      "chemist_visit_audits_met_has_core_audit",
+      sql`outcome <> 'MET' OR (top_competitor_brand IS NOT NULL AND competitor_issue IS NOT NULL AND dravya_counter_issue IS NOT NULL)`,
+    ),
+    check("chemist_visit_audits_did_not_meet_has_reason", sql`outcome <> 'DID_NOT_MEET' OR did_not_meet_reason_code IS NOT NULL`),
+    check(
+      "chemist_visit_audits_competitor_issue_domain",
+      sql`competitor_issue IS NULL OR competitor_issue IN ('NONE', 'STOCK_OUT', 'PRICE_HIKE', 'SLOW_MOVING')`,
+    ),
+    check(
+      "chemist_visit_audits_counter_issue_domain",
+      sql`dravya_counter_issue IS NULL OR dravya_counter_issue IN ('NONE', 'DISTRIBUTOR_DELAY', 'SUBSTITUTION_REQUEST')`,
+    ),
+    check("chemist_visit_audits_pob_non_negative", sql`pob_amount_inr IS NULL OR pob_amount_inr >= 0`),
+    check("chemist_visit_audits_duration_non_negative", sql`form_duration_sec IS NULL OR form_duration_sec >= 0`),
+    check("chemist_visit_audits_q_range", sql`quality_multiplier_q BETWEEN 0 AND 1`),
+    check(
+      "chemist_visit_audits_json_arrays",
+      sql`jsonb_typeof(pob_attributed_doctor_ids) = 'array' AND jsonb_typeof(quarantine_reasons) = 'array'`,
+    ),
+  ],
+).enableRLS();
+
+/** What the chemist sees of each linked doctor's Dravya prescriptions during one audit. */
+export const chemistDoctorRcpa = pgTable(
+  "chemist_doctor_rcpa",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    chemistAuditId: uuid("chemist_audit_id")
+      .notNull()
+      .references(() => chemistVisitAudits.id, { onDelete: "cascade" }),
+    doctorId: uuid("doctor_id")
+      .notNull()
+      .references(() => doctors.id, { onDelete: "cascade" }),
+    writesDravya: text("writes_dravya").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique("chemist_doctor_rcpa_audit_doctor_key").on(t.chemistAuditId, t.doctorId),
+    index("chemist_doctor_rcpa_doctor_idx").on(t.doctorId),
+    check("chemist_doctor_rcpa_writes_dravya_domain", sql`writes_dravya IN ('REGULARLY', 'SOMETIMES', 'NOT_SEEN', 'DONT_KNOW')`),
+  ],
+).enableRLS();
+
+/** Shelf stock rows of a chemist audit, or of a dispensing doctor's clinic (exactly one parent). */
+export const chemistShelfStocks = pgTable(
+  "chemist_shelf_stocks",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    chemistAuditId: uuid("chemist_audit_id").references(() => chemistVisitAudits.id, { onDelete: "cascade" }),
+    doctorVisitLogId: uuid("doctor_visit_log_id").references(() => doctorVisitLogs.id, { onDelete: "cascade" }),
+    productId: uuid("product_id")
+      .notNull()
+      .references(() => products.id, { onDelete: "restrict" }),
+    status: text("status").notNull(),
+    shelfUnits: integer("shelf_units"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique("chemist_shelf_stocks_audit_product_key").on(t.chemistAuditId, t.productId),
+    unique("chemist_shelf_stocks_log_product_key").on(t.doctorVisitLogId, t.productId),
+    check("chemist_shelf_stocks_exactly_one_parent", sql`num_nonnulls(chemist_audit_id, doctor_visit_log_id) = 1`),
+    check("chemist_shelf_stocks_status_domain", sql`status IN ('IN_STOCK', 'LOW', 'OUT_OF_STOCK', 'NEVER_STOCKED')`),
+    check("chemist_shelf_stocks_units_range", sql`shelf_units IS NULL OR shelf_units BETWEEN 0 AND 10000`),
+  ],
+).enableRLS();
+
+/** CEO-managed chemist Launch Surveys (written by app_admin only). `area_ids` is a JSON array of Area UUIDs. */
+export const launchSurveys = pgTable(
+  "launch_surveys",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    title: text("title").notNull(),
+    productName: text("product_name").notNull(),
+    categoryName: text("category_name").notNull(),
+    areaIds: jsonArray("area_ids"),
+    startsAt: timestamptz("starts_at").notNull(),
+    endsAt: timestamptz("ends_at").notNull(),
+    isActive: boolean("is_active").notNull().default(true),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("launch_surveys_active_idx").on(t.isActive, t.endsAt),
+    check("launch_surveys_window_order", sql`ends_at > starts_at`),
+    check("launch_surveys_area_ids_is_array", sql`jsonb_typeof(area_ids) = 'array'`),
+  ],
+).enableRLS();
+
+/** One Launch Survey answer per survey and chemist, captured inside a chemist audit. */
+export const chemistSurveyResponses = pgTable(
+  "chemist_survey_responses",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    surveyId: uuid("survey_id")
+      .notNull()
+      .references(() => launchSurveys.id, { onDelete: "cascade" }),
+    chemistAuditId: uuid("chemist_audit_id")
+      .notNull()
+      .references(() => chemistVisitAudits.id, { onDelete: "cascade" }),
+    chemistId: uuid("chemist_id")
+      .notNull()
+      .references(() => chemists.id, { onDelete: "cascade" }),
+    categoryMovement: text("category_movement").notNull(),
+    leadingBrand: text("leading_brand").notNull(),
+    salesDriver: text("sales_driver").notNull(),
+    stockingInterest: text("stocking_interest").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique("chemist_survey_responses_survey_chemist_key").on(t.surveyId, t.chemistId),
+    check("chemist_survey_responses_movement_domain", sql`category_movement IN ('FAST_MOVING', 'MODERATE', 'SLOW', 'NO_DEMAND')`),
+    check("chemist_survey_responses_driver_domain", sql`sales_driver IN ('DOCTOR_RX', 'CHEMIST_PUSH', 'BOTH')`),
+    check(
+      "chemist_survey_responses_interest_domain",
+      sql`stocking_interest IN ('READY_NOW', 'IF_DOCTOR_PRESCRIBES', 'NEEDS_SCHEME', 'NOT_INTERESTED')`,
     ),
   ],
 ).enableRLS();

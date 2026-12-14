@@ -12,6 +12,7 @@ import {
 } from "@dravya/shared";
 import type { z } from "zod";
 import type { ApiClient } from "./client";
+import { MorningBundleResponseSchema, type MorningBundleResponse } from "./morning-bundle";
 import {
   ApprovalListResponseSchema,
   ChemistDetailResponseSchema,
@@ -57,6 +58,13 @@ export function createEndpoints(api: Pick<ApiClient, "request">) {
     /** GET /api/products: the ACTIVE catalog, keyset-paginated (`nextCursor`, camelCase). */
     getProductsPage: (query: { limit?: number; cursor?: string } = {}, signal?: AbortSignal): Promise<ProductListResponse> =>
       get(`/api/products${buildQuery({ limit: query.limit, cursor: query.cursor })}`, ProductListResponseSchema, signal),
+
+    /**
+     * GET /api/morning-bundle: catalog competitor presets, active launch surveys, and per-doctor visit metadata
+     * the Step 4.5 forms need offline. Naturally bounded (no cursor).
+     */
+    getMorningBundle: (signal?: AbortSignal): Promise<MorningBundleResponse> =>
+      get("/api/morning-bundle", MorningBundleResponseSchema, signal),
 
     /** GET /api/my-territories: MR = assigned Areas + Micro-Areas, ASM = Zones -> Areas -> assigned MR. */
     getMyTerritories: (signal?: AbortSignal): Promise<MyTerritoriesResponse> =>
