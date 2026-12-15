@@ -34,6 +34,8 @@ import {
   TARGET_TYPES,
   USER_STATUSES,
   VISIT_STATUSES,
+  DOCTOR_PROFILES,
+  DRAVYA_RELATIONSHIP_STAGES,
 } from "@dravya/shared";
 import { sql } from "drizzle-orm";
 import {
@@ -110,6 +112,10 @@ export const doctorMatchStatusEnum = pgEnum("doctor_match_status", DOCTOR_MATCH_
 /* -------------------------------------------------------------------------- */
 /* Column helpers                                                             */
 /* -------------------------------------------------------------------------- */
+
+const sqlList = (values: readonly string[]) => values.map((v) => `'${v}'`).join(", ");
+const DOCTOR_PROFILE_SQL_LIST = sqlList(DOCTOR_PROFILES);
+const DRAVYA_STAGE_SQL_LIST = sqlList(DRAVYA_RELATIONSHIP_STAGES);
 
 const timestamptz = (name: string) => timestamp(name, { withTimezone: true });
 const createdAt = () => timestamptz("created_at").notNull().defaultNow();
@@ -547,6 +553,10 @@ export const doctors = pgTable(
     totalVisitCount: integer("total_visit_count").notNull().default(0),
     // Highest profiling stage completed (migration 0018); raised only by the doctor_visit_logs_advance_stage trigger.
     completedVisitStage: integer("completed_visit_stage").notNull().default(0),
+    // Profile summary (migration 0019), mirrored from doctor_profile_snapshots by its SECURITY DEFINER trigger only.
+    primaryProfile: text("primary_profile"),
+    doctorTier: text("doctor_tier"),
+    dravyaStage: text("dravya_stage"),
     // Generated: the canonical forms every duplicate guard and the same-RBM matcher compare.
     normalizedName: text("normalized_name").generatedAlwaysAs(
       sql`btrim(regexp_replace(regexp_replace(lower(btrim(full_name)), '^(dr|doctor)[. ]+', ''), '[^[:alnum:]]+', ' ', 'g'))`,
@@ -587,6 +597,9 @@ export const doctors = pgTable(
     check("doctors_opd_window_domain", sql`opd_window IS NULL OR opd_window IN ('MORNING', 'EVENING', 'BOTH')`),
     check("doctors_total_visit_count_non_negative", sql`total_visit_count >= 0`),
     check("doctors_completed_visit_stage_range", sql`completed_visit_stage BETWEEN 0 AND 9`),
+    check("doctors_primary_profile_domain", sql`primary_profile IS NULL OR primary_profile IN (${sql.raw(DOCTOR_PROFILE_SQL_LIST)})`),
+    check("doctors_doctor_tier_domain", sql`doctor_tier IS NULL OR doctor_tier IN ('A', 'B', 'C')`),
+    check("doctors_dravya_stage_domain", sql`dravya_stage IS NULL OR dravya_stage IN (${sql.raw(DRAVYA_STAGE_SQL_LIST)})`),
     check("doctors_code_format", sql`code ~ '${sql.raw(DOCTOR_CODE_PATTERN)}'`),
     // Approval-time stamping: a code exists exactly while the row is ACTIVE or INACTIVE.
     check("doctors_code_matches_status", sql`(status::text IN ('ACTIVE', 'INACTIVE')) = (code IS NOT NULL)`),
@@ -1208,12 +1221,66 @@ export const doctorVisitLogs = pgTable(
     qualityMultiplierQ: qualityMultiplier(),
     isQuarantined: boolean("is_quarantined").notNull().default(false),
     quarantineReasons: jsonArray("quarantine_reasons"),
+    // Joint Visit ASM verification (migrations 0019 / 0020): a MET joint visit is born PENDING_ASM (EXPIRED_SOLO when
+    // synced after the window) by the INSERT trigger; only the route's joint ASM moves it once to VERIFIED /
+    // ASM_AWAY_CONFIRMED / SOLO_FALLBACK / ASM_DISPUTED / EXPIRED_SOLO (app_private.doctor_visit_logs_asm_verification).
+    // app_request may write but never SELECT these columns (0020 column lock).
+    asmVerifiedStatus: text("asm_verified_status").notNull().default("NOT_APPLICABLE"),
+    asmVerifiedBy: uuid("asm_verified_by").references(() => users.id),
+    asmVerifiedAt: timestamptz("asm_verified_at"),
+    asmDistanceM: integer("asm_distance_m"),
+    asmWithinRadius: boolean("asm_within_radius"),
+    asmRadiusLimitM: integer("asm_radius_limit_m"),
+    asmDisputeReasonCode: text("asm_dispute_reason_code"),
+    asmDisputeNote: text("asm_dispute_note"),
     createdAt: createdAt(),
   },
   (t) => [
     index("doctor_visit_logs_doctor_idx").on(t.doctorId, t.createdAt),
     index("doctor_visit_logs_mr_stage_idx").on(t.mrId, t.visitStage, t.formSubmittedAt),
+    index("doctor_visit_logs_mr_created_idx").on(t.mrId, t.createdAt),
     index("doctor_visit_logs_route_plan_idx").on(t.routePlanId),
+    check(
+      "doctor_visit_logs_asm_status_domain",
+      sql`asm_verified_status IN ('NOT_APPLICABLE', 'PENDING_ASM', 'VERIFIED', 'ASM_AWAY_CONFIRMED', 'SOLO_FALLBACK', 'EXPIRED_SOLO', 'ASM_DISPUTED')`,
+    ),
+    check(
+      "doctor_visit_logs_asm_only_on_met_joint",
+      sql`asm_verified_status = 'NOT_APPLICABLE' OR (outcome = 'MET' AND is_joint_visit)`,
+    ),
+    check(
+      "doctor_visit_logs_asm_decision_stamped",
+      sql`(asm_verified_status IN ('VERIFIED', 'ASM_AWAY_CONFIRMED', 'SOLO_FALLBACK', 'ASM_DISPUTED')) = (asm_verified_by IS NOT NULL AND asm_verified_at IS NOT NULL)`,
+    ),
+    check(
+      "doctor_visit_logs_asm_undecided_unmeasured",
+      sql`asm_verified_status NOT IN ('NOT_APPLICABLE', 'PENDING_ASM', 'EXPIRED_SOLO') OR asm_distance_m IS NULL`,
+    ),
+    check("doctor_visit_logs_asm_distance_non_negative", sql`asm_distance_m IS NULL OR asm_distance_m >= 0`),
+    check("doctor_visit_logs_asm_radius_range", sql`asm_radius_limit_m IS NULL OR asm_radius_limit_m BETWEEN 25 AND 5000`),
+    check("doctor_visit_logs_asm_measured_together", sql`(asm_distance_m IS NULL) = (asm_radius_limit_m IS NULL)`),
+    check(
+      "doctor_visit_logs_asm_within_matches_distance",
+      sql`asm_within_radius IS NOT DISTINCT FROM (asm_distance_m <= asm_radius_limit_m)`,
+    ),
+    check(
+      "doctor_visit_logs_asm_presence_measured",
+      sql`asm_verified_status NOT IN ('VERIFIED', 'ASM_AWAY_CONFIRMED') OR asm_distance_m IS NOT NULL`,
+    ),
+    check("doctor_visit_logs_asm_verified_within", sql`asm_verified_status <> 'VERIFIED' OR asm_within_radius`),
+    check("doctor_visit_logs_asm_away_outside", sql`asm_verified_status <> 'ASM_AWAY_CONFIRMED' OR NOT asm_within_radius`),
+    check(
+      "doctor_visit_logs_asm_dispute_reason_domain",
+      sql`asm_dispute_reason_code IS NULL OR (asm_verified_status = 'ASM_DISPUTED' AND asm_dispute_reason_code IN ('DOCTOR_NOT_MET', 'MET_STAFF_ONLY', 'CLINIC_CLOSED', 'BLIND_OR_FAKE_ANSWERS', 'WRONG_DOCTOR_OR_CLINIC', 'FAKE_POB_OR_SAMPLE'))`,
+    ),
+    check(
+      "doctor_visit_logs_asm_dispute_note_shape",
+      sql`asm_dispute_note IS NULL OR (asm_verified_status = 'ASM_DISPUTED' AND char_length(asm_dispute_note) BETWEEN 1 AND 500)`,
+    ),
+    check(
+      "doctor_visit_logs_asm_disputed_quarantined",
+      sql`asm_verified_status <> 'ASM_DISPUTED' OR (is_quarantined AND quality_multiplier_q = 0)`,
+    ),
     check("doctor_visit_logs_outcome_domain", sql`outcome IN ('MET', 'NOT_AVAILABLE', 'MET_STAFF_ONLY', 'REFUSED_TO_MEET')`),
     check("doctor_visit_logs_visit_stage_range", sql`visit_stage BETWEEN 1 AND 10`),
     check(
@@ -1265,6 +1332,7 @@ export const doctorVisitAnswers = pgTable(
   (t) => [
     unique("doctor_visit_answers_log_question_key").on(t.visitLogId, t.questionCode),
     index("doctor_visit_answers_doctor_question_idx").on(t.doctorId, t.questionCode, t.createdAt),
+    index("doctor_visit_answers_mr_created_idx").on(t.mrId, t.createdAt),
     check("doctor_visit_answers_visit_stage_range", sql`visit_stage BETWEEN 1 AND 9`),
     check("doctor_visit_answers_question_code_format", sql`question_code ~ '^V[1-9]_Q[1-5]$'`),
     check(
@@ -1274,6 +1342,127 @@ export const doctorVisitAnswers = pgTable(
     check("doctor_visit_answers_weight_range", sql`source_weight_s BETWEEN 0 AND 1`),
     check("doctor_visit_answers_q_range", sql`quality_multiplier_q BETWEEN 0 AND 1`),
     check("doctor_visit_answers_conflicts_is_array", sql`jsonb_typeof(conflict_codes) = 'array'`),
+  ],
+).enableRLS();
+
+/* ========================================================================== */
+/* 4c. Step 5A trust-weighted scoring (migration 0019)                        */
+/* ========================================================================== */
+
+/** MR reliability R over the rolling 60-day window. Written only by the scoring engine (app_admin). */
+export const mrReliabilityScores = pgTable(
+  "mr_reliability_scores",
+  {
+    mrId: uuid("mr_id")
+      .primaryKey()
+      .references(() => users.id, { onDelete: "cascade" }),
+    reliabilityR: numeric("reliability_r", { precision: 4, scale: 3 }).notNull().default("0.700"),
+    totalVisitsEvaluated: integer("total_visits_evaluated").notNull().default(0),
+    speedTapCount: integer("speed_tap_count").notNull().default(0),
+    cloneCount: integer("clone_count").notNull().default(0),
+    contradictionCount: integer("contradiction_count").notNull().default(0),
+    cv2MismatchCount: integer("cv2_mismatch_count").notNull().default(0),
+    chemistCorroboratedCount: integer("chemist_corroborated_count").notNull().default(0),
+    jointVerifiedCount: integer("joint_verified_count").notNull().default(0),
+    jointDisputedCount: integer("joint_disputed_count").notNull().default(0),
+    breakdownJson: jsonb("breakdown_json").notNull().default(sql`'{}'::jsonb`),
+    computedAt: timestamptz("computed_at").notNull().defaultNow(),
+  },
+  () => [
+    check("mr_reliability_scores_r_range", sql`reliability_r BETWEEN 0.2 AND 1`),
+    check(
+      "mr_reliability_scores_counts_non_negative",
+      sql`total_visits_evaluated >= 0 AND speed_tap_count >= 0 AND clone_count >= 0 AND contradiction_count >= 0
+        AND cv2_mismatch_count >= 0 AND chemist_corroborated_count >= 0 AND joint_verified_count >= 0 AND joint_disputed_count >= 0`,
+    ),
+    check("mr_reliability_scores_breakdown_is_object", sql`jsonb_typeof(breakdown_json) = 'object'`),
+  ],
+).enableRLS();
+
+/** Latest profile decision per doctor. Written only by the scoring engine; mirrored onto doctors by trigger. */
+export const doctorProfileSnapshots = pgTable(
+  "doctor_profile_snapshots",
+  {
+    doctorId: uuid("doctor_id")
+      .primaryKey()
+      .references(() => doctors.id, { onDelete: "cascade" }),
+    primaryProfile: text("primary_profile"),
+    secondaryProfile: text("secondary_profile"),
+    confidence: text("confidence").notNull(),
+    hysteresisState: text("hysteresis_state").notNull().default("NONE"),
+    profileScoresJson: jsonb("profile_scores_json").notNull().default(sql`'{}'::jsonb`),
+    tier: text("tier").notNull().default("B"),
+    dravyaStage: text("dravya_stage").notNull().default("UNAWARE"),
+    effectiveAnswerCount: integer("effective_answer_count").notNull().default(0),
+    distinctStageCount: integer("distinct_stage_count").notNull().default(0),
+    totalEffectiveWeight: numeric("total_effective_weight", { precision: 8, scale: 3 }).notNull().default("0"),
+    computedAt: timestamptz("computed_at").notNull().defaultNow(),
+  },
+  () => [
+    check(
+      "doctor_profile_snapshots_primary_domain",
+      sql`primary_profile IS NULL OR primary_profile IN (${sql.raw(DOCTOR_PROFILE_SQL_LIST)})`,
+    ),
+    check(
+      "doctor_profile_snapshots_secondary_domain",
+      sql`secondary_profile IS NULL OR secondary_profile IN (${sql.raw(DOCTOR_PROFILE_SQL_LIST)})`,
+    ),
+    check(
+      "doctor_profile_snapshots_secondary_needs_primary",
+      sql`secondary_profile IS NULL OR (primary_profile IS NOT NULL AND secondary_profile <> primary_profile)`,
+    ),
+    check("doctor_profile_snapshots_confidence_domain", sql`confidence IN ('INSUFFICIENT_DATA', 'EMERGING', 'ESTABLISHED')`),
+    check("doctor_profile_snapshots_insufficient_has_no_primary", sql`confidence <> 'INSUFFICIENT_DATA' OR primary_profile IS NULL`),
+    check(
+      "doctor_profile_snapshots_hysteresis_domain",
+      sql`hysteresis_state IN ('NONE', 'ENTERED', 'RETAINED', 'SWITCHED', 'DROPPED')`,
+    ),
+    check("doctor_profile_snapshots_tier_domain", sql`tier IN ('A', 'B', 'C')`),
+    check("doctor_profile_snapshots_stage_domain", sql`dravya_stage IN (${sql.raw(DRAVYA_STAGE_SQL_LIST)})`),
+    check(
+      "doctor_profile_snapshots_counts_non_negative",
+      sql`effective_answer_count >= 0 AND distinct_stage_count BETWEEN 0 AND 9 AND total_effective_weight >= 0`,
+    ),
+    check("doctor_profile_snapshots_scores_is_object", sql`jsonb_typeof(profile_scores_json) = 'object'`),
+  ],
+).enableRLS();
+
+/**
+ * Integrity red flags about an ASM for their RBM / Senior Manager (never the MR, the ASM or the CEO).
+ * Written only by app_private.doctor_visit_logs_asm_outcome (e.g. a Joint Visit confirmed from outside the radius).
+ */
+export const rbmIntegrityAlerts = pgTable(
+  "rbm_integrity_alerts",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    alertType: text("alert_type").notNull(),
+    visitLogId: uuid("visit_log_id")
+      .notNull()
+      .references(() => doctorVisitLogs.id, { onDelete: "cascade" }),
+    asmUserId: uuid("asm_user_id")
+      .notNull()
+      .references(() => users.id),
+    mrUserId: uuid("mr_user_id")
+      .notNull()
+      .references(() => users.id),
+    doctorId: uuid("doctor_id")
+      .notNull()
+      .references(() => doctors.id, { onDelete: "cascade" }),
+    asmDistanceM: integer("asm_distance_m").notNull(),
+    radiusLimitM: integer("radius_limit_m").notNull(),
+    status: text("status").notNull().default("OPEN"),
+    detailsJson: jsonb("details_json").notNull().default(sql`'{}'::jsonb`),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique("rbm_integrity_alerts_visit_type_key").on(t.visitLogId, t.alertType),
+    index("rbm_integrity_alerts_status_created_idx").on(t.status, t.createdAt),
+    index("rbm_integrity_alerts_asm_idx").on(t.asmUserId, t.createdAt),
+    index("rbm_integrity_alerts_mr_idx").on(t.mrUserId, t.createdAt),
+    check("rbm_integrity_alerts_type_domain", sql`alert_type IN ('ASM_AWAY_JOINT_CONFIRM')`),
+    check("rbm_integrity_alerts_status_domain", sql`status IN ('OPEN', 'ACKNOWLEDGED', 'RESOLVED')`),
+    check("rbm_integrity_alerts_distance_range", sql`asm_distance_m >= 0 AND radius_limit_m > 0`),
+    check("rbm_integrity_alerts_details_is_object", sql`jsonb_typeof(details_json) = 'object'`),
   ],
 ).enableRLS();
 

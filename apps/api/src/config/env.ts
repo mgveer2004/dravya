@@ -1,5 +1,6 @@
 import { config as loadDotenv } from "dotenv";
 import { z } from "zod";
+import { DEFAULT_JOINT_VISIT_CONFIG, JOINT_VISIT_RADIUS_BOUNDS, JOINT_VISIT_WINDOW_BOUNDS, type JointVisitConfig } from "./joint-visit.ts";
 
 loadDotenv({ quiet: true });
 
@@ -45,6 +46,14 @@ const EnvSchema = z
     SMTP_SECURE: z.stringbool().default(false),
     SMTP_USER: optional(z.string().min(1)),
     SMTP_PASS: optional(z.string().min(1)),
+    JOINT_VISIT_RADIUS_METERS: z.preprocess(
+      (value) => (value === "" ? undefined : value),
+      z.coerce.number().int().min(JOINT_VISIT_RADIUS_BOUNDS.min).max(JOINT_VISIT_RADIUS_BOUNDS.max).default(DEFAULT_JOINT_VISIT_CONFIG.radiusMeters),
+    ),
+    JOINT_VISIT_WINDOW_MINUTES: z.preprocess(
+      (value) => (value === "" ? undefined : value),
+      z.coerce.number().int().min(JOINT_VISIT_WINDOW_BOUNDS.min).max(JOINT_VISIT_WINDOW_BOUNDS.max).default(DEFAULT_JOINT_VISIT_CONFIG.windowMinutes),
+    ),
   })
   .superRefine((env, ctx) => {
     const split = Boolean(env.DATABASE_URL_REQUEST) || Boolean(env.DATABASE_URL_ADMIN);
@@ -92,6 +101,11 @@ export function databaseUrls(env: Env): DatabaseUrls {
   if (!env.DATABASE_URL) throw new Error("No database URL configured");
   return { request: env.DATABASE_URL, admin: env.DATABASE_URL, leastPrivilege: false };
 }
+
+export const jointVisitConfig = (env: Env): JointVisitConfig => ({
+  radiusMeters: env.JOINT_VISIT_RADIUS_METERS,
+  windowMinutes: env.JOINT_VISIT_WINDOW_MINUTES,
+});
 
 /** Reports only variable names and rule violations, never values. */
 export function parseEnv(source: NodeJS.ProcessEnv): Env {

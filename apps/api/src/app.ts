@@ -5,6 +5,7 @@ import express, { type ErrorRequestHandler, type Express } from "express";
 import helmet from "helmet";
 import { pinoHttp } from "pino-http";
 import type { JwtService } from "./auth/jwt.ts";
+import { DEFAULT_JOINT_VISIT_CONFIG, type JointVisitConfig } from "./config/joint-visit.ts";
 import type { Sessions } from "./db/session.ts";
 import type { ExportGate } from "./exports/csv-stream.ts";
 import { HttpError } from "./http/errors.ts";
@@ -34,6 +35,7 @@ import { notificationRoutes } from "./routes/notifications.ts";
 import { productRoutes } from "./routes/products.ts";
 import { reportRoutes } from "./routes/reports.ts";
 import { routePlanRoutes } from "./routes/routes.ts";
+import { scoringRoutes } from "./routes/scoring.ts";
 import { syncRoutes } from "./routes/sync.ts";
 import { territorySplitRoutes } from "./routes/territory-splits.ts";
 import { trackingSettingsRoutes } from "./routes/tracking-settings.ts";
@@ -50,7 +52,8 @@ export type AppDeps = {
   jwt: JwtService;
   email: EmailService;
   readiness: Readiness;
-  config: { webOrigin: string; appLoginUrl: string };
+  /** `jointVisit` defaults to DEFAULT_JOINT_VISIT_CONFIG (250 m, 30 min). */
+  config: { webOrigin: string; appLoginUrl: string; jointVisit?: JointVisitConfig };
   rateLimits?: Partial<RateLimitConfig>;
   /** Live position store + post-commit fan-out. Defaults to a private, un-hydrated hub (tests). */
   liveHub?: LiveHub;
@@ -66,6 +69,7 @@ export function createApp(deps: AppDeps): Express {
   const rateLimits: RateLimitConfig = { ...DEFAULT_RATE_LIMITS, ...deps.rateLimits };
   const hub = deps.liveHub ?? createLiveHub({ sessions: deps.sessions });
   const push = deps.push ?? createPushService({ sessions: deps.sessions, logger });
+  const jointVisit = deps.config.jointVisit ?? DEFAULT_JOINT_VISIT_CONFIG;
   const app = express();
 
   // Exactly one reverse-proxy hop (Railway/Render) so rate limiters see the real client IP.
@@ -111,7 +115,7 @@ export function createApp(deps: AppDeps): Express {
       ...meRoutes({ sessions: deps.sessions }),
       ...routePlanRoutes({ sessions: deps.sessions, publisher: hub }),
       ...myPlannerRoutes({ sessions: deps.sessions }),
-      ...syncRoutes({ sessions: deps.sessions, publisher: hub, batchLimit: rateLimits.syncBatchPerUser }),
+      ...syncRoutes({ sessions: deps.sessions, publisher: hub, batchLimit: rateLimits.syncBatchPerUser, jointVisit }),
       ...visitRoutes({ sessions: deps.sessions }),
       ...jointVisitRoutes({ sessions: deps.sessions }),
       ...productRoutes({ sessions: deps.sessions }),
@@ -119,6 +123,7 @@ export function createApp(deps: AppDeps): Express {
       ...liveMapRoutes({ sessions: deps.sessions, hub }),
       ...alertRoutes({ sessions: deps.sessions }),
       ...trackingSettingsRoutes({ sessions: deps.sessions }),
+      ...scoringRoutes({ sessions: deps.sessions, jointVisit }),
     ],
     { jwt: deps.jwt, sessions: deps.sessions, authenticatedPerUser: rateLimits.authenticatedPerUser },
   );

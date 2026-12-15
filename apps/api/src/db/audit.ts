@@ -9,7 +9,7 @@ import { pgConnectionParams } from "./connection.ts";
 
 const APP_ROLES = ["app_request", "app_import_matcher", "app_reporting", "app_admin"] as const;
 const API_ROLES = ["anon", "authenticated", "service_role"] as const;
-const EXPECTED_PUBLIC_TABLES = 46;
+const EXPECTED_PUBLIC_TABLES = 49;
 /** Zero-privilege runtime logins (migration 0012) and the single constrained role each may SET ROLE into. */
 const LOGIN_ROLES = [
   { login: "dravya_api_request", target: "app_request" },
@@ -783,6 +783,100 @@ async function main(): Promise<void> {
       !!plannerPolicy && plannerPolicy.policies === 1 && plannerPolicy.self_only === true && plannerPolicy.other_grantees === 0,
       plannerPolicy,
     );
+
+    // 6e. Trust-weighted scoring + Joint Visit ASM verification (migration 0019).
+    const [scoringShape] = await rows<{
+      forced: boolean;
+      triggers: number;
+      request_read_only: boolean;
+      summary_server_owned: boolean;
+      admin_no_private_note: boolean;
+    }>(`
+      SELECT (SELECT bool_and(c.relrowsecurity AND c.relforcerowsecurity) FROM pg_class AS c
+              WHERE c.oid IN ('public.mr_reliability_scores'::regclass, 'public.doctor_profile_snapshots'::regclass)) AS forced,
+             (SELECT count(*)::int FROM pg_trigger WHERE NOT tgisinternal AND tgenabled = 'O'
+                AND tgname IN ('doctor_visit_logs_asm_verification', 'doctor_profile_snapshots_sync_doctor')) AS triggers,
+             NOT (has_table_privilege('app_request', 'public.mr_reliability_scores', 'INSERT')
+                  OR has_table_privilege('app_request', 'public.mr_reliability_scores', 'UPDATE')
+                  OR has_table_privilege('app_request', 'public.doctor_profile_snapshots', 'INSERT')
+                  OR has_table_privilege('app_request', 'public.doctor_profile_snapshots', 'UPDATE')) AS request_read_only,
+             NOT (has_column_privilege('app_request', 'public.doctors', 'primary_profile', 'UPDATE')
+                  OR has_column_privilege('app_request', 'public.doctors', 'doctor_tier', 'UPDATE')
+                  OR has_column_privilege('app_request', 'public.doctors', 'dravya_stage', 'UPDATE')) AS summary_server_owned,
+             NOT has_column_privilege('app_admin', 'public.doctor_visit_logs', 'private_note', 'SELECT') AS admin_no_private_note`);
+    record(
+      "scoring: score tables FORCE RLS and read-only for app_request; doctors profile summary + ASM verification trigger-owned; app_admin never reads private notes",
+      !!scoringShape &&
+        scoringShape.forced &&
+        scoringShape.triggers === 2 &&
+        scoringShape.request_read_only &&
+        scoringShape.summary_server_owned &&
+        scoringShape.admin_no_private_note,
+      scoringShape,
+    );
+
+    // 6f. 3-action Joint Visit verification, RBM integrity alerts and the asm_* column lock (migration 0020).
+    const [jointShape] = await rows<{
+      alerts_forced: boolean;
+      triggers: number;
+      functions_ok: boolean;
+      asm_columns: number;
+      request_readable_asm: string[] | null;
+      request_unreadable_other: string[] | null;
+      request_table_select: boolean;
+      alerts_request_write: boolean;
+      alerts_admin_insert_delete: boolean;
+      admin_reads_status: boolean;
+      legacy_shape: boolean;
+    }>(`
+      SELECT (SELECT c.relrowsecurity AND c.relforcerowsecurity FROM pg_class AS c
+              WHERE c.oid = 'public.rbm_integrity_alerts'::regclass) AS alerts_forced,
+             (SELECT count(*)::int FROM pg_trigger WHERE NOT tgisinternal AND tgenabled = 'O'
+                AND tgname IN ('doctor_visit_logs_asm_verification', 'doctor_visit_logs_asm_outcome')) AS triggers,
+             (SELECT bool_and(p.prosecdef = (p.proname = 'doctor_visit_logs_asm_outcome')
+                              AND NOT has_function_privilege('public', p.oid, 'EXECUTE')
+                              AND EXISTS (SELECT 1 FROM unnest(coalesce(p.proconfig, ARRAY[]::text[])) AS c WHERE c LIKE 'search_path=%'))
+              FROM pg_proc AS p JOIN pg_namespace AS n ON n.oid = p.pronamespace
+              WHERE n.nspname = 'app_private'
+                AND p.proname IN ('doctor_visit_logs_asm_verification', 'doctor_visit_logs_asm_outcome')) AS functions_ok,
+             (SELECT count(*)::int FROM pg_attribute AS a
+              WHERE a.attrelid = 'public.doctor_visit_logs'::regclass AND a.attnum > 0 AND NOT a.attisdropped
+                AND starts_with(a.attname, 'asm_')) AS asm_columns,
+             (SELECT array_agg(a.attname::text ORDER BY a.attname) FROM pg_attribute AS a
+              WHERE a.attrelid = 'public.doctor_visit_logs'::regclass AND a.attnum > 0 AND NOT a.attisdropped
+                AND starts_with(a.attname, 'asm_')
+                AND has_column_privilege('app_request', 'public.doctor_visit_logs', a.attname, 'SELECT')) AS request_readable_asm,
+             (SELECT array_agg(a.attname::text ORDER BY a.attname) FROM pg_attribute AS a
+              WHERE a.attrelid = 'public.doctor_visit_logs'::regclass AND a.attnum > 0 AND NOT a.attisdropped
+                AND NOT starts_with(a.attname, 'asm_')
+                AND NOT has_column_privilege('app_request', 'public.doctor_visit_logs', a.attname, 'SELECT')) AS request_unreadable_other,
+             has_table_privilege('app_request', 'public.doctor_visit_logs', 'SELECT') AS request_table_select,
+             has_table_privilege('app_request', 'public.rbm_integrity_alerts', 'INSERT')
+               OR has_table_privilege('app_request', 'public.rbm_integrity_alerts', 'UPDATE')
+               OR has_table_privilege('app_request', 'public.rbm_integrity_alerts', 'DELETE') AS alerts_request_write,
+             has_table_privilege('app_admin', 'public.rbm_integrity_alerts', 'INSERT')
+               OR has_table_privilege('app_admin', 'public.rbm_integrity_alerts', 'DELETE') AS alerts_admin_insert_delete,
+             has_column_privilege('app_admin', 'public.doctor_visit_logs', 'asm_verified_status', 'SELECT') AS admin_reads_status,
+             EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'public.doctor_visit_logs'::regclass
+                       AND attname = 'asm_within_250m' AND NOT attisdropped) AS legacy_shape`);
+    record(
+      "joint visits: rbm_integrity_alerts FORCE RLS + trigger-written only; asm_* decision triggers hardened; app_request reads every doctor_visit_logs column except the 8 asm_* (column lock); scoring engine still reads asm_verified_status",
+      !!jointShape &&
+        jointShape.alerts_forced &&
+        jointShape.triggers === 2 &&
+        jointShape.functions_ok &&
+        jointShape.asm_columns === 8 &&
+        jointShape.request_readable_asm === null &&
+        jointShape.request_unreadable_other === null &&
+        !jointShape.request_table_select &&
+        !jointShape.alerts_request_write &&
+        !jointShape.alerts_admin_insert_delete &&
+        jointShape.admin_reads_status &&
+        !jointShape.legacy_shape,
+      jointShape,
+    );
+    const asmProbe = await probe("SET LOCAL ROLE app_request; SELECT asm_verified_status FROM public.doctor_visit_logs LIMIT 1");
+    record("live probe: app_request SELECT doctor_visit_logs.asm_verified_status is denied", asmProbe !== null, asmProbe ?? "allowed");
 
     // 7. Session bootstrap works live and fails closed.
     const sessionErr = await probe("SELECT app.begin_session($1, 'MR')", ["00000000-0000-4000-8000-000000000000"]);

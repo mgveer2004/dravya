@@ -15,6 +15,7 @@ import {
   type SyncItemResult,
 } from "@dravya/shared";
 import type { RequestHandler } from "express";
+import { DEFAULT_JOINT_VISIT_CONFIG, type JointVisitConfig } from "../config/joint-visit.ts";
 import type { Sessions } from "../db/session.ts";
 import type { DbClient } from "../db/types.ts";
 import { parseInput } from "../http/errors.ts";
@@ -23,6 +24,7 @@ import { authOf } from "../middleware/require-auth.ts";
 import { perUserRateLimiter, type Limit } from "../middleware/rate-limit.ts";
 import { readPublication } from "../realtime/queries.ts";
 import { markEffects, newEffects, restoreEffects, type FieldEffects, type LivePublisher } from "../realtime/types.ts";
+import { rescoreAfterSync } from "../services/scoring-hooks.ts";
 import { notifyAdHocStop } from "./ad-hoc-notify.ts";
 import { executionFits, recordVisitExecution, visitExecutionOf, type VisitExecution } from "./execution-payload.ts";
 import { canClose, closeTarget, EMPTY_FIELDS, loadTarget, visitExists, type TargetRow, type VisitFields } from "./field-closing.ts";
@@ -33,7 +35,7 @@ import { addAdHocStopForMr, endRouteForMr, RouteDayError, startRouteForMr, type 
 /** POST /api/sync/batch budget per user (security standard: 30 req / min). */
 export const SYNC_BATCH_LIMIT: Limit = { limit: 30, windowMs: 60_000 };
 
-export type SyncDeps = { sessions: Sessions; batchLimit?: Limit; publisher?: LivePublisher };
+export type SyncDeps = { sessions: Sessions; batchLimit?: Limit; publisher?: LivePublisher; jointVisit?: JointVisitConfig };
 
 const FIELD_ROLES: readonly Role[] = ["MR", "ASM"];
 
@@ -43,8 +45,18 @@ const DOORSTEP_TOLERANCE_METERS = 1;
 type Outcome = { ok: true } | { ok: false; code: SyncErrorCode; retryable: boolean };
 const ACCEPTED: Outcome = { ok: true };
 
-/** `effects` collects what the live map must hear about once (and only if) the transaction commits. */
-type Ctx = { client: DbClient; userId: string; role: Role; effects: FieldEffects };
+/**
+ * `effects` collects what the live map must hear about once (and only if) the transaction commits; `scoredEvents`
+ * the accepted doctor / chemist forms to rescore after COMMIT.
+ */
+type Ctx = {
+  client: DbClient;
+  userId: string;
+  role: Role;
+  effects: FieldEffects;
+  scoredEvents: string[];
+  jointVisitWindowMinutes: number;
+};
 
 /** Which roles may submit which event. Everything not listed is MR-only. */
 const ALLOWED_ROLES: Partial<Record<SyncItem["event_type"], readonly Role[]>> = {
@@ -532,6 +544,7 @@ async function processItem(ctx: Ctx, raw: { client_uuid: string }): Promise<Sync
   try {
     const outcome = await dispatch(ctx, item, execution);
     await ctx.client.query("RELEASE SAVEPOINT sync_item");
+    if (outcome.ok && (execution.doctorVisit || execution.chemistAudit)) ctx.scoredEvents.push(clientUuid);
     return outcome.ok ? { client_uuid: clientUuid, status: "ACCEPTED" } : rejected(clientUuid, outcome.code, outcome.retryable);
   } catch (err) {
     await ctx.client.query("ROLLBACK TO SAVEPOINT sync_item");
@@ -636,15 +649,16 @@ async function orderSyncItems(client: DbClient, items: readonly LooseItem[]): Pr
 
 export function syncRoutes(deps: SyncDeps): RouteSpec[] {
   const { sessions } = deps;
+  const jointVisitWindowMinutes = (deps.jointVisit ?? DEFAULT_JOINT_VISIT_CONFIG).windowMinutes;
 
   const batch: RequestHandler = async (req, res) => {
     const { userId, role } = authOf(req);
     // Only the envelope (1..100 items, distinct UUID client_uuids) can fail the whole request with a 400.
     const envelope = parseInput(SyncBatchEnvelopeSchema, req.body);
 
-    const { results, effects, publication } = await sessions.withSession(userId, role, async (client) => {
+    const { results, effects, publication, scoredEvents } = await sessions.withSession(userId, role, async (client) => {
       const effects = newEffects();
-      const ctx: Ctx = { client, userId, role, effects };
+      const ctx: Ctx = { client, userId, role, effects, scoredEvents: [], jointVisitWindowMinutes };
       const ordered = await orderSyncItems(client, envelope.items);
       const out: SyncItemResult[] = new Array(envelope.items.length);
       for (const entry of ordered) {
@@ -656,7 +670,7 @@ export function syncRoutes(deps: SyncDeps): RouteSpec[] {
         deps.publisher && (wantsPosition || effects.alertIds.length > 0)
           ? await readPublication(client, { mrUserId: wantsPosition ? userId : null, alertIds: effects.alertIds })
           : undefined;
-      return { results: out, effects, publication };
+      return { results: out, effects, publication, scoredEvents: ctx.scoredEvents };
     });
 
     // Post-commit only: a rolled-back batch never reaches the map.
@@ -664,6 +678,8 @@ export function syncRoutes(deps: SyncDeps): RouteSpec[] {
       deps.publisher.publish({ position: publication?.position, alerts: publication?.alerts ?? [], cards: effects.cards });
     }
     for (const stop of effects.adHocStops) await notifyAdHocStop(sessions, { userId, role }, stop.routeId, stop.stopId);
+    // Once for the batch, after COMMIT: repeated MRs and doctors (visits plus RCPA / CV-2) collapse to one rescore each.
+    await rescoreAfterSync(sessions, { userId, role }, scoredEvents);
     res.status(200).json({ results });
   };
 

@@ -17,6 +17,8 @@ export * from "./pagination.ts";
 export * from "./question-bank.ts";
 export * from "./reports.ts";
 export * from "./routes.ts";
+export * from "./scoring.ts";
+export * from "./scoring-api.ts";
 export * from "./sync.ts";
 export * from "./territory.ts";
 export * from "./users.ts";

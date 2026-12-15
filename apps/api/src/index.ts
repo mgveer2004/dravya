@@ -1,13 +1,18 @@
-import { databaseUrls, loadEnv } from "./config/env.ts";
+import { databaseUrls, jointVisitConfig, loadEnv } from "./config/env.ts";
 import { createServer } from "node:http";
+import pg from "pg";
 import { createApp } from "./app.ts";
 import { createJwtService } from "./auth/jwt.ts";
 import { bootCheck, BootCheckError, leastPrivilegeLoginFailures } from "./db/boot-check.ts";
+import { pgConnectionParams } from "./db/connection.ts";
 import { asDb, createRuntimePools, probeTls } from "./db/pool.ts";
 import { createSessions } from "./db/session.ts";
+import type { DbClient } from "./db/types.ts";
 import { logger } from "./logger.ts";
 import { createLiveHub } from "./realtime/live-hub.ts";
 import { createEmailService } from "./services/email.ts";
+import { recomputeAllScores } from "./services/scoring-engine.ts";
+import { startDailyScoreRecompute } from "./services/scoring-scheduler.ts";
 import { attachWebSocketServer } from "./ws.ts";
 
 const SHUTDOWN_GRACE_MS = 10_000;
@@ -67,7 +72,7 @@ const app = createApp({
   email,
   // `GET /ready` stays 503 until the in-memory live positions are loaded from `location_pings WHERE is_latest`.
   readiness: { isReady: () => listening && hydrated && !shuttingDown },
-  config: { webOrigin: env.WEB_ORIGIN, appLoginUrl: env.APP_LOGIN_URL },
+  config: { webOrigin: env.WEB_ORIGIN, appLoginUrl: env.APP_LOGIN_URL, jointVisit: jointVisitConfig(env) },
   liveHub,
 });
 const server = createServer(app);
@@ -88,9 +93,44 @@ try {
   logger.flush();
   process.exit(1);
 }
+
+/** A dedicated session, not a pool slot, so the advisory lock stays put while scoring uses the admin pool. */
+async function connectScoreLock(): Promise<DbClient> {
+  const client = new pg.Client({
+    ...pgConnectionParams(database.admin, "6543"),
+    connectionTimeoutMillis: 5_000,
+    application_name: "dravya-api-score-lock",
+  });
+  try {
+    await client.connect();
+  } catch (err) {
+    void client.end().catch(() => undefined);
+    throw err;
+  }
+  return {
+    async query(text, params) {
+      const result = await client.query(text, params as unknown[] | undefined);
+      return { rows: result.rows as never[], rowCount: result.rowCount };
+    },
+    release() {
+      void client.end().catch((err: unknown) => {
+        logger.error({ err }, "score recompute lock connection close failed");
+      });
+    },
+  };
+}
+
+const scoringScheduler = startDailyScoreRecompute({
+  nodeEnv: env.NODE_ENV,
+  connectLock: connectScoreLock,
+  recompute: () => recomputeAllScores((fn) => sessions.withAdminSession(fn)),
+  logger,
+});
+
 async function shutdown(reason: string, exitCode: number): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
+  scoringScheduler.stop();
   logger.info({ reason }, "graceful shutdown started");
 
   const forceExit = setTimeout(() => {

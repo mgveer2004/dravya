@@ -3,8 +3,11 @@ import type { DbClient } from "../db/types.ts";
 import type { TargetRow } from "./field-closing.ts";
 import { FieldReject } from "./field-common.ts";
 
-/** Everything a Step 4.5 recorder needs; runs inside the sync item's savepoint (a FieldReject rolls it all back). */
-export type ExecutionCtx = { client: DbClient; userId: string };
+/**
+ * Everything a Step 4.5 recorder needs; runs inside the sync item's savepoint (a FieldReject rolls it all back).
+ * `jointVisitWindowMinutes`: a MET joint visit synced later than this after form submission is born EXPIRED_SOLO.
+ */
+export type ExecutionCtx = { client: DbClient; userId: string; jointVisitWindowMinutes: number };
 export type ExecutionVisit = { clientUuid: string; occurredAt: string; target: TargetRow };
 
 /** Every referenced product must exist in the active catalog. */

@@ -197,14 +197,19 @@ export async function recordDoctorVisit(ctx: ExecutionCtx, visit: ExecutionVisit
   const visit9Disputed = form.visit9Confirmation?.agreesWithProposedProfile === false;
   if (visit9Disputed) reasons.push(QUALITY_REASONS.VISIT_9_DISPUTE);
 
+  // A joint visit that reaches the server after the Joint Visit window can no longer be decided by the ASM: it is
+  // born EXPIRED_SOLO (a neutral solo visit). The 0020 INSERT trigger accepts only PENDING_ASM / EXPIRED_SOLO here.
   const { rows } = await client.query<{ id: string }>(
     `INSERT INTO public.doctor_visit_logs
        (client_event_id, route_plan_id, route_target_id, doctor_id, mr_id, visit_stage, outcome, is_joint_visit,
         time_spent, evidence_ladder, products_detailed_ids, samples_given, dispensing_pob_amount_inr, next_step_agreed,
         visit9_agrees_profile, visit9_dispute_reason, private_note, form_opened_at, form_submitted_at, form_duration_sec,
-        quality_multiplier_q, is_quarantined, quarantine_reasons)
-     VALUES ($1, $2, $3, $4, $5, $6, 'MET', $7, $8, $9, $10::jsonb, $11::jsonb, $12, $13, $14, $15, $16,
-             $17::timestamptz, $18::timestamptz, $19, $20, $21, $22::jsonb)
+        quality_multiplier_q, is_quarantined, quarantine_reasons, asm_verified_status)
+     VALUES ($1, $2, $3, $4, $5, $6, 'MET', $7::boolean, $8, $9, $10::jsonb, $11::jsonb, $12, $13, $14, $15, $16,
+             $17::timestamptz, $18::timestamptz, $19, $20, $21, $22::jsonb,
+             CASE WHEN NOT $7::boolean THEN 'NOT_APPLICABLE'
+                  WHEN now() - coalesce($18::timestamptz, now()) > make_interval(mins => $23::int) THEN 'EXPIRED_SOLO'
+                  ELSE 'PENDING_ASM' END)
      ON CONFLICT (client_event_id) DO NOTHING
      RETURNING id`,
     [
@@ -214,7 +219,7 @@ export async function recordDoctorVisit(ctx: ExecutionCtx, visit: ExecutionVisit
       form.dispensingPobAmountInr === undefined ? null : Math.round(form.dispensingPobAmountInr), form.nextStepAgreed,
       form.visit9Confirmation?.agreesWithProposedProfile ?? null, form.visit9Confirmation?.disputeReason ?? null,
       form.privateNote ?? null, form.formOpenedAt, form.formSubmittedAt, durationSec, quarantined ? 0 : roundQ(logQ),
-      quarantined, JSON.stringify(reasons),
+      quarantined, JSON.stringify(reasons), ctx.jointVisitWindowMinutes,
     ],
   );
   const logId = rows[0]?.id;
