@@ -59,7 +59,7 @@ describe("resolveHeroModel", () => {
   it("start / resume titles with real stop and target counts", () => {
     const stops = [stop(1, [target(), target({ kind: "CHEMIST", is_linked_chemist: true })]), stop(2, [target({ kind: "CHEMIST" })]), stop(3, [target()])];
     const planned = resolveHeroModel({ home: home(payload([plan(stops)])), hydrating: false });
-    assert.deepEqual(planned, { kind: "ACTIVE", status: "PLANNED", title: "Start Today's Route", subtitle: "3 stops planned • 4 targets", live: false });
+    assert.deepEqual(planned, { kind: "ACTIVE", status: "PLANNED", title: "Start Today's Route", subtitle: "4 stops planned • 4 targets", live: false });
     const live = resolveHeroModel({ home: home(payload([plan(stops, { route_started_at: "2026-12-07T03:00:00.000Z" })])), hydrating: false });
     assert.equal(live.kind === "ACTIVE" && live.title, "Resume Active Route");
     assert.equal(live.kind === "ACTIVE" && live.live, true);
@@ -128,6 +128,11 @@ describe("header sync pill", () => {
     assert.deepEqual([resolveHeaderSync(3, false).label, resolveHeaderSync(3, false).tone], ["Offline · 3", "warning"]);
     assert.equal(resolveHeaderSync(0, false).label, "Offline");
     assert.equal(resolveHeaderSync(2, true).label, "Syncing · 2");
+    const failed = resolveHeaderSync(0, true, 1, "VALIDATION_FAILED");
+    assert.equal(failed.label, "Sync failed");
+    assert.equal(failed.tone, "warning");
+    assert.match(failed.detail, /VALIDATION_FAILED/);
+    assert.notEqual(failed.label, "Synced");
   });
 });
 

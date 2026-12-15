@@ -56,7 +56,7 @@ async function openDb() {
 }
 
 describe("visit bundle cache", () => {
-  it("reads products, the active survey, and doctor meta, keeping a higher local stage and offline completions", async () => {
+  it("reads products, the active survey, and doctor meta, and keeps offline survey completions", async () => {
     const db = await openDb();
     await saveVisitBundle(db, bundle());
     assert.equal((await getCachedProducts(db))[0]?.name, "Cough Syrup");
@@ -71,7 +71,7 @@ describe("visit bundle cache", () => {
 
     await advanceDoctorCompletedStage(db, DOCTOR_ID, 5);
     await saveVisitBundle(db, bundle([CHEMIST_A], 2));
-    assert.equal((await getDoctorExecutionMeta(db, DOCTOR_ID))?.completedVisitStage, 5);
+    assert.equal((await getDoctorExecutionMeta(db, DOCTOR_ID))?.completedVisitStage, 2);
     assert.equal((await getDoctorExecutionMeta(db, DOCTOR_ID))?.isDispensingDoctor, true);
 
     await db.runAsync("UPDATE launch_surveys SET completed_chemist_ids_json = ? WHERE id = ?", [JSON.stringify([CHEMIST_A, CHEMIST_B]), SURVEY_ID]);
@@ -85,6 +85,69 @@ describe("visit bundle cache", () => {
 
     await saveVisitBundle(db, { ...bundle(), products: [{ id: OTHER_PRODUCT_ID, name: "Zinc", category: "Mineral", defaultCompetitors: [] }] });
     assert.deepEqual((await getCachedProducts(db)).map((product) => product.id), [OTHER_PRODUCT_ID]);
+  });
+
+  it("keeps MAX(local, server) only while that doctor's visit is still unflushed", async () => {
+    const db = await openDb();
+    const targetPending = "00000000-0000-4000-8000-000000000511";
+    const targetInFlight = "00000000-0000-4000-8000-000000000512";
+    const doctorInFlight = "00000000-0000-4000-8000-000000000513";
+    const visitPending = "00000000-0000-4000-8000-000000000521";
+    const visitInFlight = "00000000-0000-4000-8000-000000000522";
+    const occurredAt = "2026-12-14T05:00:00.000Z";
+    await db.runAsync(
+      `INSERT INTO cached_morning_prefetch (ist_date, user_id, fetched_at, payload_json) VALUES (?, ?, ?, ?)`,
+      [
+        "2026-12-14",
+        USER_ID,
+        occurredAt,
+        JSON.stringify({
+          ist_date: "2026-12-14",
+          route_plans: [
+            {
+              stops: [
+                {
+                  targets: [
+                    { id: targetPending, doctor_id: DOCTOR_ID, target_type: "DOCTOR" },
+                    { id: targetInFlight, doctor_id: doctorInFlight, target_type: "DOCTOR" },
+                  ],
+                },
+              ],
+            },
+          ],
+        }),
+      ],
+    );
+    const queue = async (clientUuid: string, targetId: string, status: "PENDING" | "IN_FLIGHT") => {
+      await db.runAsync(
+        `INSERT INTO local_outbox_queue (client_uuid, priority, event_type, occurred_at, payload_json, created_at, sync_status)
+         VALUES (?, 1, 'VISIT_SUBMISSION', ?, ?, ?, ?)`,
+        [clientUuid, occurredAt, JSON.stringify({ route_stop_target_id: targetId }), occurredAt, status],
+      );
+    };
+    await queue(visitPending, targetPending, "PENDING");
+    await queue(visitInFlight, targetInFlight, "IN_FLIGHT");
+    await advanceDoctorCompletedStage(db, DOCTOR_ID, 6);
+    await advanceDoctorCompletedStage(db, doctorInFlight, 4);
+
+    const withStages = (stageA: number, stageB: number): MorningBundleResponse => ({
+      ...bundle([], stageA),
+      doctors: {
+        [DOCTOR_ID]: { completedVisitStage: stageA, isDispensingDoctor: true, hasWhatsappNumber: false },
+        [doctorInFlight]: { completedVisitStage: stageB, isDispensingDoctor: false, hasWhatsappNumber: true },
+      },
+    });
+    await saveVisitBundle(db, withStages(2, 1));
+    assert.equal((await getDoctorExecutionMeta(db, DOCTOR_ID))?.completedVisitStage, 6);
+    assert.equal((await getDoctorExecutionMeta(db, DOCTOR_ID))?.isDispensingDoctor, true);
+    assert.equal((await getDoctorExecutionMeta(db, doctorInFlight))?.completedVisitStage, 4);
+    assert.equal((await getDoctorExecutionMeta(db, doctorInFlight))?.hasWhatsappNumber, true);
+
+    await db.runAsync("UPDATE local_outbox_queue SET sync_status = 'FAILED' WHERE client_uuid = ?", [visitPending]);
+    await db.runAsync("UPDATE local_outbox_queue SET sync_status = 'SYNCED' WHERE client_uuid = ?", [visitInFlight]);
+    await saveVisitBundle(db, withStages(1, 0));
+    assert.equal((await getDoctorExecutionMeta(db, DOCTOR_ID))?.completedVisitStage, 1);
+    assert.equal((await getDoctorExecutionMeta(db, doctorInFlight))?.completedVisitStage, 0);
   });
 
   it("does not lower a stage when an earlier visit arrives after a later one", async () => {

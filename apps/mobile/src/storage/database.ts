@@ -16,8 +16,9 @@ export type SqliteDriver = {
  * Ordered, append-only migrations; index i upgrades PRAGMA user_version from i to i + 1.
  *
  * local_outbox_queue is append-only (TRD 5.1): rows are never deleted (the whole file goes on a kill-switch wipe),
- * the item itself is immutable, and SYNCED / FAILED are terminal. Network failures and retryable rejections move an
- * IN_FLIGHT row back to PENDING with a next_retry_at; only non-retryable server rejections become FAILED.
+ * and the item itself is immutable. SYNCED is terminal. FAILED can return to PENDING when a ROUTE_NOT_STARTED
+ * rejection is recoverable (the route start is replayed ahead of it). Network failures and retryable rejections
+ * move an IN_FLIGHT row back to PENDING.
  */
 export const MIGRATIONS: readonly string[] = [
   `
@@ -153,6 +154,18 @@ export const MIGRATIONS: readonly string[] = [
     updated_at TEXT NOT NULL,
     PRIMARY KEY (route_plan_id, entity_id)
   );
+  `,
+  // v6: a FAILED outbox row may return to PENDING so a ROUTE_NOT_STARTED day can be replayed behind ROUTE_START.
+  // SYNCED stays terminal. The payload columns stay immutable.
+  `
+  DROP TRIGGER IF EXISTS local_outbox_queue_terminal_status;
+  CREATE TRIGGER local_outbox_queue_terminal_status
+    BEFORE UPDATE ON local_outbox_queue
+    WHEN OLD.sync_status = 'SYNCED'
+      OR (OLD.sync_status = 'FAILED' AND NEW.sync_status <> 'PENDING')
+  BEGIN
+    SELECT RAISE(ABORT, 'local_outbox_queue row is already terminal');
+  END;
   `,
 ];
 

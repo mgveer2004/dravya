@@ -82,6 +82,7 @@ const refreshDirectory = () => {
 export const flusher = new OutboxFlusher({
   getDb: () => database.get(),
   postBatch: (items, signal) => api.postSyncBatch(items, signal),
+  newUuid: () => Crypto.randomUUID(),
   // Offline Add Doctor / Add Chemist rows go to their own endpoints, never into POST /api/sync/batch.
   flushEntities: (db, signal) =>
     flushEntityOutbox(
@@ -99,8 +100,13 @@ export const flusher = new OutboxFlusher({
       },
       signal,
     ),
-  onPendingCountChanged: (pending) => {
-    if (sessionStore.getState().phase === "authenticated") sessionStore.patch({ pendingOutboxCount: pending });
+  onOutboxCountsChanged: (counts) => {
+    if (sessionStore.getState().phase !== "authenticated") return;
+    sessionStore.patch({
+      pendingOutboxCount: counts.pending,
+      failedOutboxCount: counts.failed,
+      failedOutboxCode: counts.failedCode,
+    });
   },
 });
 

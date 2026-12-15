@@ -7,7 +7,7 @@ import { trackerRuntime } from "../../../services/runtime";
 import { colors, radii, spacing, typography } from "../../../theme/tokens";
 import { TrackerInputError } from "../engine";
 import { runSniperPingForEntity, SniperAbortedError } from "../sniper-runner";
-import type { PassedSniperRun } from "../submit-visit";
+import { VisitExecutionInputError, type PassedSniperRun } from "../submit-visit";
 import { sniperOutcomeCopy, TRACKER_COPY, type SniperOutcomeCopy, type SniperPurpose } from "../view-models";
 
 const SUCCESS_HOLD_MS = 1200;
@@ -26,6 +26,11 @@ type Props = {
   submitLabel: string;
   /** The form above is not complete yet (e.g. no Did Not Meet reason). */
   disabled?: boolean;
+  /**
+   * Runs before the 10-second ping. Return false to keep the sheet on the form (validation errors) and skip GPS.
+   * The visit payload must be ready for `onPassed` when this returns true.
+   */
+  beforePing?: () => boolean;
   /** Commits the resolution; runs only after the Sniper Ping passed. */
   onPassed: (run: PassedSniperRun) => Promise<void>;
   /** True while the Sniper Ping or the commit is running, so the host can ignore an accidental scrim tap. */
@@ -38,7 +43,7 @@ type Props = {
  * Submit button that runs the 10-second Sniper Ping first. The GPS listener belongs to an AbortController that is
  * aborted on unmount (sheet closed, Back, hub closed), so no listener ever outlives the panel.
  */
-export function SniperSubmitPanel({ pinId, entityId, purpose, submitLabel, disabled = false, onPassed, onBusyChange, onDone }: Props) {
+export function SniperSubmitPanel({ pinId, entityId, purpose, submitLabel, disabled = false, beforePing, onPassed, onBusyChange, onDone }: Props) {
   const [phase, setPhase] = useState<Phase>({ kind: "IDLE" });
   const controller = useRef<AbortController | null>(null);
   const doneTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -63,6 +68,7 @@ export function SniperSubmitPanel({ pinId, entityId, purpose, submitLabel, disab
   );
 
   const submit = useSinglePress(async () => {
+    if (beforePing && !beforePing()) return;
     controller.current?.abort();
     const abort = new AbortController();
     controller.current = abort;
@@ -81,7 +87,9 @@ export function SniperSubmitPanel({ pinId, entityId, purpose, submitLabel, disab
       doneTimer.current = setTimeout(onDone, SUCCESS_HOLD_MS);
     } catch (err) {
       if (err instanceof SniperAbortedError || abort.signal.aborted) return;
-      setPhase({ kind: "FAILED", message: err instanceof TrackerInputError ? err.message : "Couldn't save this visit. Try again." });
+      const message =
+        err instanceof TrackerInputError || err instanceof VisitExecutionInputError ? err.message : "Couldn't save this visit. Try again.";
+      setPhase({ kind: "FAILED", message });
     }
   });
 

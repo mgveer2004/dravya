@@ -100,6 +100,19 @@ function nearestDistanceM(state: TrackerState, stop: TrackerStop): number | null
   return distances.length > 0 ? Math.min(...distances) : null;
 }
 
+/**
+ * Achieved doorstep watermark distance (meters) for one pin on the stop.
+ * Uses the sharp doorstep watermark fix when captured; falls back to the pin's last distance or live fix distance.
+ */
+export function pinWatermarkDistanceM(state: TrackerState, stop: TrackerStop, pinId: string): number | null {
+  const pin = stop.pins.find((candidate) => candidate.pinId === pinId) ?? null;
+  const pinState = state.pins[pinId];
+  const watermarkDist = pin && pinState?.watermark ? distanceToPinM(pinState.watermark, pin) : null;
+  if (watermarkDist !== null) return watermarkDist;
+  if (pinState?.lastDistanceM != null) return pinState.lastDistanceM;
+  return pin && state.lastFix ? distanceToPinM(state.lastFix, pin) : null;
+}
+
 /* -------------------------------------------------------------------------- */
 /* Stop categories and GO                                                     */
 /* -------------------------------------------------------------------------- */
@@ -497,6 +510,8 @@ export type HubRow = {
   message: string;
   /** LOCKED only: live distance to this entity's own pin. */
   distanceLabel: string | null;
+  /** Closest / achieved doorstep watermark distance in meters (null if unavailable). */
+  watermarkDistanceM: number | null;
   /** DWELLING only. */
   remainingSec: number | null;
   /** 0..1 while dwelling, 1 once unlocked, null otherwise. */
@@ -543,6 +558,7 @@ export function buildModalHubViewModel(
       isChemist: view.isChemist,
       facility: view.facility || target?.address?.trim() || null,
       distanceLabel: null,
+      watermarkDistanceM: pinWatermarkDistanceM(state, stop, entity.pinId),
       remainingSec: null,
       progress: null,
       actionsEnabled: false,
@@ -712,8 +728,6 @@ export function sniperOutcomeCopy(evaluation: SniperEvaluation, purpose: SniperP
 /* -------------------------------------------------------------------------- */
 
 export const OTHER_REASON = "Other";
-export const DOCTOR_DID_NOT_MEET_REASONS = ["Doctor in Surgery", "On Leave", "Clinic Closed", "Emergency", OTHER_REASON] as const;
-export const CHEMIST_DID_NOT_MEET_REASONS = ["Owner Unavailable", "On Leave", "Shop Closed", "Emergency", OTHER_REASON] as const;
 export const DIVERT_REASONS = ["Clinic Closed", "Doctor Unavailable", "Doctor Refused", "Road / Access Issue", OTHER_REASON] as const;
 /** Keeps "<chip>: <note>" well under the 500-character payload cap. */
 export const REASON_NOTE_MAX_LENGTH = 300;

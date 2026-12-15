@@ -22,7 +22,7 @@ export default function MrProfile() {
   const user = state.authUser;
   const areas = state.bootstrap?.territory.areas ?? [];
   const gps = resolveGpsStatus(state.location);
-  const sync = resolveHeaderSync(state.pendingOutboxCount, isOnline);
+  const sync = resolveHeaderSync(state.pendingOutboxCount, isOnline, state.failedOutboxCount, state.failedOutboxCode);
   const version = Application.nativeApplicationVersion ?? "—";
   const initial = (user?.full_name ?? "?").trim().slice(0, 1).toUpperCase();
 

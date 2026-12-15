@@ -1,7 +1,34 @@
 /**
- * Dev-only Live Route Tracker fixture: `pnpm --filter @dravya/api seed:today -- --lat=12.9285 --lng=77.5835`.
+ * Dev-only Live Route Tracker fixture: `pnpm --filter @dravya/api seed:today`.
  *
- * Rebuilds today's (IST) route for the dev MR of Area DEV-TST-01 around one point, usually the tester's desk:
+ * Rebuilds today's (IST) route for the dev MR of Area DEV-TST-01 around one anchor. The same doctors, chemists,
+ * products and launch survey are seeded either way; only the anchor, the spacing and the street addresses change.
+ *
+ *   SEED_LOCATION=adakamaranahalli   (default) home desk, 12.9467311, 77.5700895
+ *     Dr. Ananya Sharma, Dr. Meera Nair, Dr. Karthik Shetty and Lakshmi Medicals sit 8–19 m from the anchor,
+ *     inside the 50 m doorstep, so a check-in unlocks from home. The other stops sit 58–74 m down the street.
+ *   SEED_LOCATION=gandhibazaar       Jayanagar / Gandhi Bazaar desk, 12.9285, 77.5835, with the original
+ *     spread (35 m, 45 m, 70 m, 220 m, 360 m, 480 m) and the Jayanagar addresses.
+ *
+ * `SEED_LAT` / `SEED_LNG` (set both) override the preset anchor without changing spacing or addresses — e.g.
+ * office: `SEED_LAT=12.9285 SEED_LNG=77.5835 seed:today`. Same as legacy `SEED_ANCHOR_LAT` / `SEED_ANCHOR_LNG`.
+ * `--lat` / `--lng` win over env.
+ *
+ * Adakamaranahalli spacing (0 = north, 90 = east):
+ *
+ *   Stop 1    8 m north      Dr. Ananya Sharma
+ *   Stop 2   58 m east       Dr. Vikram Rao
+ *            15 m south      + Lakshmi Medicals (PRIMARY chemist, inside the doorstep)
+ *   Stop 3   12 m east       Dr. Meera Nair
+ *   Stop 4   68 m west       City Care Hospital MAIN_GATE: Dr. Meera Iyer + Dr. Arjun Menon
+ *   Stop 5   19 m west       Dr. Karthik Shetty
+ *
+ * Not on the route, but ACTIVE in the same Micro-Area for the `+ Add Stop` picker:
+ *
+ *   Extra    74 m northeast  Dr. Sunita Kulkarni
+ *   Extra    62 m south-southwest Ganesh Pharmacy (chemist, no link)
+ *
+ * Gandhi Bazaar keeps the original spread:
  *
  *   Stop 1   35 m north      Dr. Ananya Sharma (FRONT_DOOR)             -> immediate arrival (<= 120 m) + 60 s dwell (<= 50 m)
  *   Stop 2   45 m east       Dr. Vikram Rao (FRONT_DOOR)                -> dual-pin linked stop nearby
@@ -10,18 +37,21 @@
  *   Stop 4   360 m west      City Care Hospital MAIN_GATE: Dr. Meera Iyer (gate) + Dr. Arjun Menon (joins the gate pin)
  *                                                                       -> stays planned / distant (> 250 m)
  *   Stop 5   480 m northeast Dr. Karthik Shetty (FRONT_DOOR)            -> jump straight to the last stop (> 350 m)
+ *   Extra    200 m southeast Dr. Sunita Kulkarni
+ *   Extra    280 m northwest Ganesh Pharmacy
  *
- * Not on the route, but ACTIVE in the same Micro-Area for the `+ Add Stop` (Ad-Hoc) picker:
+ * Visit-form fixtures (idempotent, stamped after links so a link cannot clear a dispensing doctor):
+ *   Dr. Ananya Sharma   Visit 1 of 9, dispensing (clinic stock + personal order)
+ *   Dr. Meera Nair      Visit 4 of 9
+ *   Dr. Karthik Shetty  Visit 8 of 9, no WhatsApp number
+ *   6 active products, and one Dravya-ImmunoKids Launch survey for the MR's areas
  *
- *   Extra    200 m southeast Dr. Sunita Kulkarni (FRONT_DOOR doctor)
- *   Extra    280 m northwest Ganesh Pharmacy (chemist, no link)
- *
- * The plan is PUBLISHED, WORKDAY and a Joint Visit Day with the MR's ASM. `--lat` / `--lng` default to the Dev
- * Jayanagar territory.
+ * The plan is PUBLISHED, WORKDAY and a Joint Visit Day with the MR's ASM. With no env and no flags the anchor
+ * is the home desk above. Set `SEED_LOCATION=gandhibazaar` or `SEED_LAT` / `SEED_LNG` for the office.
  *
  * Re-runnable at any time: entities are found by name in the MR's Micro-Area and their pins moved to the new
  * layout; an existing plan for today keeps its id but loses every stop (visits, alerts and joint-visit cards
- * cascade away) and its Start Route / Start Navigation / End Route stamps, so the day can be replayed from scratch.
+ * cascade away) and its Start Route / Start Navigation / End Route stamps plus eod_note, so the day can be replayed from scratch.
  *
  * Prerequisite: `pnpm --filter @dravya/api db:seed-dev` (dev staff, territory and the MR's Area assignment).
  * Passwords are never touched, so a phone that is already signed in stays signed in. Refuses NODE_ENV=production.
@@ -51,8 +81,22 @@ export interface Point {
   longitude: number;
 }
 
-/** Dev Jayanagar, between the db:seed-dev doctors. */
-export const DEFAULT_ORIGIN: Readonly<Point> = Object.freeze({ latitude: 12.9285, longitude: 77.5835 });
+/** Jayanagar desk, kept intact for `SEED_LOCATION=gandhibazaar`. */
+export const GANDHI_BAZAAR_ORIGIN: Readonly<Point> = Object.freeze({ latitude: 12.9285, longitude: 77.5835 });
+
+/** Default home-desk anchor for `seed:today` (tight doorstep ring layout). */
+export const ADAKAMARANAHALLI_ORIGIN: Readonly<Point> = Object.freeze({ latitude: 12.9467311, longitude: 77.5700895 });
+
+/** What `seed:today` uses when no anchor is passed. */
+export const DEFAULT_ORIGIN: Readonly<Point> = ADAKAMARANAHALLI_ORIGIN;
+
+export const SEED_LOCATIONS = ["adakamaranahalli", "gandhibazaar"] as const;
+export type SeedLocationName = (typeof SEED_LOCATIONS)[number];
+
+export interface TodayRouteSeed {
+  location: SeedLocationName;
+  origin: Point;
+}
 
 /** Same mean Earth radius as app_private.haversine_m, so the server measures the distances printed here. */
 const EARTH_RADIUS_M = 6_371_008.8;
@@ -180,8 +224,41 @@ const CHEMISTS = {
   },
 } as const satisfies Record<string, ChemistSpec>;
 
-/** Distances (metres) and bearings (0 = north, 90 = east) from the origin. */
-const LAYOUT = {
+interface Spot {
+  meters: number;
+  bearing: number;
+}
+
+interface RouteLayout {
+  stop1Doctor: Spot;
+  stop2Doctor: Spot;
+  stop2Chemist: Spot;
+  stop3Doctor: Spot;
+  stop4Gate: Spot;
+  stop5Doctor: Spot;
+  extraDoctor: Spot;
+  extraChemist: Spot;
+}
+
+/**
+ * Home ring. Ananya, Meera Nair, Karthik and Lakshmi Medicals are 8–19 m from the door (inside the 50 m dwell).
+ * Vikram, the hospital gate and the two ad-hoc extras are 58–74 m along the street, still inside 80 m, so the
+ * map separates them and a doorstep unlock does not open every stop at once. Vikram stays about 60 m from
+ * Lakshmi, inside the 200 m link limit.
+ */
+const ADAKAMARANAHALLI_LAYOUT: RouteLayout = {
+  stop1Doctor: { meters: 8, bearing: 0 },
+  stop3Doctor: { meters: 12, bearing: 90 },
+  stop2Chemist: { meters: 15, bearing: 180 },
+  stop5Doctor: { meters: 19, bearing: 270 },
+  stop2Doctor: { meters: 58, bearing: 90 },
+  extraChemist: { meters: 62, bearing: 200 },
+  stop4Gate: { meters: 68, bearing: 270 },
+  extraDoctor: { meters: 74, bearing: 45 },
+};
+
+/** Office spread. Distances and bearings are the original Gandhi Bazaar / Jayanagar fixture. */
+const GANDHI_BAZAAR_LAYOUT: RouteLayout = {
   stop1Doctor: { meters: 35, bearing: 0 },
   stop2Doctor: { meters: 45, bearing: 90 },
   // 25 m beyond Dr. Vikram Rao, so the pair is a tight dual-pin stop, well inside the 200 m link limit.
@@ -189,10 +266,51 @@ const LAYOUT = {
   stop3Doctor: { meters: 220, bearing: 180 },
   stop4Gate: { meters: 360, bearing: 270 },
   stop5Doctor: { meters: 480, bearing: 45 },
-  // Ad-Hoc picker extras: in the Area, deliberately not on today's route.
   extraDoctor: { meters: 200, bearing: 135 },
   extraChemist: { meters: 280, bearing: 315 },
-} as const;
+};
+
+const LAYOUT_BY_LOCATION: Record<SeedLocationName, RouteLayout> = {
+  adakamaranahalli: ADAKAMARANAHALLI_LAYOUT,
+  gandhibazaar: GANDHI_BAZAAR_LAYOUT,
+};
+
+/** Street addresses shown for the Adakamaranahalli anchor. Gandhi Bazaar keeps the Jayanagar strings on the specs. */
+const ADAKAMARANAHALLI_DOCTOR_ADDRESSES: Record<keyof typeof DOCTORS, string> = {
+  ananya: "8, Temple Street, near Shri Maruthi Saidhama Temple, Adakamaranahalli, Bengaluru",
+  vikram: "42, Temple Street, Adakamaranahalli, Bengaluru",
+  meera: "15, Temple Street, Adakamaranahalli, Bengaluru",
+  karthik: "6, Temple Street, Adakamaranahalli, Bengaluru",
+  sunita: "28, Dasanapura Road, Adakamaranahalli, Bengaluru",
+  gateOwner: "City Care Hospital, Dasanapura Main Road, Adakamaranahalli, Bengaluru",
+  arjun: "City Care Hospital, Dasanapura Main Road, Adakamaranahalli, Bengaluru",
+};
+
+const ADAKAMARANAHALLI_CHEMIST_ADDRESSES: Record<keyof typeof CHEMISTS, string> = {
+  lakshmi: "18, Temple Street, near Shri Maruthi Saidhama Temple, Adakamaranahalli, Bengaluru",
+  ganesh: "35, Dasanapura Road, Adakamaranahalli, Bengaluru",
+};
+
+function doctorsFor(location: SeedLocationName): { [K in keyof typeof DOCTORS]: DoctorSpec } {
+  if (location === "gandhibazaar") return DOCTORS;
+  return {
+    ananya: { ...DOCTORS.ananya, address: ADAKAMARANAHALLI_DOCTOR_ADDRESSES.ananya },
+    vikram: { ...DOCTORS.vikram, address: ADAKAMARANAHALLI_DOCTOR_ADDRESSES.vikram },
+    meera: { ...DOCTORS.meera, address: ADAKAMARANAHALLI_DOCTOR_ADDRESSES.meera },
+    karthik: { ...DOCTORS.karthik, address: ADAKAMARANAHALLI_DOCTOR_ADDRESSES.karthik },
+    sunita: { ...DOCTORS.sunita, address: ADAKAMARANAHALLI_DOCTOR_ADDRESSES.sunita },
+    gateOwner: { ...DOCTORS.gateOwner, address: ADAKAMARANAHALLI_DOCTOR_ADDRESSES.gateOwner },
+    arjun: { ...DOCTORS.arjun, address: ADAKAMARANAHALLI_DOCTOR_ADDRESSES.arjun },
+  };
+}
+
+function chemistsFor(location: SeedLocationName): { [K in keyof typeof CHEMISTS]: ChemistSpec } {
+  if (location === "gandhibazaar") return CHEMISTS;
+  return {
+    lakshmi: { ...CHEMISTS.lakshmi, address: ADAKAMARANAHALLI_CHEMIST_ADDRESSES.lakshmi },
+    ganesh: { ...CHEMISTS.ganesh, address: ADAKAMARANAHALLI_CHEMIST_ADDRESSES.ganesh },
+  };
+}
 
 /* -------------------------------------------------------------------------- */
 /* Helpers                                                                     */
@@ -251,11 +369,11 @@ async function upsertDoctor(client: DbClient, ctx: Context, spec: DoctorSpec, pi
   await client.query(
     `UPDATE public.doctors
      SET facility_type = $2::public.facility_type, shared_pin_doctor_id = $3, is_dispensing = false,
-         latitude = $4, longitude = $5, pin_captured_at = now(),
-         status = 'ACTIVE', approved_by = coalesce(approved_by, $6), approved_at = coalesce(approved_at, now()),
+         latitude = $4, longitude = $5, address = $6, pin_captured_at = now(),
+         status = 'ACTIVE', approved_by = coalesce(approved_by, $7), approved_at = coalesce(approved_at, now()),
          rejection_reason = NULL, updated_at = now()
      WHERE id = $1`,
-    [existing.id, spec.facilityType, gateId, pin.latitude, pin.longitude, ctx.asmId],
+    [existing.id, spec.facilityType, gateId, pin.latitude, pin.longitude, spec.address, ctx.asmId],
   );
   return existing.id;
 }
@@ -284,13 +402,103 @@ async function upsertChemist(client: DbClient, ctx: Context, spec: ChemistSpec, 
   }
   await client.query(
     `UPDATE public.chemists
-     SET latitude = $2, longitude = $3, pin_captured_at = now(),
-         status = 'ACTIVE', approved_by = coalesce(approved_by, $4), approved_at = coalesce(approved_at, now()),
+     SET latitude = $2, longitude = $3, address = $4, pin_captured_at = now(),
+         status = 'ACTIVE', approved_by = coalesce(approved_by, $5), approved_at = coalesce(approved_at, now()),
          rejection_reason = NULL, updated_at = now()
      WHERE id = $1`,
-    [existing.id, pin.latitude, pin.longitude, ctx.asmId],
+    [existing.id, pin.latitude, pin.longitude, spec.address, ctx.asmId],
   );
   return existing.id;
+}
+
+const VISIT_PRODUCTS = [
+  { name: "Dravya Respira 5", packaging: "10 tablets strip", category: "Respiratory", competitors: ["Cipla", "Sun Pharma", "Mankind", "Macleods"] },
+  { name: "Dravya ImmunoKids", packaging: "60 ml syrup", category: "Paediatric", competitors: ["Cipla", "Sun Pharma", "Mankind", "Macleods"] },
+  { name: "Dravya GynaeCare", packaging: "10 tablets", category: "Gynaecology", competitors: ["Sun Pharma", "Mankind", "Cipla"] },
+  { name: "Dravya Amlo 5", packaging: "10 x 10 tablets", category: "General", competitors: ["Cipla", "Sun Pharma", "Mankind", "Macleods"] },
+  { name: "Dravya Metfo 500", packaging: "15 tablets strip", category: "General", competitors: ["Sun Pharma", "Mankind", "Macleods", "Cipla"] },
+  { name: "Dravya Fevercalm", packaging: "60 ml syrup", category: "Paediatric", competitors: ["Cipla", "Mankind", "Macleods"] },
+] as const;
+
+const LAUNCH_SURVEY_TITLE = "Dravya-ImmunoKids Launch";
+
+/**
+ * Resets the profiling stage, dispensing flag and WhatsApp number. Called after chemist links: inserting a link
+ * forces `is_dispensing` off, so the dispensing doctor is stamped only once that trigger has run.
+ */
+async function stampDoctorProfile(client: DbClient, doctorId: string, stage: number, dispensing: boolean): Promise<void> {
+  await client.query(
+    `UPDATE public.doctors
+     SET completed_visit_stage = $2, is_dispensing = $3, whatsapp_number = NULL, updated_at = now()
+     WHERE id = $1`,
+    [doctorId, stage, dispensing],
+  );
+}
+
+async function seedVisitProducts(client: DbClient): Promise<void> {
+  for (const product of VISIT_PRODUCTS) {
+    await client.query(
+      `INSERT INTO public.products (name, packaging, category, default_competitors, is_active)
+       VALUES ($1, $2, $3, $4::jsonb, true)
+       ON CONFLICT (name, packaging) DO UPDATE
+         SET category = EXCLUDED.category,
+             default_competitors = EXCLUDED.default_competitors,
+             is_active = true,
+             updated_at = now()`,
+      [product.name, product.packaging, product.category, JSON.stringify(product.competitors)],
+    );
+  }
+}
+
+/** One active launch survey for every area the dev MR currently holds. Older overlapping campaigns are turned off. */
+async function seedLaunchSurvey(client: DbClient, mrId: string): Promise<void> {
+  const areas = await client.query<{ id: string }>(
+    "SELECT area_id AS id FROM public.area_assignments WHERE mr_user_id = $1 AND unassigned_at IS NULL",
+    [mrId],
+  );
+  const areaIds = areas.rows.map((row) => row.id);
+  if (areaIds.length === 0) throw new Error("The dev MR has no active area assignment for the launch survey.");
+
+  await client.query(
+    `UPDATE public.launch_surveys
+     SET is_active = false
+     WHERE is_active = true
+       AND title <> $2
+       AND EXISTS (
+         SELECT 1
+         FROM jsonb_array_elements_text(area_ids) AS area(id)
+         WHERE area.id = ANY ($1::text[])
+       )`,
+    [areaIds, LAUNCH_SURVEY_TITLE],
+  );
+
+  const existing = await maybeOne<{ id: string }>(
+    client,
+    "SELECT id FROM public.launch_surveys WHERE title = $1 ORDER BY created_at LIMIT 1",
+    [LAUNCH_SURVEY_TITLE],
+  );
+  const areaJson = JSON.stringify(areaIds);
+  const survey = existing
+    ? existing
+    : await requireOne<{ id: string }>(
+        client,
+        `INSERT INTO public.launch_surveys
+           (title, product_name, category_name, area_ids, starts_at, ends_at, is_active)
+         VALUES ($1, 'Dravya ImmunoKids', 'Paediatric Immunity Syrup', $2::jsonb,
+                 now() - interval '7 days', now() + interval '30 days', true)
+         RETURNING id`,
+        [LAUNCH_SURVEY_TITLE, areaJson],
+      );
+  if (existing) {
+    await client.query(
+      `UPDATE public.launch_surveys
+       SET product_name = 'Dravya ImmunoKids', category_name = 'Paediatric Immunity Syrup', area_ids = $2::jsonb,
+           starts_at = now() - interval '7 days', ends_at = now() + interval '30 days', is_active = true
+       WHERE id = $1`,
+      [survey.id, areaJson],
+    );
+  }
+  await client.query("DELETE FROM public.chemist_survey_responses WHERE survey_id = $1", [survey.id]);
 }
 
 /** Runs after the pins move: a large `--lat` / `--lng` jump can make the remeasure trigger reject the old link. */
@@ -316,14 +524,17 @@ export interface TodayRouteResult {
   planId: string;
   planDate: string;
   replacedStops: number;
+  location: SeedLocationName;
   origin: Point;
   stops: { sequence: number; label: string; pin: Point; meters: number }[];
   /** ACTIVE Area entities left off the route for the `+ Add Stop` picker. */
   extras: { label: string; pin: Point; meters: number }[];
 }
 
+const DEFAULT_SEED: TodayRouteSeed = { location: "adakamaranahalli", origin: ADAKAMARANAHALLI_ORIGIN };
+
 /** One transaction on an owner-level connection. Exported for the PGlite test harness. */
-export async function seedTodayRoute(client: DbClient, origin: Point = DEFAULT_ORIGIN): Promise<TodayRouteResult> {
+export async function seedTodayRoute(client: DbClient, seed: TodayRouteSeed = DEFAULT_SEED): Promise<TodayRouteResult> {
   assertNotProduction();
 
   await client.query("BEGIN");
@@ -355,29 +566,44 @@ export async function seedTodayRoute(client: DbClient, origin: Point = DEFAULT_O
       throw new Error(`The dev MR is not assigned to Area ${DEV_AREA_CODE} / ${DEV_MICRO_AREA}. Re-run db:seed-dev.`);
     }
     const ctx: Context = { mrId: mr.id, asmId: asm.id, microAreaId: microArea.id };
+    const { location, origin } = seed;
+    const layout = LAYOUT_BY_LOCATION[location];
+    const doctors = doctorsFor(location);
+    const chemists = chemistsFor(location);
 
     /* ---- Entities, pinned around the origin -------------------------------------------------------------- */
-    const pinAt = (spot: { meters: number; bearing: number }) => offsetPoint(origin, spot.meters, spot.bearing);
-    const ananyaPin = pinAt(LAYOUT.stop1Doctor);
-    const vikramPin = pinAt(LAYOUT.stop2Doctor);
-    const lakshmiPin = pinAt(LAYOUT.stop2Chemist);
-    const meeraPin = pinAt(LAYOUT.stop3Doctor);
-    const gatePin = pinAt(LAYOUT.stop4Gate);
-    const karthikPin = pinAt(LAYOUT.stop5Doctor);
-    const sunitaPin = pinAt(LAYOUT.extraDoctor);
-    const ganeshPin = pinAt(LAYOUT.extraChemist);
+    const pinAt = (spot: Spot) => offsetPoint(origin, spot.meters, spot.bearing);
+    const ananyaPin = pinAt(layout.stop1Doctor);
+    const vikramPin = pinAt(layout.stop2Doctor);
+    const lakshmiPin = pinAt(layout.stop2Chemist);
+    const meeraPin = pinAt(layout.stop3Doctor);
+    const gatePin = pinAt(layout.stop4Gate);
+    const karthikPin = pinAt(layout.stop5Doctor);
+    const sunitaPin = pinAt(layout.extraDoctor);
+    const ganeshPin = pinAt(layout.extraChemist);
 
-    const ananyaId = await upsertDoctor(client, ctx, DOCTORS.ananya, ananyaPin, null);
-    const vikramId = await upsertDoctor(client, ctx, DOCTORS.vikram, vikramPin, null);
-    const lakshmiId = await upsertChemist(client, ctx, CHEMISTS.lakshmi, lakshmiPin);
+    const ananyaId = await upsertDoctor(client, ctx, doctors.ananya, ananyaPin, null);
+    const vikramId = await upsertDoctor(client, ctx, doctors.vikram, vikramPin, null);
+    const lakshmiId = await upsertChemist(client, ctx, chemists.lakshmi, lakshmiPin);
     await ensurePrimaryLink(client, ctx, vikramId, lakshmiId);
-    const meeraId = await upsertDoctor(client, ctx, DOCTORS.meera, meeraPin, null);
-    const gateOwnerId = await upsertDoctor(client, ctx, DOCTORS.gateOwner, gatePin, null);
-    const arjunId = await upsertDoctor(client, ctx, DOCTORS.arjun, gatePin, gateOwnerId);
-    const karthikId = await upsertDoctor(client, ctx, DOCTORS.karthik, karthikPin, null);
+    const meeraId = await upsertDoctor(client, ctx, doctors.meera, meeraPin, null);
+    const gateOwnerId = await upsertDoctor(client, ctx, doctors.gateOwner, gatePin, null);
+    const arjunId = await upsertDoctor(client, ctx, doctors.arjun, gatePin, gateOwnerId);
+    const karthikId = await upsertDoctor(client, ctx, doctors.karthik, karthikPin, null);
     // Ad-Hoc picker extras: ACTIVE in the Area, never given a stop.
-    await upsertDoctor(client, ctx, DOCTORS.sunita, sunitaPin, null);
-    await upsertChemist(client, ctx, CHEMISTS.ganesh, ganeshPin);
+    const sunitaId = await upsertDoctor(client, ctx, doctors.sunita, sunitaPin, null);
+    await upsertChemist(client, ctx, chemists.ganesh, ganeshPin);
+
+    // After links: a new chemist link clears is_dispensing, so the dispensing doctor is stamped here.
+    await stampDoctorProfile(client, ananyaId, 0, true);
+    await stampDoctorProfile(client, vikramId, 0, false);
+    await stampDoctorProfile(client, meeraId, 3, false);
+    await stampDoctorProfile(client, gateOwnerId, 0, false);
+    await stampDoctorProfile(client, arjunId, 0, false);
+    await stampDoctorProfile(client, karthikId, 7, false);
+    await stampDoctorProfile(client, sunitaId, 0, false);
+    await seedVisitProducts(client);
+    await seedLaunchSurvey(client, mr.id);
 
     /* ---- Today's plan: reuse the row, drop every stop, clear the MR lifecycle ---------------------------- */
     const { id: today } = await requireOne<{ id: string }>(
@@ -399,7 +625,7 @@ export async function seedTodayRoute(client: DbClient, origin: Point = DEFAULT_O
         `UPDATE public.route_plans
          SET planned_by = $2, day_type = 'WORKDAY', status = 'PUBLISHED', published_at = now(),
              is_joint_visit_day = true, joint_visit_asm_user_id = $2,
-             route_started_at = NULL, navigation_started_at = NULL, route_ended_at = NULL, updated_at = now()
+             route_started_at = NULL, navigation_started_at = NULL, route_ended_at = NULL, eod_note = NULL, updated_at = now()
          WHERE id = $1`,
         [plan.id, asm.id],
       );
@@ -445,28 +671,29 @@ export async function seedTodayRoute(client: DbClient, origin: Point = DEFAULT_O
       planId: plan.id,
       planDate: today,
       replacedStops,
+      location,
       origin,
       stops: [
-        { sequence: 1, label: `${DOCTORS.ananya.fullName} (Front Door)`, pin: ananyaPin, meters: LAYOUT.stop1Doctor.meters },
-        { sequence: 2, label: `${DOCTORS.vikram.fullName} (Front Door)`, pin: vikramPin, meters: LAYOUT.stop2Doctor.meters },
+        { sequence: 1, label: `${doctors.ananya.fullName} (Front Door)`, pin: ananyaPin, meters: layout.stop1Doctor.meters },
+        { sequence: 2, label: `${doctors.vikram.fullName} (Front Door)`, pin: vikramPin, meters: layout.stop2Doctor.meters },
         {
           sequence: 2,
-          label: `${CHEMISTS.lakshmi.name} (linked PRIMARY chemist)`,
+          label: `${chemists.lakshmi.name} (linked PRIMARY chemist)`,
           pin: lakshmiPin,
-          meters: LAYOUT.stop2Chemist.meters,
+          meters: layout.stop2Chemist.meters,
         },
-        { sequence: 3, label: `${DOCTORS.meera.fullName} (Front Door)`, pin: meeraPin, meters: LAYOUT.stop3Doctor.meters },
+        { sequence: 3, label: `${doctors.meera.fullName} (Front Door)`, pin: meeraPin, meters: layout.stop3Doctor.meters },
         {
           sequence: 4,
-          label: `${DOCTORS.gateOwner.clinicName} Main Gate: ${DOCTORS.gateOwner.fullName} + ${DOCTORS.arjun.fullName}`,
+          label: `${doctors.gateOwner.clinicName} Main Gate: ${doctors.gateOwner.fullName} + ${doctors.arjun.fullName}`,
           pin: gatePin,
-          meters: LAYOUT.stop4Gate.meters,
+          meters: layout.stop4Gate.meters,
         },
-        { sequence: 5, label: `${DOCTORS.karthik.fullName} (Front Door)`, pin: karthikPin, meters: LAYOUT.stop5Doctor.meters },
+        { sequence: 5, label: `${doctors.karthik.fullName} (Front Door)`, pin: karthikPin, meters: layout.stop5Doctor.meters },
       ],
       extras: [
-        { label: `${DOCTORS.sunita.fullName} (Ad-Hoc doctor, not on route)`, pin: sunitaPin, meters: LAYOUT.extraDoctor.meters },
-        { label: `${CHEMISTS.ganesh.name} (Ad-Hoc chemist, not on route)`, pin: ganeshPin, meters: LAYOUT.extraChemist.meters },
+        { label: `${doctors.sunita.fullName} (Ad-Hoc doctor, not on route)`, pin: sunitaPin, meters: layout.extraDoctor.meters },
+        { label: `${chemists.ganesh.name} (Ad-Hoc chemist, not on route)`, pin: ganeshPin, meters: layout.extraChemist.meters },
       ],
     };
   } catch (err) {
@@ -484,17 +711,48 @@ const CliSchema = z.strictObject({
   lng: z.coerce.number().pipe(longitudeSchema).optional(),
 });
 
-export function parseTodayRouteArgs(argv: readonly string[]): Point {
+const SeedLocationSchema = z.enum(SEED_LOCATIONS);
+
+function readPair(latRaw: string | undefined, lngRaw: string | undefined, bothMessage: string): Point | undefined {
+  const lat = latRaw?.trim() ?? "";
+  const lng = lngRaw?.trim() ?? "";
+  if (lat.length === 0 && lng.length === 0) return undefined;
+  if (lat.length === 0 || lng.length === 0) throw new Error(bothMessage);
+  const parsed = z.object({ lat: z.coerce.number().pipe(latitudeSchema), lng: z.coerce.number().pipe(longitudeSchema) }).parse({ lat, lng });
+  return { latitude: parsed.lat, longitude: parsed.lng };
+}
+
+function readSeedLocation(env: NodeJS.ProcessEnv): SeedLocationName {
+  const raw = env.SEED_LOCATION?.trim() ?? "";
+  if (raw.length === 0) return "adakamaranahalli";
+  const parsed = SeedLocationSchema.safeParse(raw.toLowerCase());
+  if (!parsed.success) throw new Error('SEED_LOCATION must be "adakamaranahalli" or "gandhibazaar".');
+  return parsed.data;
+}
+
+/**
+ * Anchor for this run. `SEED_LOCATION` picks the spacing and the street addresses (default home ring).
+ * `SEED_LAT` / `SEED_LNG` (or legacy `SEED_ANCHOR_LAT` / `SEED_ANCHOR_LNG`) override that preset's origin.
+ * `--lat` / `--lng` win over env.
+ */
+export function resolveTodayRouteSeed(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): TodayRouteSeed {
+  const location = readSeedLocation(env);
+  const presetOrigin = location === "gandhibazaar" ? GANDHI_BAZAAR_ORIGIN : ADAKAMARANAHALLI_ORIGIN;
   const { values } = parseArgs({
     args: [...argv],
     strict: true,
     options: { lat: { type: "string" }, lng: { type: "string" } },
   });
-  const parsed = CliSchema.parse(values);
-  if ((parsed.lat === undefined) !== (parsed.lng === undefined)) throw new Error("Pass both --lat and --lng, or neither.");
-  return parsed.lat !== undefined && parsed.lng !== undefined
-    ? { latitude: parsed.lat, longitude: parsed.lng }
-    : { ...DEFAULT_ORIGIN };
+  const flags = CliSchema.parse(values);
+  if ((flags.lat === undefined) !== (flags.lng === undefined)) throw new Error("Pass both --lat and --lng, or neither.");
+  const cli = flags.lat !== undefined && flags.lng !== undefined ? { latitude: flags.lat, longitude: flags.lng } : undefined;
+  const fromSeedLatLng = readPair(env.SEED_LAT, env.SEED_LNG, "Set both SEED_LAT and SEED_LNG, or neither.");
+  const fromLegacyAnchor = readPair(
+    env.SEED_ANCHOR_LAT,
+    env.SEED_ANCHOR_LNG,
+    "Set both SEED_ANCHOR_LAT and SEED_ANCHOR_LNG, or neither.",
+  );
+  return { location, origin: cli ?? fromSeedLatLng ?? fromLegacyAnchor ?? { ...presetOrigin } };
 }
 
 function printSummary(result: TodayRouteResult): void {
@@ -504,7 +762,7 @@ function printSummary(result: TodayRouteResult): void {
     "",
     `Today's route ${result.planId} for ${result.planDate} IST: PUBLISHED, WORKDAY, Joint Visit Day.`,
     result.replacedStops > 0 ? `Replaced ${result.replacedStops} existing stop(s) and cleared Start / End Route.` : "Created fresh.",
-    `Origin: ${fmt(result.origin)}`,
+    `Anchor: ${result.location} ${fmt(result.origin)}`,
     "",
   ];
   for (const stop of result.stops) {
@@ -514,13 +772,20 @@ function printSummary(result: TodayRouteResult): void {
   for (const extra of result.extras) {
     lines.push(`  Extra   ${String(extra.meters).padStart(3)} m  ${fmt(extra.pin)}  ${extra.label}`);
   }
-  lines.push("", "On the phone: pull to refresh Home (forces the morning prefetch), then open the Live Route.", "");
+  lines.push(
+    "",
+    "Visit forms: Dr. Ananya Sharma is Visit 1 of 9 and a dispensing doctor.",
+    "Dr. Meera Nair is Visit 4 of 9. Dr. Karthik Shetty is Visit 8 of 9 with no WhatsApp number.",
+    "6 active products. Dravya-ImmunoKids Launch is open from 7 days ago through 30 days ahead.",
+    "On the phone: pull to refresh Home (forces the morning prefetch), then open the Live Route.",
+    "",
+  );
   process.stdout.write(lines.join("\n"));
 }
 
 async function main(): Promise<void> {
   assertNotProduction();
-  const origin = parseTodayRouteArgs(process.argv.slice(2).filter((arg) => arg !== "--"));
+  const seed = resolveTodayRouteSeed(process.argv.slice(2).filter((arg) => arg !== "--"));
 
   const url = process.env.MIGRATION_DATABASE_URL;
   if (!url) throw new Error("MIGRATION_DATABASE_URL is not set.");
@@ -535,7 +800,7 @@ async function main(): Promise<void> {
       },
       release: () => undefined,
     };
-    printSummary(await seedTodayRoute(client, origin));
+    printSummary(await seedTodayRoute(client, seed));
   } finally {
     await pgClient.end();
   }

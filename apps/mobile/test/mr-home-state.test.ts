@@ -216,6 +216,8 @@ describe("header helpers", () => {
     assert.equal(resolveSyncPill(3, true).tone, "warning");
     assert.equal(resolveSyncPill(3, false).label, "Offline");
     assert.equal(resolveSyncPill(0, false).tone, "slate");
+    assert.equal(resolveSyncPill(0, true, 1).label, "Sync failed");
+    assert.equal(resolveSyncPill(0, true, 2).label, "Sync failed · 2");
   });
 
   it("territory pill: benched, area with micro-areas, zone for ASM", () => {

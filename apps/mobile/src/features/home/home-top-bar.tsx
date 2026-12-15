@@ -11,6 +11,8 @@ import { resolveHeaderSync } from "./header-sync";
 
 type HomeTopBarProps = {
   pending: number;
+  failed?: number;
+  failedCode?: string | null;
   isOnline: boolean | null;
   unread: number;
   refreshing: boolean;
@@ -18,10 +20,10 @@ type HomeTopBarProps = {
 };
 
 /** Logo + wordmark on the left; single-line sync pill (opens the sync sheet) and the notification bell on the right. */
-export function HomeTopBar({ pending, isOnline, unread, refreshing, onRefreshNow }: HomeTopBarProps) {
+export function HomeTopBar({ pending, failed = 0, failedCode = null, isOnline, unread, refreshing, onRefreshNow }: HomeTopBarProps) {
   const router = useRouter();
   const [syncOpen, setSyncOpen] = useState(false);
-  const sync = resolveHeaderSync(pending, isOnline);
+  const sync = resolveHeaderSync(pending, isOnline, failed, failedCode);
   const tone = colors.status[sync.tone];
 
   return (

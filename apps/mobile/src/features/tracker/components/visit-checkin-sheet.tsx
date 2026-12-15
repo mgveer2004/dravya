@@ -1,62 +1,86 @@
-import Ionicons from "@expo/vector-icons/Ionicons";
-import type { ReactNode } from "react";
-import { StyleSheet, Text, View } from "react-native";
-import { colors, radii, spacing, typography } from "../../../theme/tokens";
+import type { ChemistAuditExecution, DoctorVisitExecution } from "@dravya/shared";
+import { ChemistAuditForm } from "../../visits/components/ChemistAuditForm";
+import { DoctorVisitForm } from "../../visits/components/DoctorVisitForm";
+import type { VisitSheetChrome } from "../../visits/components/visit-form-ui";
 import type { PassedSniperRun } from "../submit-visit";
 import type { HubRow } from "../view-models";
-import { SniperSubmitPanel } from "./sniper-submit-panel";
+
+type LinkedDoctor = { id: string; name: string };
 
 type Props = {
   row: HubRow;
-  facility: string | null;
-  /** Visit questionnaire / Shelf Stock Check (Step 4.5). */
-  form?: ReactNode;
-  onCommit: (run: PassedSniperRun) => Promise<void>;
+  routePlanId: string;
+  subjectId: string | null;
+  arrivedAtMs: number | null;
+  watermarkDistanceM: number | null;
+  jointVisit: boolean;
+  isLinkedChemist: boolean;
+  stopDoctors: readonly LinkedDoctor[];
+  onCommitDoctor: (run: PassedSniperRun, payload: DoctorVisitExecution) => Promise<void>;
+  onCommitChemist: (run: PassedSniperRun, payload: ChemistAuditExecution) => Promise<void>;
   onBusyChange: (busy: boolean) => void;
+  onChromeChange?: (chrome: VisitSheetChrome) => void;
   onDone: () => void;
 };
 
-/** Log Visit page of the Modal Hub: the entity, its form, and the Sniper Ping submit that commits ON_SITE / SUBMITTED_VIA_WATERMARK. */
-export function VisitCheckInSheet({ row, facility, form, onCommit, onBusyChange, onDone }: Props) {
-  return (
-    <View style={styles.wrapper}>
-      <View style={styles.entity}>
-        <Ionicons name={row.isChemist ? "storefront-outline" : "medkit-outline"} size={20} color={colors.field.primary} />
-        <View style={styles.entityText}>
-          <Text style={styles.name} numberOfLines={2}>
-            {row.name}
-          </Text>
-          <Text style={styles.detail} numberOfLines={2}>
-            {facility ? `${row.typeLabel} · ${facility}` : row.typeLabel}
-          </Text>
-        </View>
-      </View>
-      {form ?? (
-        <View style={styles.form}>
-          <Text style={styles.formTitle}>Confirm your on-site visit check-in</Text>
-          <Text style={styles.formText}>Your doorstep location is checked once more before the visit is saved.</Text>
-        </View>
-      )}
-      <SniperSubmitPanel
-        pinId={row.pinId}
+/**
+ * Log Visit page of the Modal Hub. The doctor form and the chemist audit each own their draft, validation,
+ * scroll body, sticky footer, and Sniper Ping. `row.entityId` is the route-plan target id the draft is saved under.
+ */
+export function VisitCheckInSheet({
+  row,
+  routePlanId,
+  subjectId,
+  arrivedAtMs,
+  watermarkDistanceM,
+  jointVisit,
+  isLinkedChemist,
+  stopDoctors,
+  onCommitDoctor,
+  onCommitChemist,
+  onBusyChange,
+  onChromeChange,
+  onDone,
+}: Props) {
+  const resolvedWatermarkM = watermarkDistanceM ?? row.watermarkDistanceM;
+
+  if (row.isChemist) {
+    return (
+      <ChemistAuditForm
+        key={row.entityId}
+        routePlanId={routePlanId}
         entityId={row.entityId}
-        purpose="VISIT"
-        submitLabel="Confirm & Submit Visit"
-        onPassed={onCommit}
+        subjectId={subjectId}
+        chemistName={row.name}
+        pinId={row.pinId}
+        arrivedAtMs={arrivedAtMs}
+        watermarkDistanceM={resolvedWatermarkM}
+        jointVisit={jointVisit}
+        isLinkedChemist={isLinkedChemist}
+        stopDoctors={stopDoctors}
+        onCommit={onCommitChemist}
         onBusyChange={onBusyChange}
+        onChromeChange={onChromeChange}
         onDone={onDone}
       />
-    </View>
+    );
+  }
+  return (
+    <DoctorVisitForm
+      key={row.entityId}
+      routePlanId={routePlanId}
+      entityId={row.entityId}
+      subjectId={subjectId}
+      doctorName={row.name}
+      clinicName={row.facility}
+      arrivedAtMs={arrivedAtMs}
+      watermarkDistanceM={resolvedWatermarkM}
+      jointVisit={jointVisit}
+      pinId={row.pinId}
+      onCommit={onCommitDoctor}
+      onBusyChange={onBusyChange}
+      onChromeChange={onChromeChange}
+      onDone={onDone}
+    />
   );
 }
-
-const styles = StyleSheet.create({
-  wrapper: { gap: spacing.md },
-  entity: { flexDirection: "row", alignItems: "flex-start", gap: spacing.sm },
-  entityText: { flex: 1, minWidth: 0, gap: 2 },
-  name: { ...typography.heading, color: colors.text },
-  detail: { ...typography.caption, color: colors.textSecondary },
-  form: { gap: spacing.xxs, padding: spacing.md, borderRadius: radii.md, backgroundColor: colors.field.control, borderWidth: 1, borderColor: colors.field.controlBorder },
-  formTitle: { ...typography.cardTitle, color: colors.text },
-  formText: { ...typography.body, color: colors.textSecondary },
-});

@@ -25,9 +25,10 @@ export function useRefreshNow() {
       }
       setRefreshing(true);
       try {
-        if (opts.pending > 0) {
-          const flush = await flusher.flushNow().catch(() => null);
-          if (!flush || flush.stopReason !== "DRAINED") toast.show("Couldn't finish syncing. Will retry automatically.", "warning");
+        // Always flush: FAILED ROUTE_NOT_STARTED rows are not pending, and Refresh Now is what puts them back on the queue.
+        const flush = await flusher.flushNow().catch(() => null);
+        if (!flush || (flush.stopReason !== "DRAINED" && flush.stopReason !== "BATCH_LIMIT")) {
+          toast.show("Couldn't finish syncing. Will retry automatically.", "warning");
         }
         const outcomes = await Promise.allSettled([actions.refreshBootstrap(), prefetch.refresh(), kpi.refetch(), notifications.refetch(), territory.refetch()]);
         if (outcomes[1].status === "rejected") toast.show("Couldn't refresh today's route. Try again in a moment.", "warning");

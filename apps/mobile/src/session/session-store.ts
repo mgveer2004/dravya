@@ -16,6 +16,10 @@ export type SessionState = {
   blockedWebRole: boolean;
   banner: LoginBanner | null;
   pendingOutboxCount: number;
+  /** Rows the server rejected for good (VALIDATION_FAILED and other non-retryable codes). These are not "pending". */
+  failedOutboxCount: number;
+  /** `last_error` of the newest failed row, so the sync pill can name VALIDATION_FAILED instead of saying Synced. */
+  failedOutboxCode: string | null;
 };
 
 export const INITIAL_SESSION_STATE: SessionState = {
@@ -29,6 +33,8 @@ export const INITIAL_SESSION_STATE: SessionState = {
   blockedWebRole: false,
   banner: null,
   pendingOutboxCount: 0,
+  failedOutboxCount: 0,
+  failedOutboxCode: null,
 };
 
 export const SIGNED_OUT_STATE: SessionState = { ...INITIAL_SESSION_STATE, phase: "unauthenticated" };

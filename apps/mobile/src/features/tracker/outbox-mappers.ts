@@ -1,5 +1,12 @@
-import type { ChemistAuditExecution, DevicePlatform, DidNotMeetDetails, DoctorVisitExecution } from "@dravya/shared";
-import type { EnqueueableItem, NewOutboxItem, VisitExecutionAttachment } from "../../storage/outbox";
+import type {
+  ChemistAuditExecution,
+  DevicePlatform,
+  DidNotMeetDetails,
+  DoctorVisitExecution,
+  RouteStartPayload,
+  VisitSubmissionPayload,
+} from "@dravya/shared";
+import type { NewOutboxItem } from "../../storage/outbox";
 import { projectElapsedMs } from "./clock";
 import { isValidFix } from "./geo";
 import type { SniperEvaluation } from "./sniper";
@@ -86,6 +93,26 @@ export function trackerEventToOutboxItem(event: TrackerEvent): NewOutboxItem | n
   }
 }
 
+/** ROUTE_START committed in the same transaction as the tracker flipping to TRACKING. */
+export function routeStartToOutboxItem(input: {
+  routePlanId: string;
+  startedAtMs: number;
+  platform: DevicePlatform;
+  fix: LocationPing | null;
+}): NewOutboxItem {
+  const startedAt = iso(input.startedAtMs);
+  const fix = input.fix && !input.fix.mocked && isValidFix(input.fix) ? input.fix : null;
+  const payload: RouteStartPayload = {
+    route_plan_id: input.routePlanId,
+    started_at: startedAt,
+    platform: input.platform,
+    ...(fix
+      ? { start_fix: { latitude: fix.lat, longitude: fix.lng, accuracy_meters: Math.min(PAYLOAD_METERS_MAX, fix.accuracyM) } }
+      : {}),
+  };
+  return { event_type: "ROUTE_START", occurred_at: startedAt, payload };
+}
+
 export type VisitSubmissionInput = {
   state: TrackerState;
   entityId: string;
@@ -102,60 +129,51 @@ export type VisitSubmissionInput = {
   now: ClockTick;
 };
 
-function executionOf(input: VisitSubmissionInput): VisitExecutionAttachment | undefined {
-  const execution: VisitExecutionAttachment = {};
-  if (input.doctorVisitExecution) execution.doctorVisitExecution = input.doctorVisitExecution;
-  if (input.chemistAuditExecution) execution.chemistAuditExecution = input.chemistAuditExecution;
-  if (input.didNotMeetDetails) execution.didNotMeetDetails = input.didNotMeetDetails;
-  return Object.keys(execution).length === 0 ? undefined : execution;
-}
-
 /**
  * The VISIT_SUBMISSION row committed together with a passed submit. Accuracy and distance are sent unrounded so the
  * server applies the 20m / 50m bars to exactly the numbers the device evaluated.
+ * Step 4.5 forms sit on the payload itself. A legacy submit omits all three.
  */
-export function visitSubmissionToOutboxItem(input: VisitSubmissionInput): EnqueueableItem {
+export function visitSubmissionToOutboxItem(input: VisitSubmissionInput): NewOutboxItem {
   const { state, entityId, outcome, evaluation, fix, now } = input;
   const arrivedAt = state.stops.find((stop) => stop.entities.some((entity) => entity.entityId === entityId))?.arrivedAt ?? null;
   const sniper = fix && !fix.mocked && isValidFix(fix) ? fix : null;
   const watermark = evaluation.mode === "SUBMITTED_VIA_WATERMARK" ? evaluation.watermark : null;
   const onSiteSec = arrivedAt ? Math.round((projectElapsedMs(state.clock, now.monotonicMs) - arrivedAt.elapsedMs) / 1000) : null;
 
-  const execution = executionOf(input);
-  return {
-    event_type: "VISIT_SUBMISSION",
-    occurred_at: iso(now.timestampMs),
-    ...(execution ? { execution } : {}),
-    payload: {
-      route_stop_target_id: entityId,
-      status: outcome,
-      met: outcome !== "DID_NOT_MEET",
-      ...(outcome === "DID_NOT_MEET" ? { did_not_meet_reason: (input.didNotMeetReason ?? "").trim() } : {}),
-      ...(arrivedAt ? { arrived_at: iso(arrivedAt.wallMs) } : {}),
-      ...(onSiteSec !== null ? { time_on_site_seconds: Math.min(TIME_ON_SITE_MAX_SEC, Math.max(0, onSiteSec)) } : {}),
-      ...(sniper
-        ? {
-            sniper_fix: {
-              latitude: sniper.lat,
-              longitude: sniper.lng,
-              accuracy_meters: Math.min(PAYLOAD_METERS_MAX, sniper.accuracyM),
-              ...(evaluation.distanceM !== null ? { distance_meters: Math.min(PAYLOAD_METERS_MAX, evaluation.distanceM) } : {}),
-            },
-          }
-        : {}),
-      ...(watermark
-        ? {
-            watermark_fix: {
-              latitude: watermark.lat,
-              longitude: watermark.lng,
-              accuracy_meters: watermark.accuracyM,
-              captured_at: iso(watermark.capturedAtMs),
-            },
-          }
-        : {}),
-      answers: [],
-    },
+  const payload: VisitSubmissionPayload = {
+    route_stop_target_id: entityId,
+    status: outcome,
+    met: outcome !== "DID_NOT_MEET",
+    ...(outcome === "DID_NOT_MEET" ? { did_not_meet_reason: (input.didNotMeetReason ?? "").trim() } : {}),
+    ...(arrivedAt ? { arrived_at: iso(arrivedAt.wallMs) } : {}),
+    ...(onSiteSec !== null ? { time_on_site_seconds: Math.min(TIME_ON_SITE_MAX_SEC, Math.max(0, onSiteSec)) } : {}),
+    ...(sniper
+      ? {
+          sniper_fix: {
+            latitude: sniper.lat,
+            longitude: sniper.lng,
+            accuracy_meters: Math.min(PAYLOAD_METERS_MAX, sniper.accuracyM),
+            ...(evaluation.distanceM !== null ? { distance_meters: Math.min(PAYLOAD_METERS_MAX, evaluation.distanceM) } : {}),
+          },
+        }
+      : {}),
+    ...(watermark
+      ? {
+          watermark_fix: {
+            latitude: watermark.lat,
+            longitude: watermark.lng,
+            accuracy_meters: watermark.accuracyM,
+            captured_at: iso(watermark.capturedAtMs),
+          },
+        }
+      : {}),
+    answers: [],
+    ...(input.doctorVisitExecution ? { doctorVisitExecution: input.doctorVisitExecution } : {}),
+    ...(input.chemistAuditExecution ? { chemistAuditExecution: input.chemistAuditExecution } : {}),
+    ...(input.didNotMeetDetails ? { didNotMeetDetails: input.didNotMeetDetails } : {}),
   };
+  return { event_type: "VISIT_SUBMISSION", occurred_at: iso(now.timestampMs), payload };
 }
 
 export type HeartbeatReading = {

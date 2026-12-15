@@ -1,5 +1,6 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { useRouter } from "expo-router";
+import { useState } from "react";
 import { FlatList, Pressable, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { Button } from "../../components/button";
@@ -10,6 +11,7 @@ import { useStartNavigation } from "../../features/tracker/use-start-navigation"
 import { useTodayRoutePlan } from "../../features/tracker/use-today-route-plan";
 import { useTrackerView } from "../../features/tracker/use-tracker-snapshot";
 import { routeTrackingStatus } from "../../features/tracker/view-models";
+import { routeStatusLabel } from "../../home/mr-home-state";
 import { useMrHome } from "../../home/use-mr-home";
 import { colors, spacing, touchTarget, typography } from "../../theme/tokens";
 import { formatIstDateLabel, formatIstTime } from "../../utils/ist-date";
@@ -27,6 +29,16 @@ export default function RoutePreview() {
   const summaryMode = (home.kind === "ROUTE" && home.status === "COMPLETED") || trackingStatus === "ENDED";
   const canNavigate = home.kind === "ROUTE" && !summaryMode && plan !== null && tracker.hydrated;
   const fetchedAt = prefetch.result?.fetchedAt ?? null;
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
+  const toggleRow = (rowId: string) => {
+    setExpanded((current) => {
+      const next = new Set(current);
+      if (next.has(rowId)) next.delete(rowId);
+      else next.add(rowId);
+      return next;
+    });
+  };
+  const routeLabel = home.kind === "ROUTE" ? routeStatusLabel(home.status) : "PLANNED";
 
   return (
     <SafeAreaView style={styles.safe} edges={["top", "left", "right"]}>
@@ -49,7 +61,8 @@ export default function RoutePreview() {
       ) : (
         <FlatList
           data={home.stops}
-          keyExtractor={(stop) => stop.stopId}
+          extraData={expanded}
+          keyExtractor={(stop) => stop.rowId}
           contentContainerStyle={styles.list}
           ListHeaderComponent={
             <View style={styles.header}>
@@ -61,8 +74,8 @@ export default function RoutePreview() {
                   <Text style={styles.routeDate}>{formatIstDateLabel(home.istDate)}</Text>
                 </View>
                 <Badge
-                  label={home.status === "IN_PROGRESS" ? "IN PROGRESS" : home.status}
-                  tone={home.status === "COMPLETED" ? "success" : home.status === "IN_PROGRESS" ? "warning" : "info"}
+                  label={routeLabel}
+                  tone={routeLabel === "COMPLETED" ? "success" : routeLabel === "ACTIVE" ? "warning" : "info"}
                 />
               </View>
               <ProgressBar progress={home.progress} label={`${home.completedStops} of ${home.totalStops} stops completed`} />
@@ -77,7 +90,9 @@ export default function RoutePreview() {
               {fetchedAt ? <Text style={styles.note}>Offline bundle downloaded at {formatIstTime(fetchedAt)}</Text> : null}
             </View>
           }
-          renderItem={({ item }) => <StopRow stop={item} />}
+          renderItem={({ item }) => (
+            <StopRow stop={item} expanded={expanded.has(item.rowId)} onToggle={item.linkedChemists.length > 0 ? () => toggleRow(item.rowId) : undefined} />
+          )}
           ItemSeparatorComponent={() => <View style={styles.separator} />}
         />
       )}

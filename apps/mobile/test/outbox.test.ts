@@ -6,6 +6,7 @@ import { getUserVersion, MIGRATIONS, runMigrations } from "../src/storage/databa
 import {
   calculateSyncJitterMs,
   enqueueOutboxItem,
+  getOutboxCounts,
   getPendingOutboxCount,
   markOutboxInFlight,
   markOutboxResult,
@@ -132,6 +133,10 @@ describe("outbox priority ordering and batch cap", () => {
     assert.equal(byId[c]?.sync_status, "FAILED");
     assert.equal(byId[a]?.attempt_count, 1);
     assert.equal(await getPendingOutboxCount(db), 1);
+    const counts = await getOutboxCounts(db);
+    assert.equal(counts.pending, 1);
+    assert.equal(counts.failed, 1);
+    assert.equal(counts.failedCode, "VALIDATION_FAILED");
     assert.equal((await peekOutboxBatch(db, 100, now)).length, 0, "the retry is not due yet");
   });
 

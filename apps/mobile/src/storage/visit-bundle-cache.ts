@@ -12,8 +12,9 @@ import { inTransaction, type SqlDatabase } from "./sql";
 
 /**
  * Step 4.5 read caches (migration v5): the morning bundle's catalog, launch surveys, and per-doctor form metadata.
- * Rebuildable. A later prefetch keeps a locally higher `completed_visit_stage` and any chemist already surveyed
- * offline, so a refresh cannot undo a visit that has not reached the server yet.
+ * Rebuildable. `completed_visit_stage` stays at MAX(local, server) only while a VISIT_SUBMISSION for that doctor
+ * is still unflushed (PENDING or IN_FLIGHT). Otherwise the server stage replaces the local one, so a quarantine
+ * or an admin re-seed can roll the phone back. Offline launch-survey completions are still unioned.
  */
 
 const flag = (value: boolean) => (value ? 1 : 0);
@@ -25,6 +26,91 @@ function parseIdList(json: string): string[] {
   } catch {
     return [];
   }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function readJson(text: string): unknown {
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return null;
+  }
+}
+
+function rememberDoctor(index: Map<string, string>, targetId: unknown, doctorId: unknown, targetType: unknown): void {
+  if (targetType === "CHEMIST") return;
+  if (typeof targetId !== "string" || typeof doctorId !== "string") return;
+  index.set(targetId, doctorId);
+}
+
+function indexRoutePlans(payload: unknown, index: Map<string, string>): void {
+  if (!isRecord(payload) || !Array.isArray(payload.route_plans)) return;
+  for (const plan of payload.route_plans) {
+    if (!isRecord(plan) || !Array.isArray(plan.stops)) continue;
+    for (const stop of plan.stops) {
+      if (!isRecord(stop) || !Array.isArray(stop.targets)) continue;
+      for (const target of stop.targets) {
+        if (!isRecord(target)) continue;
+        rememberDoctor(index, target.id, target.doctor_id, target.target_type);
+      }
+    }
+  }
+}
+
+function indexTracker(state: unknown, index: Map<string, string>): void {
+  if (!isRecord(state) || !Array.isArray(state.stops)) return;
+  for (const stop of state.stops) {
+    if (!isRecord(stop) || !Array.isArray(stop.entities)) continue;
+    for (const entity of stop.entities) {
+      if (!isRecord(entity)) continue;
+      rememberDoctor(index, entity.entityId, entity.subjectId, entity.targetType);
+    }
+  }
+}
+
+function indexAdHoc(payload: unknown, index: Map<string, string>): void {
+  if (!isRecord(payload) || !Array.isArray(payload.targets)) return;
+  for (const target of payload.targets) {
+    if (!isRecord(target)) continue;
+    rememberDoctor(index, target.route_stop_target_id, target.doctor_id, target.target_type);
+  }
+}
+
+/** route_stop_target_id → doctor_id from the morning cache, ad-hoc stops, and the live tracker. */
+async function targetDoctorIndex(db: SqlDatabase): Promise<Map<string, string>> {
+  const index = new Map<string, string>();
+  const plans = await db.getAllAsync<{ payload_json: string }>("SELECT payload_json FROM cached_morning_prefetch", []);
+  for (const row of plans) indexRoutePlans(readJson(row.payload_json), index);
+  const adHoc = await db.getAllAsync<{ payload_json: string }>(
+    "SELECT payload_json FROM local_outbox_queue WHERE event_type = 'AD_HOC_STOP_ADDED'",
+    [],
+  );
+  for (const row of adHoc) indexAdHoc(readJson(row.payload_json), index);
+  const trackers = await db.getAllAsync<{ state_json: string }>("SELECT state_json FROM tracker_state", []);
+  for (const row of trackers) indexTracker(readJson(row.state_json), index);
+  return index;
+}
+
+/** Doctors with a VISIT_SUBMISSION the server has not accepted yet. */
+async function doctorsWithUnflushedVisits(db: SqlDatabase): Promise<Set<string>> {
+  const visits = await db.getAllAsync<{ payload_json: string }>(
+    `SELECT payload_json FROM local_outbox_queue
+     WHERE event_type = 'VISIT_SUBMISSION' AND sync_status IN ('PENDING', 'IN_FLIGHT')`,
+    [],
+  );
+  if (visits.length === 0) return new Set();
+  const index = await targetDoctorIndex(db);
+  const doctors = new Set<string>();
+  for (const visit of visits) {
+    const payload = readJson(visit.payload_json);
+    const targetId = isRecord(payload) && typeof payload.route_stop_target_id === "string" ? payload.route_stop_target_id : "";
+    const doctorId = index.get(targetId);
+    if (doctorId) doctors.add(doctorId);
+  }
+  return doctors;
 }
 
 /** Server ids first, then local-only ids that the server has not acknowledged yet. */
@@ -42,6 +128,7 @@ function unionIds(server: readonly string[], local: readonly string[]): string[]
 
 export async function saveVisitBundle(db: SqlDatabase, bundle: MorningBundleResponse): Promise<void> {
   const valid = MorningBundleResponseSchema.parse(bundle);
+  const preserveStageFor = await doctorsWithUnflushedVisits(db);
   const existingSurveys = await db.getAllAsync<{ id: string; completed_chemist_ids_json: string }>(
     "SELECT id, completed_chemist_ids_json FROM launch_surveys",
     [],
@@ -78,14 +165,18 @@ export async function saveVisitBundle(db: SqlDatabase, bundle: MorningBundleResp
     }
 
     for (const [doctorId, meta] of Object.entries(valid.doctors)) {
+      const preserve = preserveStageFor.has(doctorId) ? 1 : 0;
       await db.runAsync(
         `INSERT INTO doctor_execution_meta (doctor_id, completed_visit_stage, is_dispensing_doctor, has_whatsapp_number)
          VALUES (?, ?, ?, ?)
          ON CONFLICT (doctor_id) DO UPDATE SET
-           completed_visit_stage = MAX(doctor_execution_meta.completed_visit_stage, excluded.completed_visit_stage),
+           completed_visit_stage = CASE
+             WHEN ? = 1 THEN MAX(doctor_execution_meta.completed_visit_stage, excluded.completed_visit_stage)
+             ELSE excluded.completed_visit_stage
+           END,
            is_dispensing_doctor = excluded.is_dispensing_doctor,
            has_whatsapp_number = excluded.has_whatsapp_number`,
-        [doctorId, meta.completedVisitStage, flag(meta.isDispensingDoctor), flag(meta.hasWhatsappNumber)],
+        [doctorId, meta.completedVisitStage, flag(meta.isDispensingDoctor), flag(meta.hasWhatsappNumber), preserve],
       );
     }
   });

@@ -1,12 +1,15 @@
 import { z } from "zod";
+import { ChemistAuditExecutionSchema } from "./chemist-audit.ts";
 import {
   DeviationStatusSchema,
+  DevicePlatformSchema,
   JointVisitStatusSchema,
   StopOriginSchema,
   TargetTypeSchema,
 } from "./enums.ts";
 import { CursorPaginationQuerySchema } from "./pagination.ts";
 import { ROUTE_LIST_MAX_RANGE_DAYS, ROUTE_MAX_TARGETS_PER_STOP } from "./routes.ts";
+import { DidNotMeetDetailsSchema, DoctorVisitExecutionSchema } from "./visit-execution.ts";
 
 /** Step 4.5 execution forms (doctor visit, Did Not Meet details, chemist audit) are part of the visit contract. */
 export * from "./chemist-audit.ts";
@@ -177,6 +180,8 @@ export type PobLineInput = z.output<typeof PobLineInputSchema>;
  *   Sniper Ping); no questionnaire answers.
  * - `stock_checks` (optional Section B) is accepted on a met visit and on DID_NOT_MEET alike.
  * - Section A "Did not get answer": all 5 of 5 unanswered is rejected (ALL_QUESTIONS_UNANSWERED).
+ * - Optional Step 4.5 forms: `doctorVisitExecution`, `chemistAuditExecution`, `didNotMeetDetails`. A legacy
+ *   payload that omits all three stays valid.
  */
 export const VisitSubmissionPayloadSchema = z
   .strictObject({
@@ -195,6 +200,12 @@ export const VisitSubmissionPayloadSchema = z
     general_note: z.string().trim().min(1).max(2000).optional(),
     pob_lines: z.array(PobLineInputSchema).max(50).optional(),
     stock_checks: z.array(StockCheckInputSchema).max(STOCK_CHECKS_MAX_PER_VISIT).optional(),
+    /** Met doctor form. Omitted on legacy visits and on chemist / Did Not Meet submits. */
+    doctorVisitExecution: DoctorVisitExecutionSchema.optional(),
+    /** Met chemist audit. Omitted on legacy visits and on doctor / Did Not Meet submits. */
+    chemistAuditExecution: ChemistAuditExecutionSchema.optional(),
+    /** Did Not Meet details. Omitted on legacy visits and on met submits. */
+    didNotMeetDetails: DidNotMeetDetailsSchema.optional(),
   })
   .refine((v) => (v.status === "DID_NOT_MEET" ? v.met === false : v.met === true), {
     path: ["met"],
@@ -466,6 +477,20 @@ export const RouteEndedPayloadSchema = z.strictObject({
   eod_note: EodNoteSchema,
 });
 export type RouteEndedPayload = z.output<typeof RouteEndedPayloadSchema>;
+
+/**
+ * ROUTE_START sync payload: the offline twin of POST /api/routes/:id/start.
+ * `started_at` is the device Start Route time. `start_fix` is the GPS reading captured with that tap when the
+ * OS already has one; a cold GPS fix is omitted rather than invented. A replay against a route that is already
+ * started is success.
+ */
+export const RouteStartPayloadSchema = z.strictObject({
+  route_plan_id: z.uuid(),
+  started_at: IsoInstantSchema,
+  platform: DevicePlatformSchema,
+  start_fix: GpsFixSchema.optional(),
+});
+export type RouteStartPayload = z.output<typeof RouteStartPayloadSchema>;
 
 /** End-of-day counts over every target of the route (each target has exactly one closing outcome). */
 export const EndRouteSummarySchema = z.strictObject({

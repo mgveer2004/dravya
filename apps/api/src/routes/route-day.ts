@@ -5,8 +5,8 @@ import { autoDivertOpenTargets } from "./field-closing.ts";
 import { lockKey } from "./territory-common.ts";
 
 /**
- * The MR's day-of-route writes shared by REST (POST /api/routes/:id/ad-hoc-stops, POST /api/routes/:id/end) and
- * the offline sync batch (AD_HOC_STOP_ADDED, ROUTE_ENDED). Both run inside a caller-owned `withSession`
+ * The MR's day-of-route writes shared by REST (POST /api/routes/:id/start, ad-hoc stops, end) and the offline
+ * sync batch (ROUTE_START, AD_HOC_STOP_ADDED, ROUTE_ENDED). Both run inside a caller-owned `withSession`
  * transaction; each caller maps a RouteDayError code to its own HTTP / sync rejection.
  */
 
@@ -14,6 +14,8 @@ export type RouteDayErrorCode =
   | "ROUTE_NOT_FOUND"
   | "ROUTE_NOT_STARTED"
   | "ROUTE_ALREADY_ENDED"
+  | "ROUTE_NOT_WORKDAY"
+  | "ROUTE_TERRITORY_CHANGED"
   | "NAVIGATION_NOT_TODAY"
   | "OCCURRED_AT_IN_FUTURE"
   | "CLIENT_UUID_CONFLICT"
@@ -22,13 +24,19 @@ export type RouteDayErrorCode =
 
 export class RouteDayError extends Error {
   readonly code: RouteDayErrorCode;
+  /** Optional sentence returned to the MR on the REST path. The sync batch keeps the machine code only. */
+  readonly clientMessage?: string;
 
-  constructor(code: RouteDayErrorCode) {
+  constructor(code: RouteDayErrorCode, clientMessage?: string) {
     super(code);
     this.name = "RouteDayError";
     this.code = code;
+    this.clientMessage = clientMessage;
   }
 }
+
+const TERRITORY_CHANGED_MESSAGE =
+  "One or more planned doctors/chemists are no longer active in your assigned territory. Please ask your ASM to update the route.";
 
 /* -------------------------------------------------------------------------- */
 /* End Route                                                                  */
@@ -121,6 +129,147 @@ export async function endRouteSummary(client: DbClient, routePlanId: string): Pr
     [routePlanId],
   );
   return rows[0]!;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Start Route                                                                */
+/* -------------------------------------------------------------------------- */
+
+export type StartRouteResult = {
+  /** True only for the call that stamped `route_started_at`. A replay of an already-started route is false. */
+  started: boolean;
+};
+
+/**
+ * Start Route. Stamps `route_started_at` / `navigation_started_at` once and freezes the Layer-1 question
+ * snapshot for every planned target. A route that is already started returns `{ started: false }` and does
+ * not rewrite the stamps, so a replayed ROUTE_START (or a second tap) is success. `startedAt` is the device
+ * clock, clamped so it is never in the future; omitted means the server clock (REST Start Navigation).
+ */
+export async function startRouteForMr(
+  client: DbClient,
+  input: { mrUserId: string; routePlanId: string; startedAt?: string | undefined },
+): Promise<StartRouteResult> {
+  const { rows } = await client.query<{
+    plan_date: string;
+    day_type: string;
+    route_started_at: Date | null;
+    ist_today: string;
+    now_ms: string;
+  }>(
+    // No FOR UPDATE: a leave day or a future plan is visible to the MR but not updatable, and SELECT FOR
+    // UPDATE would hide it. The stamp UPDATE below takes the row lock once the plan is actually startable.
+    `SELECT p.plan_date::text AS plan_date, p.day_type::text AS day_type, p.route_started_at,
+            to_char((now() AT TIME ZONE 'Asia/Kolkata')::date, 'YYYY-MM-DD') AS ist_today,
+            (extract(epoch FROM now()) * 1000)::bigint::text AS now_ms
+     FROM public.route_plans AS p
+     WHERE p.id = $1 AND p.mr_user_id = $2 AND p.status = 'PUBLISHED'`,
+    [input.routePlanId, input.mrUserId],
+  );
+  const plan = rows[0];
+  if (!plan) throw new RouteDayError("ROUTE_NOT_FOUND");
+  // Already started (including after End Route): the replay is success and must not re-run the ghost / bank guards.
+  if (plan.route_started_at !== null) return { started: false };
+
+  if (plan.day_type !== "WORKDAY") throw new RouteDayError("ROUTE_NOT_WORKDAY");
+  if (plan.plan_date !== plan.ist_today) throw new RouteDayError("NAVIGATION_NOT_TODAY");
+
+  const nowMs = Number(plan.now_ms);
+  let stamp: string | null = null;
+  if (input.startedAt) {
+    const requested = Date.parse(input.startedAt);
+    if (!Number.isFinite(requested) || requested > nowMs + DEVICE_CLOCK_SKEW_MAX_SECONDS * 1000) {
+      throw new RouteDayError("OCCURRED_AT_IN_FUTURE");
+    }
+    stamp = new Date(Math.min(nowMs, requested)).toISOString();
+  }
+
+  // Ghost-route guard: every planned (non-ad-hoc) target must still resolve to an ACTIVE doctor / chemist that
+  // this MR's RLS session can see. A target hidden by RLS or deactivated since planning fails the start before
+  // anything is stamped or frozen (the throw rolls it back).
+  const { rows: ghosts } = await client.query<{ n: number }>(
+    `SELECT count(*)::int AS n
+     FROM public.route_plan_stops AS s
+     JOIN public.route_stop_targets AS t ON t.route_plan_stop_id = s.id
+     LEFT JOIN public.doctors AS d ON d.id = t.doctor_id AND d.status::text = 'ACTIVE'
+     LEFT JOIN public.chemists AS c ON c.id = t.chemist_id AND c.status::text = 'ACTIVE'
+     WHERE s.route_plan_id = $1
+       AND s.origin <> 'MR_AD_HOC'
+       AND d.id IS NULL AND c.id IS NULL`,
+    [input.routePlanId],
+  );
+  if ((ghosts[0]?.n ?? 0) > 0) throw new RouteDayError("ROUTE_TERRITORY_CHANGED", TERRITORY_CHANGED_MESSAGE);
+
+  const { rowCount } = await client.query(
+    `UPDATE public.route_plans
+     SET route_started_at = COALESCE(route_started_at, COALESCE($2::timestamptz, now())),
+         navigation_started_at = COALESCE(navigation_started_at, COALESCE($2::timestamptz, now())),
+         updated_at = now()
+     WHERE id = $1`,
+    [input.routePlanId, stamp],
+  );
+  if (rowCount === 0) throw new RouteDayError("ROUTE_NOT_FOUND");
+
+  // Freeze LEAST(total_visit_count + 1, 9) Layer-1 questions for every planned target that has no form yet.
+  // Ad-hoc stops are excluded: the device creates those on the fly. Re-running adds nothing.
+  await client.query(
+    `INSERT INTO public.questionnaire_instances
+       (target_type, doctor_id, chemist_id, mr_user_id, route_plan_stop_id, visit_number, source_type,
+        questions_snapshot, status)
+     SELECT t.target_type, t.doctor_id, t.chemist_id, $2::uuid, s.id, v.visit_number,
+            'STATIC_BANK'::public.questionnaire_source_type, q.snapshot, 'PENDING'::public.questionnaire_status
+     FROM public.route_plan_stops AS s
+     JOIN public.route_stop_targets AS t ON t.route_plan_stop_id = s.id
+     LEFT JOIN public.doctors AS d ON d.id = t.doctor_id
+     LEFT JOIN public.chemists AS c ON c.id = t.chemist_id
+     CROSS JOIN LATERAL (
+       SELECT LEAST(COALESCE(d.total_visit_count, c.total_visit_count) + 1, 9) AS visit_number
+     ) AS v
+     CROSS JOIN LATERAL (
+       SELECT jsonb_agg(
+                jsonb_build_object(
+                  'question_bank_id', qb.id,
+                  'question_key', qb.question_key,
+                  'question_text', qb.question_text,
+                  'question_type', qb.question_type::text,
+                  'options', qb.options,
+                  'allow_other', qb.allow_other,
+                  'is_required', qb.is_required,
+                  'sort_order', qb.sort_order,
+                  'layer', qb.layer
+                )
+                ORDER BY qb.sort_order, qb.id
+              ) AS snapshot
+       FROM public.question_bank AS qb
+       WHERE qb.target_type = t.target_type AND qb.layer = 1 AND qb.visit_number = v.visit_number AND qb.is_active
+     ) AS q
+     WHERE s.route_plan_id = $1
+       AND s.origin <> 'MR_AD_HOC'
+       AND COALESCE(d.total_visit_count, c.total_visit_count) IS NOT NULL
+       AND q.snapshot IS NOT NULL
+     ON CONFLICT ON CONSTRAINT questionnaire_instances_stop_target_key DO NOTHING`,
+    [input.routePlanId, input.mrUserId],
+  );
+
+  const { rows: missing } = await client.query<{ n: number }>(
+    `SELECT count(*)::int AS n
+     FROM public.route_plan_stops AS s
+     JOIN public.route_stop_targets AS t ON t.route_plan_stop_id = s.id
+     LEFT JOIN public.doctors AS d ON d.id = t.doctor_id
+     LEFT JOIN public.chemists AS c ON c.id = t.chemist_id
+     WHERE s.route_plan_id = $1
+       AND s.origin <> 'MR_AD_HOC'
+       AND COALESCE(d.total_visit_count, c.total_visit_count) IS NOT NULL
+       AND NOT EXISTS (
+         SELECT 1 FROM public.questionnaire_instances AS q
+         WHERE q.route_plan_stop_id = s.id
+           AND q.doctor_id IS NOT DISTINCT FROM t.doctor_id
+           AND q.chemist_id IS NOT DISTINCT FROM t.chemist_id
+       )`,
+    [input.routePlanId],
+  );
+  if ((missing[0]?.n ?? 0) > 0) throw new RouteDayError("QUESTION_BANK_INCOMPLETE");
+  return { started: true };
 }
 
 /* -------------------------------------------------------------------------- */

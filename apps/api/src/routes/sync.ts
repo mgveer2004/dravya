@@ -24,11 +24,11 @@ import { perUserRateLimiter, type Limit } from "../middleware/rate-limit.ts";
 import { readPublication } from "../realtime/queries.ts";
 import { markEffects, newEffects, restoreEffects, type FieldEffects, type LivePublisher } from "../realtime/types.ts";
 import { notifyAdHocStop } from "./ad-hoc-notify.ts";
-import { executionFits, recordVisitExecution, splitVisitExecution, type VisitExecution } from "./execution-payload.ts";
+import { executionFits, recordVisitExecution, visitExecutionOf, type VisitExecution } from "./execution-payload.ts";
 import { canClose, closeTarget, EMPTY_FIELDS, loadTarget, visitExists, type TargetRow, type VisitFields } from "./field-closing.ts";
 import { FieldReject, failureOf, haversineMeters } from "./field-common.ts";
 import { answerJointCard } from "./joint-visits.ts";
-import { addAdHocStopForMr, endRouteForMr, RouteDayError, type RouteDayErrorCode } from "./route-day.ts";
+import { addAdHocStopForMr, endRouteForMr, RouteDayError, startRouteForMr, type RouteDayErrorCode } from "./route-day.ts";
 
 /** POST /api/sync/batch budget per user (security standard: 30 req / min). */
 export const SYNC_BATCH_LIMIT: Limit = { limit: 30, windowMs: 60_000 };
@@ -235,6 +235,8 @@ const ROUTE_DAY_REJECTIONS: Readonly<Record<RouteDayErrorCode, SyncErrorCode>> =
   ROUTE_NOT_FOUND: "NOT_FOUND",
   ROUTE_NOT_STARTED: "ROUTE_NOT_STARTED",
   ROUTE_ALREADY_ENDED: "ROUTE_ALREADY_ENDED",
+  ROUTE_NOT_WORKDAY: "VALIDATION_FAILED",
+  ROUTE_TERRITORY_CHANGED: "TARGET_NOT_IN_MR_AREA",
   NAVIGATION_NOT_TODAY: "ROUTE_NOT_TODAY",
   OCCURRED_AT_IN_FUTURE: "OCCURRED_AT_IN_FUTURE",
   CLIENT_UUID_CONFLICT: "VALIDATION_FAILED",
@@ -270,6 +272,35 @@ function handleAdHocStop(ctx: Ctx, item: SyncItemOf<"AD_HOC_STOP_ADDED">): Promi
     if (result.created) {
       ctx.effects.adHocStops.push({ routeId: p.route_plan_id, stopId: result.stopId });
       ctx.effects.liveTouched = true;
+    }
+    return ACCEPTED;
+  });
+}
+
+/**
+ * ROUTE_START: the offline twin of POST /api/routes/:id/start. Idempotent — a route that is already started
+ * accepts the replay. The device start fix, when present, is stored as one location ping keyed by this item's
+ * client_uuid so a replay does not move the pin twice.
+ */
+function handleRouteStart(ctx: Ctx, item: SyncItemOf<"ROUTE_START">): Promise<Outcome> {
+  const p = item.payload;
+  return routeDay(async () => {
+    const result = await startRouteForMr(ctx.client, {
+      mrUserId: ctx.userId,
+      routePlanId: p.route_plan_id,
+      startedAt: p.started_at,
+    });
+    if (result.started) ctx.effects.liveTouched = true;
+    if (p.start_fix) {
+      const { rowCount } = await ctx.client.query(
+        `INSERT INTO public.location_pings
+           (client_uuid, mr_user_id, route_plan_id, ping_kind, latitude, longitude, accuracy_meters, platform, occurred_at)
+         VALUES ($1::uuid, $2::uuid, $3::uuid, 'LOCATION_PING'::public.ping_kind, $4::double precision, $5::double precision,
+                 $6::real, $7::public.device_platform, $8::timestamptz)
+         ON CONFLICT (client_uuid) DO NOTHING`,
+        [item.client_uuid, ctx.userId, p.route_plan_id, p.start_fix.latitude, p.start_fix.longitude, p.start_fix.accuracy_meters, p.platform, item.occurred_at],
+      );
+      if (rowCount === 1) ctx.effects.pingWritten = true;
     }
     return ACCEPTED;
   });
@@ -461,6 +492,8 @@ function dispatch(ctx: Ctx, item: SyncItem, execution: VisitExecution): Promise<
       return handleLocation(ctx, item);
     case "AD_HOC_STOP_ADDED":
       return handleAdHocStop(ctx, item);
+    case "ROUTE_START":
+      return handleRouteStart(ctx, item);
     case "ROUTE_ENDED":
       return handleRouteEnded(ctx, item);
   }
@@ -485,20 +518,19 @@ function validationCode(issues: readonly { message: string }[]): SyncErrorCode {
  */
 async function processItem(ctx: Ctx, raw: { client_uuid: string }): Promise<SyncItemResult> {
   const clientUuid = raw.client_uuid;
-  const split = splitVisitExecution(raw);
-  if (!split.ok) return rejected(clientUuid, "VALIDATION_FAILED");
-  const parsed = SyncItemSchema.safeParse(split.item);
+  const parsed = SyncItemSchema.safeParse(raw);
   if (!parsed.success) return rejected(clientUuid, validationCode(parsed.error.issues));
 
   const item = parsed.data;
   const allowed: readonly Role[] = ALLOWED_ROLES[item.event_type] ?? ["MR"];
   if (!allowed.includes(ctx.role)) return rejected(clientUuid, "FORBIDDEN");
+  const execution = item.event_type === "VISIT_SUBMISSION" ? visitExecutionOf(item.payload) : {};
 
   // Items run strictly one after another and each savepoint is released before the next, so one fixed name suffices.
   const mark = markEffects(ctx.effects);
   await ctx.client.query("SAVEPOINT sync_item");
   try {
-    const outcome = await dispatch(ctx, item, split.execution);
+    const outcome = await dispatch(ctx, item, execution);
     await ctx.client.query("RELEASE SAVEPOINT sync_item");
     return outcome.ok ? { client_uuid: clientUuid, status: "ACCEPTED" } : rejected(clientUuid, outcome.code, outcome.retryable);
   } catch (err) {
@@ -508,6 +540,98 @@ async function processItem(ctx: Ctx, raw: { client_uuid: string }): Promise<Sync
     const failure = failureOf(err);
     return rejected(clientUuid, failure.code, failure.retryable);
   }
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+type LooseItem = { client_uuid: string };
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+}
+
+function readLoose(raw: LooseItem): { eventType: string | null; payload: Record<string, unknown> } {
+  const obj = raw as LooseItem & { event_type?: unknown; payload?: unknown };
+  return {
+    eventType: typeof obj.event_type === "string" ? obj.event_type : null,
+    payload: asRecord(obj.payload) ?? {},
+  };
+}
+
+/**
+ * Per-route lifecycle. Rank order is strict:
+ * 0 ROUTE_START, 1 ad-hoc stop, 2 VISIT_SUBMISSION, 3 breadcrumb (location ping / heartbeat),
+ * 4 manual divert, 5 EOD_AUTO_DIVERT, 6 ROUTE_ENDED.
+ * A visit therefore lands before an end-of-day sweep of the same target, and ROUTE_ENDED is always last.
+ */
+function lifecycleRank(eventType: string | null): number {
+  switch (eventType) {
+    case "ROUTE_START":
+      return 0;
+    case "AD_HOC_STOP_ADDED":
+      return 1;
+    case "VISIT_SUBMISSION":
+      return 2;
+    case "LOCATION_PING":
+    case "LOCATION_HEARTBEAT":
+      return 3;
+    case "MR_DIVERTED":
+    case "LEFT_WITHOUT_SUBMIT":
+    case "YELLOW_ALERT":
+      return 4;
+    case "EOD_AUTO_DIVERT":
+      return 5;
+    case "ROUTE_ENDED":
+      return 6;
+    default:
+      return 3;
+  }
+}
+
+/**
+ * Same-route items run ROUTE_START, then AD_HOC_STOP_ADDED, then VISIT_SUBMISSION, breadcrumbs, manual
+ * diverts, and EOD_AUTO_DIVERT, with ROUTE_ENDED last — even when the device queued them backwards.
+ * Results are still returned in request order. Targets created by an ad-hoc stop in this batch are
+ * attributed to that stop's route so their visits wait for the stop.
+ */
+async function orderSyncItems(client: DbClient, items: readonly LooseItem[]): Promise<{ raw: LooseItem; index: number }[]> {
+  const declared = new Map<string, string>();
+  const targetIds: string[] = [];
+  for (const raw of items) {
+    const { eventType, payload } = readLoose(raw);
+    const routeId = payload.route_plan_id;
+    if (eventType === "AD_HOC_STOP_ADDED" && typeof routeId === "string" && Array.isArray(payload.targets)) {
+      for (const target of payload.targets) {
+        const id = asRecord(target)?.route_stop_target_id;
+        if (typeof id === "string") declared.set(id, routeId);
+      }
+    }
+    const targetId = payload.route_stop_target_id;
+    if (typeof targetId === "string" && UUID_RE.test(targetId) && !declared.has(targetId)) targetIds.push(targetId);
+  }
+
+  const routeOfTarget = new Map<string, string>(declared);
+  if (targetIds.length > 0) {
+    const { rows } = await client.query<{ id: string; route_plan_id: string }>(
+      `SELECT t.id, s.route_plan_id
+       FROM public.route_stop_targets AS t
+       JOIN public.route_plan_stops AS s ON s.id = t.route_plan_stop_id
+       WHERE t.id = ANY($1::uuid[])`,
+      [targetIds],
+    );
+    for (const row of rows) routeOfTarget.set(row.id, row.route_plan_id);
+  }
+
+  const indexed = items.map((raw, index) => {
+    const { eventType, payload } = readLoose(raw);
+    const fromPayload = typeof payload.route_plan_id === "string" ? payload.route_plan_id : null;
+    const fromTarget = typeof payload.route_stop_target_id === "string" ? (routeOfTarget.get(payload.route_stop_target_id) ?? null) : null;
+    return { raw, index, routeId: fromPayload ?? fromTarget ?? "", rank: lifecycleRank(eventType) };
+  });
+  // Rank first, so a visit whose target is not on the server yet still waits for every ROUTE_START and
+  // AD_HOC_STOP_ADDED in the batch. Route id only breaks ties inside one rank.
+  indexed.sort((a, b) => a.rank - b.rank || a.routeId.localeCompare(b.routeId) || a.index - b.index);
+  return indexed;
 }
 
 export function syncRoutes(deps: SyncDeps): RouteSpec[] {
@@ -521,9 +645,10 @@ export function syncRoutes(deps: SyncDeps): RouteSpec[] {
     const { results, effects, publication } = await sessions.withSession(userId, role, async (client) => {
       const effects = newEffects();
       const ctx: Ctx = { client, userId, role, effects };
-      const out: SyncItemResult[] = [];
-      for (const raw of envelope.items) {
-        out.push(await processItem(ctx, raw));
+      const ordered = await orderSyncItems(client, envelope.items);
+      const out: SyncItemResult[] = new Array(envelope.items.length);
+      for (const entry of ordered) {
+        out[entry.index] = await processItem(ctx, entry.raw);
       }
       // Read what the live map needs while the (about to commit) data is still visible to this very session.
       const wantsPosition = role === "MR" && (effects.pingWritten || effects.liveTouched);

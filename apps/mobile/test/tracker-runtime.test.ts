@@ -98,6 +98,28 @@ describe("Start Route arms only the active stop", () => {
     const state = (await h.runtime.readTracking()).state;
     assert.equal(state?.stops[0]?.status, "ARRIVED");
     assert.ok(state?.pins[pinIdOf(doctor)]?.dwellStartedAt, "the doorstep dwell kept its start");
+    assert.equal(countOf(await outboxTypes(h.db), "ROUTE_START"), 1, "resume does not queue a second start");
+  });
+
+  it("queues ROUTE_START with the start GPS in the same commit that flips the tracker to TRACKING", async () => {
+    const { routePlan } = twoStopRoute();
+    const h = await createRuntimeHarness();
+    const fix = h.clock.fix(BASE, { accuracyM: 9 });
+    h.location.lowPowerFix = fix;
+
+    assert.deepEqual(await h.runtime.startRoute(routePlan), { ok: true, resumed: false });
+
+    const state = (await h.runtime.readTracking()).state;
+    assert.equal(state?.status, "TRACKING");
+    const items = (await peekOutboxBatch(h.db)).map(toSyncItem);
+    assert.equal(items.length, 1);
+    const start = items[0];
+    assert.ok(start?.event_type === "ROUTE_START");
+    assert.equal(start.payload.route_plan_id, routePlan.id);
+    assert.equal(start.payload.started_at, new Date(h.clock.wallMs).toISOString());
+    assert.equal(start.payload.platform, "ANDROID");
+    assert.deepEqual(start.payload.start_fix, { latitude: fix.lat, longitude: fix.lng, accuracy_meters: 9 });
+    assert.equal(start.occurred_at, start.payload.started_at);
   });
 });
 
@@ -170,7 +192,7 @@ describe("route heartbeat", () => {
     assert.equal(result.flush, null, "offline: nothing to flush");
     assert.deepEqual(
       { lowPower: h.location.calls.lowPower, currentFix: h.location.calls.currentFix, watch: h.location.calls.watch },
-      { lowPower: 1, currentFix: 0, watch: 0 },
+      { lowPower: 2, currentFix: 0, watch: 0 },
       "never a high-accuracy GPS search",
     );
     const state = h.runtime.getSnapshot().state;
@@ -200,8 +222,8 @@ describe("route heartbeat", () => {
 
     h.timers.fireAll();
     await drain();
-    assert.deepEqual(await outboxTypes(h.db), ["LOCATION_HEARTBEAT"]);
-    assert.equal(h.flushes.count, 1);
+    assert.deepEqual(await outboxTypes(h.db), ["ROUTE_START", "LOCATION_HEARTBEAT"]);
+    assert.equal(h.flushes.count, 2);
   });
 
   it("indoors with no OS fix, falls back to the route's last recorded fix so the live-map dot never goes falsely Stale", async () => {
@@ -240,7 +262,7 @@ describe("route heartbeat", () => {
     assert.equal((await h.runtime.handleHeartbeat()).status, "NO_FIX");
     h.location.lowPowerFix = h.clock.fix(north(5), { mocked: true });
     assert.equal((await h.runtime.handleHeartbeat()).status, "NO_FIX");
-    assert.deepEqual(await outboxTypes(h.db), []);
+    assert.deepEqual(await outboxTypes(h.db), ["ROUTE_START"]);
   });
 
   it("with no open route the heartbeat tears every sensor down", async () => {
@@ -273,7 +295,8 @@ describe("serialized execution queue", () => {
     ]);
 
     const types = await outboxTypes(h.db);
-    assert.equal(types.length, 7);
+    assert.equal(types.length, 8);
+    assert.equal(countOf(types, "ROUTE_START"), 1);
     assert.equal(countOf(types, "LOCATION_PING"), 5);
     assert.equal(countOf(types, "LOCATION_HEARTBEAT"), 2);
     const state = (await h.runtime.readTracking()).state;
@@ -384,7 +407,7 @@ describe("End Route", () => {
     assert.deepEqual(h.location.armed, []);
     assert.equal(h.background.registeredIntervalMin, null);
     assert.equal(h.timers.active.size, 0);
-    assert.equal(h.flushes.count, 1);
+    assert.equal(h.flushes.count, 2);
 
     assert.deepEqual(await h.runtime.startRoute(routePlan), { ok: false, code: "ROUTE_ALREADY_ENDED", message: "Today's route has already ended." });
   });
@@ -489,7 +512,7 @@ describe("ad-hoc stops on the runtime", () => {
     await h.runtime.startRoute(routePlan);
     await rejectsCode(h.runtime.addAdHocStop({ entity: adHocSubject(north(900), { status: "PENDING_APPROVAL" }), areaIds: [AREA_ID] }), "AD_HOC_NOT_ACTIVE");
     await rejectsCode(h.runtime.addAdHocStop({ entity: adHocSubject(north(900), { areaId: OTHER_AREA_ID }), areaIds: [AREA_ID] }), "AD_HOC_OUT_OF_AREA");
-    assert.deepEqual(await outboxTypes(h.db), []);
+    assert.deepEqual(await outboxTypes(h.db), ["ROUTE_START"]);
 
     await h.runtime.handleLocationPing(h.clock.fix(north(10)));
     const added = await h.runtime.addAdHocStop({ entity: adHocSubject(north(900)), areaIds: [AREA_ID] }, { activateNow: true });

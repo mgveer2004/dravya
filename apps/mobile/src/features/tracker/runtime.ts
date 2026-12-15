@@ -1,6 +1,6 @@
 import type { DevicePlatform } from "@dravya/shared";
 import type { RoutePlan } from "../../api/read-models";
-import type { EnqueueableItem, OutboxClock } from "../../storage/outbox";
+import type { NewOutboxItem, OutboxClock } from "../../storage/outbox";
 import type { SqlDatabase } from "../../storage/sql";
 import { clearTrackerState, commitTrackerStep, loadTrackerConfig, loadTrackerState, type TrackerCommitEffect } from "../../storage/tracker-state";
 import { getCurrentIstDateString } from "../../utils/ist-date";
@@ -16,7 +16,8 @@ import {
 import { arrivalRadiusM, DEFAULT_TRACKER_CONFIG, type TrackerConfig } from "./config";
 import * as engine from "./engine";
 import { isValidFix } from "./geo";
-import { heartbeatToOutboxItem } from "./outbox-mappers";
+import { heartbeatToOutboxItem, routeStartToOutboxItem } from "./outbox-mappers";
+import { ensureRouteStartQueued } from "../../sync/route-start-recovery";
 import { getActiveStop } from "./state-queries";
 import type {
   AdHocStopInput,
@@ -179,9 +180,27 @@ export class TrackerRuntime {
       }
 
       await this.startHardware(ctx.config);
-      if (resumed) await this.afterTransition(ctx, [], true);
-      else await this.commit(ctx, engine.startRoute(plan, now.timestampMs, now.monotonicMs, this.deps.platform), [], true);
+      const fix = await settle(() => this.deps.location.getLowPowerFix(), null);
+      if (resumed && open) {
+        // A resumed route already queued its start. This only fills one in if that row never landed.
+        await ensureRouteStartQueued(
+          ctx.db,
+          { routePlanId: plan.id, startedAtMs: open.startedAtMs, platform: this.deps.platform, fix },
+          this.deps.outboxClock,
+          false,
+        );
+        await this.afterTransition(ctx, [], true);
+      } else {
+        const startedAtMs = now.timestampMs;
+        await this.commit(
+          ctx,
+          engine.startRoute(plan, startedAtMs, now.monotonicMs, this.deps.platform),
+          [routeStartToOutboxItem({ routePlanId: plan.id, startedAtMs, platform: this.deps.platform, fix })],
+          true,
+        );
+      }
       this.refreshConfigInBackground(ctx.db);
+      await this.flushIfOnline();
       return { ok: true, resumed };
     });
   }
@@ -193,7 +212,7 @@ export class TrackerRuntime {
   submitEntityResolution(
     entityId: string,
     outcome: ResolveOutcome,
-    extraItems: readonly EnqueueableItem[] = [],
+    extraItems: readonly NewOutboxItem[] = [],
     effect?: TrackerCommitEffect,
   ): Promise<void> {
     return this.userAction((state, now) => engine.resolveEntity(state, entityId, outcome, now.timestampMs), extraItems, effect);
@@ -380,7 +399,7 @@ export class TrackerRuntime {
   /** Engine actions run after a clock catch-up, so an alert that came due first is never skipped by a tap. */
   private userAction(
     act: (state: TrackerState, now: ClockTick) => TrackerStep,
-    extraItems: readonly EnqueueableItem[] = [],
+    extraItems: readonly NewOutboxItem[] = [],
     effect?: TrackerCommitEffect,
   ): Promise<void> {
     return this.enqueue(async () => {
@@ -402,7 +421,7 @@ export class TrackerRuntime {
   private async commit(
     ctx: Context,
     step: TrackerStep,
-    extraItems: readonly EnqueueableItem[] = [],
+    extraItems: readonly NewOutboxItem[] = [],
     forceGeofences = false,
     effect?: TrackerCommitEffect,
   ): Promise<void> {

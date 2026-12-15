@@ -450,4 +450,66 @@ describe("visit execution: migration 0018, sync ingestion, quality gates, mornin
       h.fails(await h.call("ASM1", "GET", "/api/morning-bundle"), 403, "FORBIDDEN");
     });
   });
+
+  describe("home KPI and stop status after a mobile-shaped VISIT_SUBMISSION", () => {
+    const summary = async () => h.ok(await h.call("MR1", "GET", `/api/reports/mr-summary?from=${h.today}&to=${h.today}`));
+    const stopStatus = async (key: string) =>
+      (
+        await owner<{ s: string }>(
+          `SELECT s.status::text AS s
+             FROM public.route_plan_stops AS s
+             JOIN public.route_stop_targets AS t ON t.route_plan_stop_id = s.id
+            WHERE t.id = $1`,
+          [await target(key)],
+        )
+      )[0]!.s;
+
+    it("a doctor MET and a doctor Did Not Meet move the target, complete the stop, and move Doctor / Month visit counts", async () => {
+      const before = (await summary()).totals as Json;
+      const met = await doctorVisit("Eod1", doctorForm(1, stageAnswers(1, 4)));
+      accepted((await sync("MR1", [met]))[0]!);
+      const missed = visitItem(await target("Eod2"), {
+        status: "DID_NOT_MEET",
+        met: false,
+        did_not_meet_reason: "In surgery",
+        didNotMeetDetails: { category: "NOT_AVAILABLE", reasonCode: "DOCTOR_IN_SURGERY" },
+      });
+      accepted((await sync("MR1", [missed]))[0]!);
+
+      assert.equal(await targetStatus("Eod1"), "ON_SITE");
+      assert.equal(await targetStatus("Eod2"), "DID_NOT_MEET");
+      assert.equal(await stopStatus("Eod1"), "COMPLETED");
+      assert.equal(await stopStatus("Eod2"), "COMPLETED");
+      assert.equal(await targetStatus("Clnk"), "ON_SITE");
+      assert.equal(await targetStatus("Chdnm"), "DID_NOT_MEET");
+
+      const after = (await summary()).totals as Json;
+      assert.equal(after.completed, (before.completed as number) + 1, "only the met visit increments completed");
+      assert.equal(after.did_not_meet, (before.did_not_meet as number) + 1);
+
+      const routes = h.ok(await h.call("MR1", "GET", `/api/routes?from=${h.today}&to=${h.today}`));
+      const plan = (routes.items as Json[]).find((item) => item.id === h.route.MR1_TODAY);
+      assert.ok(plan);
+      assert.equal(plan.status, "PUBLISHED", "ACTIVE / COMPLETED are derived on the phone from route_started_at and closures");
+      assert.equal(typeof plan.route_started_at, "string");
+      const metTargets = (plan.stops as Json[]).flatMap((stop) => stop.targets as Json[]).filter(
+        (row) => row.status === "ON_SITE" || row.status === "SUBMITTED_VIA_WATERMARK",
+      );
+      assert.equal(metTargets.length, after.completed);
+
+      const gate = h.ok(await h.call("MR3", "GET", `/api/routes?from=${h.today}&to=${h.today}`));
+      const shared = (gate.items as Json[])
+        .flatMap((item) => item.stops as Json[])
+        .find((stop) => (stop.targets as Json[]).filter((row) => row.target_type === "DOCTOR").length === 3);
+      assert.ok(shared, "one physical stop can carry several doctors; the phone must list each of them");
+    });
+
+    it("a doctor form the schema rejects is VALIDATION_FAILED and leaves the target and the KPI untouched", async () => {
+      const before = (await summary()).totals as Json;
+      const bad = await doctorVisit("Dzero", { ...doctorForm(1, stageAnswers(1, 4)), notAField: true });
+      rejected((await sync("MR1", [bad]))[0]!, "VALIDATION_FAILED");
+      assert.equal(await targetStatus("Dzero"), "PLANNED");
+      assert.equal(((await summary()).totals as Json).completed, before.completed);
+    });
+  });
 });

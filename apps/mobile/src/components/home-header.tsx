@@ -33,7 +33,7 @@ export function HomeHeader({ role }: { role: MobileRole }) {
   const user = state.authUser;
   const name = firstName(user?.full_name);
   const territoryLabel = resolveTerritoryLabel(role, state.bootstrap, territory?.data ?? null);
-  const pill = resolveSyncPill(state.pendingOutboxCount, isOnline);
+  const pill = resolveSyncPill(state.pendingOutboxCount, isOnline, state.failedOutboxCount);
 
   const onSyncPress = async () => {
     if (isOnline === false) {
@@ -41,6 +41,10 @@ export function HomeHeader({ role }: { role: MobileRole }) {
       return;
     }
     if (state.pendingOutboxCount === 0) {
+      if (state.failedOutboxCount > 0) {
+        toast.show(state.failedOutboxCode ? `Sync failed (${state.failedOutboxCode}).` : "A record failed to sync.", "warning");
+        return;
+      }
       toast.show("All records are synced.", "info");
       return;
     }

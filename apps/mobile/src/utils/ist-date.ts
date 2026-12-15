@@ -34,6 +34,13 @@ export function getIstMonthStartString(now: Date = new Date()): string {
   return `${getCurrentIstDateString(now).slice(0, 7)}-01`;
 }
 
+/** `09:05` 24-hour IST for an epoch millisecond instant. `--:--` when the instant is missing. */
+export function formatIstHourMinute(epochMs: number | null): string {
+  if (epochMs === null || !Number.isFinite(epochMs)) return "--:--";
+  const wall = istWallClock(new Date(epochMs));
+  return `${String(wall.getUTCHours()).padStart(2, "0")}:${String(wall.getUTCMinutes()).padStart(2, "0")}`;
+}
+
 /** `8:14 AM` for an ISO instant, in IST. Returns an em dash for an unparseable value. */
 export function formatIstTime(isoString: string): string {
   const instant = parseInstant(isoString);

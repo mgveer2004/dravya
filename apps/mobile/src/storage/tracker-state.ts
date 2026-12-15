@@ -3,7 +3,7 @@ import { DEFAULT_TRACKER_CONFIG, trackerConfigFromSettings, type TrackerConfig }
 import { trackerEventToOutboxItem } from "../features/tracker/outbox-mappers";
 import { TRACKER_STATE_VERSION, TrackerStateSchema, type TrackerEvent, type TrackerState, type TrackerStep } from "../features/tracker/types";
 import { APP_META, getMeta, setMeta } from "./app-meta";
-import { enqueueOutboxItem, type EnqueueableItem, type OutboxClock } from "./outbox";
+import { enqueueOutboxItem, type NewOutboxItem, type OutboxClock } from "./outbox";
 import { inTransaction, type SqlDatabase } from "./sql";
 
 /* -------------------------------------------------------------------------- */
@@ -67,7 +67,7 @@ export async function commitTrackerStep(
   userId: string,
   step: TrackerStep,
   clock: OutboxClock,
-  extraItems: readonly EnqueueableItem[] = [],
+  extraItems: readonly NewOutboxItem[] = [],
   effect?: TrackerCommitEffect,
 ): Promise<string[]> {
   let clientUuids: string[] = [];

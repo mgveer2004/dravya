@@ -24,7 +24,7 @@ describe("SQLCipher migration v5 (visit drafts, catalog, launch surveys, doctor 
 
     assert.equal(await runMigrations(db), MIGRATIONS.length);
     assert.equal(await getUserVersion(db), MIGRATIONS.length);
-    assert.equal(MIGRATIONS.length, 5);
+    assert.equal(MIGRATIONS.length, 6);
 
     const objects = await db.getAllAsync<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name", []);
     const names = objects.map((row) => row.name);

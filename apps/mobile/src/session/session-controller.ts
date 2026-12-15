@@ -3,7 +3,7 @@ import type { ApiClient } from "../api/client";
 import { AccountSuspendedError, ApiError, SessionExpiredError, type AccountTerminatedCode } from "../api/errors";
 import { APP_META, getMeta, setMeta } from "../storage/app-meta";
 import type { DatabaseManager } from "../storage/database";
-import { enqueueOutboxItem, getPendingOutboxCount, recoverInFlightOutboxItems } from "../storage/outbox";
+import { enqueueOutboxItem, getOutboxCounts, recoverInFlightOutboxItems } from "../storage/outbox";
 import type { SecureVault } from "../storage/secure-vault";
 import type { OutboxFlusher } from "../sync/outbox-flusher";
 import { DPDP_EMPLOYEE_NOTICE_VERSION, isDpdpNoticeAccepted } from "./dpdp-notice";
@@ -53,15 +53,17 @@ export function createSessionController(deps: SessionControllerDeps) {
 
   const loadLocalFlags = async (userId: string) => {
     const db = await database.get();
-    const [dpdp, battery, pending] = await Promise.all([
+    const [dpdp, battery, outbox] = await Promise.all([
       getMeta(db, APP_META.dpdpNoticeAcceptance),
       getMeta(db, APP_META.batteryGuideCompleted),
-      getPendingOutboxCount(db),
+      getOutboxCounts(db),
     ]);
     return {
       dpdpAccepted: isDpdpNoticeAccepted(dpdp, userId),
       batteryGuideCompleted: battery === true,
-      pendingOutboxCount: pending,
+      pendingOutboxCount: outbox.pending,
+      failedOutboxCount: outbox.failed,
+      failedOutboxCode: outbox.failedCode,
     };
   };
 
@@ -240,7 +242,8 @@ export function createSessionController(deps: SessionControllerDeps) {
     async refreshPendingCount(): Promise<void> {
       if (store.getState().phase !== "authenticated") return;
       try {
-        store.patch({ pendingOutboxCount: await getPendingOutboxCount(await database.get()) });
+        const outbox = await getOutboxCounts(await database.get());
+        store.patch({ pendingOutboxCount: outbox.pending, failedOutboxCount: outbox.failed, failedOutboxCode: outbox.failedCode });
       } catch {
         // Database unavailable (wiped); the next hydrate resets the count.
       }
@@ -263,7 +266,8 @@ export function createSessionController(deps: SessionControllerDeps) {
         },
         { newUuid: deps.newUuid, now },
       );
-      store.patch({ pendingOutboxCount: await getPendingOutboxCount(db) });
+      const outbox = await getOutboxCounts(db);
+      store.patch({ pendingOutboxCount: outbox.pending, failedOutboxCount: outbox.failed, failedOutboxCode: outbox.failedCode });
       void deps.flusher.flushNow().catch(() => undefined);
       return true;
     },
@@ -278,7 +282,8 @@ export function createSessionController(deps: SessionControllerDeps) {
       for (const payload of records) {
         await enqueueOutboxItem(db, { event_type: "CONSENT_RECORD", occurred_at: now().toISOString(), payload }, { newUuid: deps.newUuid, now });
       }
-      store.patch({ pendingOutboxCount: await getPendingOutboxCount(db) });
+      const outbox = await getOutboxCounts(db);
+      store.patch({ pendingOutboxCount: outbox.pending, failedOutboxCount: outbox.failed, failedOutboxCode: outbox.failedCode });
       void deps.flusher.flushNow().catch(() => undefined);
       return true;
     },

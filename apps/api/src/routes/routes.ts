@@ -25,7 +25,7 @@ import { readPublication } from "../realtime/queries.ts";
 import { newEffects, type LivePublication, type LivePublisher } from "../realtime/types.ts";
 import { LINK_TIER_ORDER_SQL } from "./entity-links.ts";
 import { notifyAdHocStop } from "./ad-hoc-notify.ts";
-import { addAdHocStopForMr, endRouteForMr, RouteDayError, type RouteDayErrorCode } from "./route-day.ts";
+import { addAdHocStopForMr, endRouteForMr, RouteDayError, startRouteForMr, type RouteDayErrorCode } from "./route-day.ts";
 import { toPage, translateDbError, uuidCursor } from "./territory-common.ts";
 
 /**
@@ -62,6 +62,8 @@ const ROUTE_DAY_ERRORS: Readonly<Record<RouteDayErrorCode, HttpError>> = {
   ROUTE_NOT_FOUND: new HttpError(404, "ROUTE_NOT_FOUND"),
   ROUTE_NOT_STARTED: new HttpError(409, "ROUTE_NOT_STARTED"),
   ROUTE_ALREADY_ENDED: new HttpError(409, "ROUTE_ALREADY_ENDED"),
+  ROUTE_NOT_WORKDAY: new HttpError(409, "ROUTE_NOT_WORKDAY"),
+  ROUTE_TERRITORY_CHANGED: new HttpError(409, "ROUTE_TERRITORY_CHANGED"),
   NAVIGATION_NOT_TODAY: new HttpError(409, "NAVIGATION_NOT_TODAY"),
   OCCURRED_AT_IN_FUTURE: new HttpError(400, "OCCURRED_AT_IN_FUTURE"),
   CLIENT_UUID_CONFLICT: new HttpError(409, "CLIENT_UUID_CONFLICT"),
@@ -86,7 +88,10 @@ const DB_ERRORS: Readonly<Record<string, HttpError>> = {
 
 /** Trigger rejections and constraint violations become 400 / 409 codes, never a 500. */
 function routeError(err: unknown, extra: Readonly<Record<string, HttpError>> = {}): unknown {
-  if (err instanceof RouteDayError) return ROUTE_DAY_ERRORS[err.code];
+  if (err instanceof RouteDayError) {
+    const mapped = ROUTE_DAY_ERRORS[err.code];
+    return err.clientMessage ? new HttpError(mapped.status, mapped.code, { message: err.clientMessage }) : mapped;
+  }
   if (isPgError(err, "42501")) {
     const mapped = TRIGGER_ERRORS[err.message];
     if (mapped) return mapped;
@@ -551,123 +556,10 @@ export function routePlanRoutes(deps: RouteDeps): RouteSpec[] {
 
     try {
       const route = await sessions.withSession(actor.userId, actor.role, async (client) => {
-        const { rows } = await client.query<{
-          mr_user_id: string;
-          plan_date: string;
-          day_type: string;
-          route_started_at: Date | null;
-          navigation_started_at: Date | null;
-          ist_today: string;
-        }>(
-          `SELECT p.mr_user_id, p.plan_date::text AS plan_date, p.day_type::text AS day_type,
-                  p.route_started_at, p.navigation_started_at,
-                  to_char((now() AT TIME ZONE 'Asia/Kolkata')::date, 'YYYY-MM-DD') AS ist_today
-           FROM public.route_plans AS p
-           WHERE p.id = $1 AND p.mr_user_id = $2 AND p.status = 'PUBLISHED'`,
-          [id, actor.userId],
-        );
-        const plan = rows[0];
-        if (!plan) throw new HttpError(404, "ROUTE_NOT_FOUND");
-        if (plan.day_type !== "WORKDAY") throw new HttpError(409, "ROUTE_NOT_WORKDAY");
-        if (plan.plan_date !== plan.ist_today) throw new HttpError(409, "NAVIGATION_NOT_TODAY");
-
-        // Ghost-route guard: every planned (non-ad-hoc) target must still resolve to an ACTIVE doctor / chemist that
-        // this MR's RLS session can see. A target hidden by RLS (Area unassigned or swapped after planning) or
-        // deactivated since planning fails the start before anything is stamped or frozen (the throw rolls it back).
-        const { rows: ghosts } = await client.query<{ n: number }>(
-          `SELECT count(*)::int AS n
-           FROM public.route_plan_stops AS s
-           JOIN public.route_stop_targets AS t ON t.route_plan_stop_id = s.id
-           LEFT JOIN public.doctors AS d ON d.id = t.doctor_id AND d.status::text = 'ACTIVE'
-           LEFT JOIN public.chemists AS c ON c.id = t.chemist_id AND c.status::text = 'ACTIVE'
-           WHERE s.route_plan_id = $1
-             AND s.origin <> 'MR_AD_HOC'
-             AND d.id IS NULL AND c.id IS NULL`,
-          [id],
-        );
-        if ((ghosts[0]?.n ?? 0) > 0) {
-          throw new HttpError(409, "ROUTE_TERRITORY_CHANGED", {
-            message:
-              "One or more planned doctors/chemists are no longer active in your assigned territory. Please ask your ASM to update the route.",
-          });
-        }
-
-        // Both stamps are set once (COALESCE) and never rewritten, so a repeat call changes nothing.
-        if (plan.route_started_at === null || plan.navigation_started_at === null) {
-          const { rowCount } = await client.query(
-            `UPDATE public.route_plans
-             SET route_started_at = COALESCE(route_started_at, now()),
-                 navigation_started_at = COALESCE(navigation_started_at, now()),
-                 updated_at = now()
-             WHERE id = $1`,
-            [id],
-          );
-          if (rowCount === 0) throw new HttpError(403, "FORBIDDEN");
-        }
-
-        // Freeze LEAST(total_visit_count + 1, 9) Layer-1 questions for every planned target that has no
-        // form yet. Ad-hoc stops are excluded: the device creates those on the fly. Re-running adds nothing.
-        await client.query(
-          `INSERT INTO public.questionnaire_instances
-             (target_type, doctor_id, chemist_id, mr_user_id, route_plan_stop_id, visit_number, source_type,
-              questions_snapshot, status)
-           SELECT t.target_type, t.doctor_id, t.chemist_id, $2::uuid, s.id, v.visit_number,
-                  'STATIC_BANK'::public.questionnaire_source_type, q.snapshot, 'PENDING'::public.questionnaire_status
-           FROM public.route_plan_stops AS s
-           JOIN public.route_stop_targets AS t ON t.route_plan_stop_id = s.id
-           LEFT JOIN public.doctors AS d ON d.id = t.doctor_id
-           LEFT JOIN public.chemists AS c ON c.id = t.chemist_id
-           CROSS JOIN LATERAL (
-             SELECT LEAST(COALESCE(d.total_visit_count, c.total_visit_count) + 1, 9) AS visit_number
-           ) AS v
-           CROSS JOIN LATERAL (
-             SELECT jsonb_agg(
-                      jsonb_build_object(
-                        'question_bank_id', qb.id,
-                        'question_key', qb.question_key,
-                        'question_text', qb.question_text,
-                        'question_type', qb.question_type::text,
-                        'options', qb.options,
-                        'allow_other', qb.allow_other,
-                        'is_required', qb.is_required,
-                        'sort_order', qb.sort_order,
-                        'layer', qb.layer
-                      )
-                      ORDER BY qb.sort_order, qb.id
-                    ) AS snapshot
-             FROM public.question_bank AS qb
-             WHERE qb.target_type = t.target_type AND qb.layer = 1 AND qb.visit_number = v.visit_number AND qb.is_active
-           ) AS q
-           WHERE s.route_plan_id = $1
-             AND s.origin <> 'MR_AD_HOC'
-             AND COALESCE(d.total_visit_count, c.total_visit_count) IS NOT NULL
-             AND q.snapshot IS NOT NULL
-           ON CONFLICT ON CONSTRAINT questionnaire_instances_stop_target_key DO NOTHING`,
-          [id, actor.userId],
-        );
-
-        // A visible target still without a form means the question bank has no questions for its visit:
-        // fail (and roll the start back) rather than hand the MR an incomplete offline bundle.
-        const { rows: missing } = await client.query<{ n: number }>(
-          `SELECT count(*)::int AS n
-           FROM public.route_plan_stops AS s
-           JOIN public.route_stop_targets AS t ON t.route_plan_stop_id = s.id
-           LEFT JOIN public.doctors AS d ON d.id = t.doctor_id
-           LEFT JOIN public.chemists AS c ON c.id = t.chemist_id
-           WHERE s.route_plan_id = $1
-             AND s.origin <> 'MR_AD_HOC'
-             AND COALESCE(d.total_visit_count, c.total_visit_count) IS NOT NULL
-             AND NOT EXISTS (
-               SELECT 1 FROM public.questionnaire_instances AS q
-               WHERE q.route_plan_stop_id = s.id
-                 AND q.doctor_id IS NOT DISTINCT FROM t.doctor_id
-                 AND q.chemist_id IS NOT DISTINCT FROM t.chemist_id
-             )`,
-          [id],
-        );
-        if ((missing[0]?.n ?? 0) > 0) throw new HttpError(409, "QUESTION_BANK_INCOMPLETE");
-
-        return (await loadRoute(client, id, actor.role))!;
+        await startRouteForMr(client, { mrUserId: actor.userId, routePlanId: id });
+        const loaded = await loadRoute(client, id, actor.role);
+        if (!loaded) throw new HttpError(404, "ROUTE_NOT_FOUND");
+        return loaded;
       });
       res.status(200).json({ route });
     } catch (err) {

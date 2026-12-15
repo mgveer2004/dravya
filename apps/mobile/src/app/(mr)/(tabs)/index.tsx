@@ -20,6 +20,7 @@ import { routeTrackingStatus } from "../../../features/tracker/view-models";
 import { UpcomingButton } from "../../../features/home/upcoming-button";
 import { useRefreshNow } from "../../../features/home/use-refresh-now";
 import { firstName } from "../../../home/territory-label";
+import { mergeMonthVisits } from "../../../home/live-progress";
 import { resolveMrKpi, type RouteStatus } from "../../../home/mr-home-state";
 import { useIsOnline, useMrKpi, useUnreadCount } from "../../../home/use-home-data";
 import { useMrHome } from "../../../home/use-mr-home";
@@ -42,7 +43,7 @@ export default function MrHome() {
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const { state } = useSession();
-  const { home, prefetch } = useMrHome();
+  const { home, prefetch, routePayload, localMetToday } = useMrHome();
   const isOnline = useIsOnline();
   const kpi = useMrKpi();
   const unread = useUnreadCount();
@@ -66,8 +67,9 @@ export default function MrHome() {
     prefetchStatus: prefetch.result?.status ?? null,
     trackingStatus,
   });
-  const metrics = resolveTodayMetrics(payload, todayIst);
-  const monthVisits = resolveMrKpi(kpi.loaded?.data ?? null, todayIst).mtdVisits;
+  const metrics = resolveTodayMetrics(routePayload, todayIst);
+  const kpiView = resolveMrKpi(kpi.loaded?.data ?? null, todayIst);
+  const monthVisits = mergeMonthVisits(kpiView.mtdVisits, kpiView.todayDone, localMetToday);
   const jointVisit = isJointVisitDay(payload, todayIst);
 
   const onPullRefresh = async () => {
@@ -137,7 +139,15 @@ export default function MrHome() {
           {/* Luminous champagne glow: from the top edge down ~72% of the viewport, dissolving into the porcelain canvas. */}
           <GoldenHeaderBand />
 
-          <HomeTopBar pending={pending} isOnline={isOnline} unread={unread} refreshing={refreshing} onRefreshNow={() => void refreshNow({ isOnline, pending })} />
+          <HomeTopBar
+            pending={pending}
+            failed={state.failedOutboxCount}
+            failedCode={state.failedOutboxCode}
+            isOnline={isOnline}
+            unread={unread}
+            refreshing={refreshing}
+            onRefreshNow={() => void refreshNow({ isOnline, pending })}
+          />
 
           <GreetingRow greeting={getIstGreeting()} name={firstName(state.authUser?.full_name)} areas={areas} />
 

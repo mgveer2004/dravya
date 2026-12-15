@@ -8,6 +8,7 @@ import {
   LeftWithoutSubmitPayloadSchema,
   MrDivertedPayloadSchema,
   RouteEndedPayloadSchema,
+  RouteStartPayloadSchema,
   VisitSubmissionPayloadSchema,
   YellowAlertPayloadSchema,
   isCleanNoAnswer,
@@ -45,17 +46,20 @@ export const SYNC_EVENT_TYPES = [
   "LOCATION_PING",
   "LOCATION_HEARTBEAT",
   "AD_HOC_STOP_ADDED",
+  "ROUTE_START",
   "ROUTE_ENDED",
 ] as const;
 export const SyncEventTypeSchema = z.enum(SYNC_EVENT_TYPES);
 export type SyncEventType = z.infer<typeof SyncEventTypeSchema>;
 
 /**
- * local_outbox_queue.priority: 1 = Ad-hoc stops + Visit Submissions, 2 = Diverts / Red + Yellow Alerts / End Route,
- * 3 = Joint / DLP / Consent, 4 = Pings. An ad-hoc stop shares priority 1 so it always precedes (FIFO) the visit of
+ * local_outbox_queue.priority: 1 = Route start + ad-hoc stops + visit submissions, 2 = Diverts / alerts / End Route,
+ * 3 = Joint / DLP / Consent, 4 = Pings. ROUTE_START shares priority 1 and is ordered ahead of every other row for
+ * the same route (server batch reorder + the device flusher). An ad-hoc stop still precedes (FIFO) the visit of
  * its own targets; ROUTE_ENDED is created last on the device, so it follows every visit and divert queued before it.
  */
 export const SYNC_EVENT_PRIORITY: Record<SyncEventType, 1 | 2 | 3 | 4> = {
+  ROUTE_START: 1,
   AD_HOC_STOP_ADDED: 1,
   VISIT_SUBMISSION: 1,
   MR_DIVERTED: 2,
@@ -133,7 +137,7 @@ export const ConsentRecordPayloadSchema = z
 export type ConsentRecordPayload = z.output<typeof ConsentRecordPayloadSchema>;
 
 /* -------------------------------------------------------------------------- */
-/* Batch item (discriminated union of the 12 event types)                      */
+/* Batch item (discriminated union of the sync event types)                    */
 /* -------------------------------------------------------------------------- */
 
 const item = <T extends (typeof SYNC_EVENT_TYPES)[number], P extends z.ZodType>(eventType: T, payload: P) =>
@@ -157,6 +161,7 @@ export const SyncItemSchema = z.discriminatedUnion("event_type", [
   item("LOCATION_PING", LocationPingPayloadSchema),
   item("LOCATION_HEARTBEAT", LocationPingPayloadSchema),
   item("AD_HOC_STOP_ADDED", AdHocStopAddedPayloadSchema),
+  item("ROUTE_START", RouteStartPayloadSchema),
   item("ROUTE_ENDED", RouteEndedPayloadSchema),
 ]);
 export type SyncItem = z.output<typeof SyncItemSchema>;
