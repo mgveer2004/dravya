@@ -71,6 +71,23 @@ export const colors = {
   goldRing: "#E8C868",
   goldRingSoft: "#E5CFA0",
   goldFocus: "#C9971A",
+  /** Charcoal scorecard (My Performance) and the reminder sheet's tinted inputs. */
+  charcoal: "#1C1E21",
+  charcoalRaised: "#23262B",
+  onCharcoal: "#F7F4EC",
+  onCharcoalMuted: "rgba(247, 244, 236, 0.72)",
+  /** Top-edge wash on the scorecard. Kept at or under 0.14 so it never tints the type. */
+  heroGlow: "rgba(230, 182, 44, 0.12)",
+  trendUpBg: "rgba(46, 158, 98, 0.22)",
+  trendUpFg: "#C8F5DC",
+  trendDownBg: "rgba(214, 122, 58, 0.22)",
+  trendDownFg: "#F8DCC4",
+  trendFlatBg: "rgba(255, 255, 255, 0.08)",
+  trendFlatFg: "rgba(247, 244, 236, 0.86)",
+  heroTrack: "rgba(255, 255, 255, 0.14)",
+  heroStrip: "rgba(255, 255, 255, 0.07)",
+  heroStripLine: "rgba(255, 255, 255, 0.10)",
+  inputFill: "#F7F7F5",
   tabActivePill: "#FBF3D5",
   /** Warm-gold shadow tint. */
   shadowGold: "#8A6B1E",

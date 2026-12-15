@@ -934,6 +934,33 @@ export const routePlans = pgTable(
   ],
 ).enableRLS();
 
+/** ASM-set monthly POB and call targets for one MR (migration 0021). */
+export const mrMonthlyTargets = pgTable(
+  "mr_monthly_targets",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    mrUserId: uuid("mr_user_id")
+      .notNull()
+      .references(() => users.id),
+    monthYear: text("month_year").notNull(),
+    pobTarget: numeric("pob_target", { precision: 12, scale: 2 }).notNull().default("0"),
+    doctorCallTarget: integer("doctor_call_target").notNull().default(0),
+    chemistCallTarget: integer("chemist_call_target").notNull().default(0),
+    setByUserId: uuid("set_by_user_id")
+      .notNull()
+      .references(() => users.id),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    unique("mr_monthly_targets_mr_month_key").on(t.mrUserId, t.monthYear),
+    check("mr_monthly_targets_month_year_format", sql`month_year ~ '^\\d{4}-(0[1-9]|1[0-2])$'`),
+    check("mr_monthly_targets_pob_non_negative", sql`pob_target >= 0`),
+    check("mr_monthly_targets_doctor_calls_non_negative", sql`doctor_call_target >= 0`),
+    check("mr_monthly_targets_chemist_calls_non_negative", sql`chemist_call_target >= 0`),
+  ],
+).enableRLS();
+
 /** A stop is one doctor (+ checked linked chemists) or one independent chemist; see route_stop_targets. */
 export const routePlanStops = pgTable(
   "route_plan_stops",

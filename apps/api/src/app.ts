@@ -30,6 +30,7 @@ import { meRoutes } from "./routes/me.ts";
 import { microAreaRoutes } from "./routes/micro-areas.ts";
 import { morningBundleRoutes } from "./routes/morning-bundle.ts";
 import { mrAssignmentRoutes } from "./routes/mr-assignments.ts";
+import { mrInsightRoutes } from "./routes/mr-insights.ts";
 import { myPlannerRoutes } from "./routes/my-planner.ts";
 import { notificationRoutes } from "./routes/notifications.ts";
 import { productRoutes } from "./routes/products.ts";
@@ -113,6 +114,7 @@ export function createApp(deps: AppDeps): Express {
       ...reportRoutes({ sessions: deps.sessions }),
       ...exportRoutes({ sessions: deps.sessions, limit: rateLimits.exportPerUser, ...(deps.exportGate ? { gate: deps.exportGate } : {}) }),
       ...meRoutes({ sessions: deps.sessions }),
+      ...mrInsightRoutes({ sessions: deps.sessions }),
       ...routePlanRoutes({ sessions: deps.sessions, publisher: hub }),
       ...myPlannerRoutes({ sessions: deps.sessions }),
       ...syncRoutes({ sessions: deps.sessions, publisher: hub, batchLimit: rateLimits.syncBatchPerUser, jointVisit }),

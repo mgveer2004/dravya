@@ -148,6 +148,13 @@
       "when": 1797066522717,
       "tag": "0020_scoring_hardening_and_rbm_alerts",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1797152922717,
+      "tag": "0021_mr_monthly_targets",
+      "breakpoints": true
     }
   ]
 }

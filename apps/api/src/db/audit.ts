@@ -9,7 +9,7 @@ import { pgConnectionParams } from "./connection.ts";
 
 const APP_ROLES = ["app_request", "app_import_matcher", "app_reporting", "app_admin"] as const;
 const API_ROLES = ["anon", "authenticated", "service_role"] as const;
-const EXPECTED_PUBLIC_TABLES = 49;
+const EXPECTED_PUBLIC_TABLES = 50;
 /** Zero-privilege runtime logins (migration 0012) and the single constrained role each may SET ROLE into. */
 const LOGIN_ROLES = [
   { login: "dravya_api_request", target: "app_request" },
@@ -877,6 +877,48 @@ async function main(): Promise<void> {
     );
     const asmProbe = await probe("SET LOCAL ROLE app_request; SELECT asm_verified_status FROM public.doctor_visit_logs LIMIT 1");
     record("live probe: app_request SELECT doctor_visit_logs.asm_verified_status is denied", asmProbe !== null, asmProbe ?? "allowed");
+
+    // 6g. MR monthly targets (migration 0021).
+    const [targetShape] = await rows<{
+      forced: boolean;
+      policies: number;
+      mr_self: boolean;
+      manager_write: boolean;
+      request_select: boolean;
+      no_delete: boolean;
+      key_locked: boolean;
+      closed: boolean;
+    }>(`
+      SELECT (SELECT c.relrowsecurity AND c.relforcerowsecurity FROM pg_class AS c
+              WHERE c.oid = 'public.mr_monthly_targets'::regclass) AS forced,
+             (SELECT count(*)::int FROM pg_policies WHERE schemaname = 'public' AND tablename = 'mr_monthly_targets') AS policies,
+             EXISTS (SELECT 1 FROM pg_policies
+                     WHERE schemaname = 'public' AND policyname = 'mr_monthly_targets_mr_select'
+                       AND qual LIKE '%current_user_id%' AND qual LIKE '%''MR''%'
+                       AND qual NOT LIKE '%my_subtree_user_ids%') AS mr_self,
+             EXISTS (SELECT 1 FROM pg_policies
+                     WHERE schemaname = 'public' AND policyname = 'mr_monthly_targets_manager_insert'
+                       AND with_check LIKE '%my_subtree_user_ids%' AND with_check LIKE '%''CEO''%'
+                       AND with_check LIKE '%set_by_user_id%') AS manager_write,
+             has_table_privilege('app_request', 'public.mr_monthly_targets', 'SELECT') AS request_select,
+             NOT has_table_privilege('app_request', 'public.mr_monthly_targets', 'DELETE') AS no_delete,
+             NOT has_column_privilege('app_request', 'public.mr_monthly_targets', 'mr_user_id', 'UPDATE') AS key_locked,
+             NOT (has_table_privilege('app_reporting', 'public.mr_monthly_targets', 'SELECT')
+                  OR has_table_privilege('app_import_matcher', 'public.mr_monthly_targets', 'SELECT')
+                  OR has_table_privilege('app_admin', 'public.mr_monthly_targets', 'SELECT')) AS closed`);
+    record(
+      "mr monthly targets: FORCE RLS; an MR reads only their own row; managers write subtree MRs; the key is not updatable; no other grantee",
+      !!targetShape &&
+        targetShape.forced &&
+        targetShape.policies === 4 &&
+        targetShape.mr_self &&
+        targetShape.manager_write &&
+        targetShape.request_select &&
+        targetShape.no_delete &&
+        targetShape.key_locked &&
+        targetShape.closed,
+      targetShape,
+    );
 
     // 7. Session bootstrap works live and fails closed.
     const sessionErr = await probe("SELECT app.begin_session($1, 'MR')", ["00000000-0000-4000-8000-000000000000"]);

@@ -57,8 +57,8 @@ describe("SQLCipher migration v6 (FAILED outbox rows may return to PENDING)", ()
       [failed],
     );
 
-    assert.equal(await runMigrations(db), 6);
-    assert.equal(await getUserVersion(db), 6);
+    assert.equal(await runMigrations(db), MIGRATIONS.length);
+    assert.equal(await getUserVersion(db), MIGRATIONS.length);
 
     const doctor = await db.getFirstAsync<{ completed_visit_stage: number; is_dispensing_doctor: number }>(
       "SELECT completed_visit_stage, is_dispensing_doctor FROM doctor_execution_meta WHERE doctor_id = ?",
@@ -91,7 +91,7 @@ describe("SQLCipher migration v6 (FAILED outbox rows may return to PENDING)", ()
     await markOutboxResult(db, [{ client_uuid: synced, status: "ACCEPTED" }]);
     await assert.rejects(db.runAsync("UPDATE local_outbox_queue SET sync_status = 'PENDING' WHERE client_uuid = ?", [synced]), /terminal/);
 
-    assert.equal(await runMigrations(db), 6);
+    assert.equal(await runMigrations(db), MIGRATIONS.length);
     assert.equal((await db.getFirstAsync<{ n: number }>("SELECT COUNT(*) AS n FROM doctor_execution_meta", []))?.n, 1);
     assert.equal((await db.getFirstAsync<{ n: number }>("SELECT COUNT(*) AS n FROM local_outbox_queue", []))?.n, 2);
   });

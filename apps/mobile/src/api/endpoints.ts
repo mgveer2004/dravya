@@ -1,10 +1,14 @@
 import {
   JointVisitListResponseSchema,
+  MrPerformanceResponseSchema,
+  MrPlannerResponseSchema,
   MrSummaryResponseSchema,
   ProductListResponseSchema,
   TeamSummaryResponseSchema,
   TrackingSettingsResponseSchema,
   type JointVisitListResponse,
+  type MrPerformanceResponse,
+  type MrPlannerResponse,
   type MrSummaryResponse,
   type ProductListResponse,
   type TeamSummaryResponse,
@@ -115,6 +119,17 @@ export function createEndpoints(api: Pick<ApiClient, "request">) {
     /** GET /api/tracking-settings: the live system_settings thresholds (a small fixed table, intentionally unpaginated). */
     getTrackingSettings: (signal?: AbortSignal): Promise<TrackingSettingsResponse> =>
       get("/api/tracking-settings", TrackingSettingsResponseSchema, signal),
+
+    /** GET /api/me/performance: live MR scorecard for the IST month or today, including the ASM target when one exists. */
+    getMyPerformance: (
+      query: { period: "month" | "today"; month: string },
+      signal?: AbortSignal,
+    ): Promise<MrPerformanceResponse> =>
+      get(`/api/me/performance${buildQuery({ period: query.period, month: query.month })}`, MrPerformanceResponseSchema, signal),
+
+    /** GET /api/me/planner: published routes in an inclusive date window (max 62 days), with read-only stop previews. */
+    getMyPlanner: (query: { from: string; to: string }, signal?: AbortSignal): Promise<MrPlannerResponse> =>
+      get(`/api/me/planner${buildQuery(query)}`, MrPlannerResponseSchema, signal),
 
     /** PATCH /api/notifications/:id/read: idempotent (the original read time is kept). */
     markNotificationRead: async (id: string, signal?: AbortSignal): Promise<NotificationItem> => {

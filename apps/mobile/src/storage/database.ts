@@ -167,6 +167,61 @@ export const MIGRATIONS: readonly string[] = [
     SELECT RAISE(ABORT, 'local_outbox_queue row is already terminal');
   END;
   `,
+  // v7 (Step 4.6): personal planner reminders, plus the last successful planner and performance payloads.
+  `
+  CREATE TABLE IF NOT EXISTS planner_personal_events (
+    id TEXT PRIMARY KEY NOT NULL,
+    event_date TEXT NOT NULL CHECK (length(event_date) = 10),
+    title TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 120),
+    event_time TEXT NULL CHECK (event_time IS NULL OR length(event_time) = 5),
+    linked_entity_type TEXT NULL CHECK (linked_entity_type IS NULL OR linked_entity_type IN ('DOCTOR', 'CHEMIST')),
+    linked_entity_id TEXT NULL,
+    linked_entity_name TEXT NULL,
+    note TEXT NULL CHECK (note IS NULL OR length(note) <= 2000),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    CHECK ((linked_entity_type IS NULL) = (linked_entity_id IS NULL))
+  );
+
+  CREATE INDEX IF NOT EXISTS planner_personal_events_date_idx
+    ON planner_personal_events (event_date, event_time);
+
+  CREATE TABLE IF NOT EXISTS planner_cache (
+    user_id TEXT NOT NULL,
+    cache_key TEXT NOT NULL,
+    fetched_at TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    PRIMARY KEY (user_id, cache_key)
+  );
+
+  CREATE TABLE IF NOT EXISTS performance_cache (
+    user_id TEXT NOT NULL,
+    cache_key TEXT NOT NULL,
+    fetched_at TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    PRIMARY KEY (user_id, cache_key)
+  );
+  `,
+  // v8 (Step 4.6 polish): personal reminder category. Applied once via user_version; existing rows receive GENERAL.
+  // Triggers reject any other value. SQLite ADD COLUMN has no IF NOT EXISTS on the builds we ship, so this stays
+  // in its own version instead of being re-run.
+  `
+  ALTER TABLE planner_personal_events ADD COLUMN category TEXT NOT NULL DEFAULT 'GENERAL';
+
+  CREATE TRIGGER planner_personal_events_category_insert
+  BEFORE INSERT ON planner_personal_events
+  WHEN NEW.category NOT IN ('ASM_MEETING', 'DOCTOR_FOLLOWUP', 'CHEMIST_VISIT', 'SAMPLE_DROP', 'GENERAL')
+  BEGIN
+    SELECT RAISE(ABORT, 'planner event category is not allowed');
+  END;
+
+  CREATE TRIGGER planner_personal_events_category_update
+  BEFORE UPDATE OF category ON planner_personal_events
+  WHEN NEW.category NOT IN ('ASM_MEETING', 'DOCTOR_FOLLOWUP', 'CHEMIST_VISIT', 'SAMPLE_DROP', 'GENERAL')
+  BEGIN
+    SELECT RAISE(ABORT, 'planner event category is not allowed');
+  END;
+  `,
 ];
 
 export async function getUserVersion(db: SqlDatabase): Promise<number> {

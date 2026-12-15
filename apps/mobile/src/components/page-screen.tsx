@@ -1,7 +1,7 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { useRouter } from "expo-router";
 import type { ReactNode } from "react";
-import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
+import { KeyboardAvoidingView, Platform, RefreshControl, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { colors, fontScale, getScreenPadding, spacing, touchTarget, typography } from "../theme/tokens";
 import { AmbientScreenBackdrop } from "./ambient-screen-backdrop";
@@ -12,11 +12,13 @@ type PageScreenProps = {
   subtitle?: string;
   /** Show a back arrow (screens opened from a shortcut rather than from the tab bar). */
   showBack?: boolean;
+  refreshing?: boolean;
+  onRefresh?: () => void;
   children: ReactNode;
 };
 
 /** Scrollable themed page on the ambient canvas with a title row; clears the bottom tab bar. */
-export function PageScreen({ title, subtitle, showBack = false, children }: PageScreenProps) {
+export function PageScreen({ title, subtitle, showBack = false, refreshing = false, onRefresh, children }: PageScreenProps) {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
@@ -30,6 +32,11 @@ export function PageScreen({ title, subtitle, showBack = false, children }: Page
           contentContainerStyle={[styles.content, { paddingHorizontal: gutter, paddingBottom: insets.bottom + 96 }]}
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
+          refreshControl={
+            onRefresh ? (
+              <RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={[colors.goldText]} tintColor={colors.goldText} />
+            ) : undefined
+          }
         >
           <View style={styles.titleRow}>
             {showBack ? (

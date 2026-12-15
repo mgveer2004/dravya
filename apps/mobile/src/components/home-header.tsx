@@ -127,7 +127,7 @@ function ProfileSheet({
 }) {
   const { state } = useSession();
   const insets = useSafeAreaInsets();
-  const { confirmSignOut, signingOut } = useSignOut();
+  const { confirmSignOut, signingOut, signOutDialog } = useSignOut();
   const user = state.authUser;
 
   const territoryLines: string[] =
@@ -138,6 +138,7 @@ function ProfileSheet({
         : (state.bootstrap?.territory.areas ?? []).map((a) => a.name);
 
   return (
+    <>
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose} statusBarTranslucent>
       <View style={styles.backdrop}>
         <Pressable style={styles.backdropFill} onPress={onClose} accessibilityLabel="Close profile" accessibilityRole="button" />
@@ -173,6 +174,8 @@ function ProfileSheet({
         </View>
       </View>
     </Modal>
+    {signOutDialog}
+    </>
   );
 }
 

@@ -17,7 +17,7 @@ export default function MrProfile() {
   const router = useRouter();
   const { state } = useSession();
   const isOnline = useIsOnline();
-  const { confirmSignOut, signingOut } = useSignOut();
+  const { confirmSignOut, signingOut, signOutDialog } = useSignOut();
 
   const user = state.authUser;
   const areas = state.bootstrap?.territory.areas ?? [];
@@ -83,7 +83,20 @@ export default function MrProfile() {
         <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
       </PressableScale>
 
+      <PressableScale accessibilityLabel="My Performance" onPress={() => router.push("/(mr)/performance")} style={styles.link}>
+        <View style={styles.linkLeft}>
+          <View style={styles.iconCircle}>
+            <Ionicons name="trophy-outline" size={20} color={colors.goldText} />
+          </View>
+          <Text style={styles.linkText} numberOfLines={1} maxFontSizeMultiplier={fontScale.header}>
+            My Performance
+          </Text>
+        </View>
+        <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
+      </PressableScale>
+
       <Button label="Sign Out" variant="secondary" leadingIcon="log-out-outline" onPress={confirmSignOut} loading={signingOut} />
+      {signOutDialog}
     </PageScreen>
   );
 }

@@ -31,7 +31,7 @@ export function QuickActions({ planner, eodPending, onActivityLogs, onPlanner, o
       <View style={styles.grid}>
         <Tile icon="time-outline" title="Activity Logs" subtitle="Visit history & forms" onPress={onActivityLogs} />
         <Tile icon="calendar-outline" title="My Planner" subtitle={planner.text} dot={dots.planner} onPress={onPlanner} />
-        <Tile icon="trophy-outline" title="Performance" subtitle="Team visit ranking" onPress={onPerformance} />
+        <Tile icon="trophy-outline" title="Performance" subtitle="Your monthly scorecard" onPress={onPerformance} />
         <Tile icon="document-text-outline" title="EOD Reports" subtitle="Daily summary & status" dot={dots.eod} onPress={onEodReports} />
       </View>
     </View>

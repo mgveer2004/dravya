@@ -13,6 +13,7 @@ import { isJointVisitDay, jointVisitBannerText } from "../../../features/home/jo
 import { JointVisitBanner } from "../../../features/home/joint-visit-banner";
 import { MetricCards } from "../../../features/home/metric-cards";
 import { resolvePlannerSubtitle } from "../../../features/home/planner-subtitle";
+import { useTodayReminderTitle } from "../../../features/planner/use-today-reminder";
 import { QuickActions } from "../../../features/home/quick-actions";
 import { resolveTodayMetrics } from "../../../features/home/today-metrics";
 import { useTrackerView } from "../../../features/tracker/use-tracker-snapshot";
@@ -53,6 +54,7 @@ export default function MrHome() {
   const [starting, setStarting] = useState(false);
   const gutter = getScreenPadding(width);
   const todayIst = getCurrentIstDateString();
+  const todayReminder = useTodayReminderTitle();
   const payload = prefetch.result?.payload ?? null;
   const pending = state.pendingOutboxCount;
 
@@ -168,7 +170,7 @@ export default function MrHome() {
         </View>
 
         <QuickActions
-          planner={resolvePlannerSubtitle(null)}
+          planner={resolvePlannerSubtitle(todayReminder)}
           eodPending={home.kind === "ROUTE" && home.status !== "COMPLETED"}
           onActivityLogs={() => router.push("/(mr)/activity-logs")}
           onPlanner={() => router.push("/(mr)/planner")}
