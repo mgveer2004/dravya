@@ -28,11 +28,13 @@ export type HeroInput = {
   prefetchStatus?: PrefetchStatus | null;
   /** Today's route on this phone's tracker: OPEN or ENDED here win over a server status that has not synced yet. */
   trackingStatus?: "OPEN" | "ENDED" | null;
+  /** Today's IST date. A route whose `istDate` is earlier is ended and is not Resume Active Route. */
+  todayIst?: string | null;
 };
 
 const plural = (count: number, singular: string) => `${count} ${singular}${count === 1 ? "" : "s"}`;
 
-export function resolveHeroModel({ home, hydrating, isOnline = null, prefetchStatus = null, trackingStatus = null }: HeroInput): HeroModel {
+export function resolveHeroModel({ home, hydrating, isOnline = null, prefetchStatus = null, trackingStatus = null, todayIst = null }: HeroInput): HeroModel {
   // Benched is known from /api/me before any route data exists, so it never needs the skeleton.
   if (home.kind === "BENCHED") return { kind: "DISABLED", message: HERO_MESSAGES.benched, canDownload: false };
   if (hydrating) return { kind: "LOADING" };
@@ -53,7 +55,11 @@ export function resolveHeroModel({ home, hydrating, isOnline = null, prefetchSta
   }
 
   const targets = home.doctorCount + home.chemistCount + home.linkedChemistCount;
-  const entry = resolveRouteEntry(home.status, trackingStatus ?? null);
+  const entry = resolveRouteEntry(
+    home.status,
+    trackingStatus ?? null,
+    todayIst ? { routeDate: home.istDate, todayIst } : undefined,
+  );
   const status: RouteStatus = entry === "SUMMARY" ? "COMPLETED" : entry === "RESUME" ? "IN_PROGRESS" : "PLANNED";
   if (status === "COMPLETED") {
     return { kind: "ACTIVE", status, title: "View Today's Summary", subtitle: `${home.completedStops} of ${plural(home.totalStops, "stop")} completed`, live: false };

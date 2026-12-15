@@ -1,4 +1,5 @@
 import "./support/quiet.ts";
+import { routeAutoCloseMs } from "@dravya/shared";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { after, before, describe, it } from "node:test";
@@ -7,7 +8,7 @@ import { closingItem, createFieldHarness, iso, visitItem, type Harness, type Jso
 
 /**
  * Step 4.4 Pass 3.5A (migration 0017): offline AD_HOC_STOP_ADDED, revisiting an MR_DIVERTED target, ROUTE_ENDED with
- * the mandatory End Route note, and the 10 PM IST auto-close that keeps working with eod_note = NULL. Real Express
+ * the mandatory End Route note, and the 11:30 PM IST auto-close that keeps working with eod_note = NULL. Real Express
  * HTTP over PGlite with forced RLS; one scenario runs top to bottom.
  */
 describe("flexible route day: ad-hoc sync, revisitable diverts, End Route note (HTTP + PGlite)", () => {
@@ -211,9 +212,9 @@ describe("flexible route day: ad-hoc sync, revisitable diverts, End Route note (
       );
     });
 
-    it("the 10 PM IST auto-close still ends a forgotten route with eod_note = NULL; a late ROUTE_ENDED then fills the note once", async () => {
+    it("the 11:30 PM IST auto-close still ends a forgotten route with eod_note = NULL; a late ROUTE_ENDED then fills the note once", async () => {
       h.ok(await h.call("MR3", "POST", `/api/routes/${h.route.MR3_TODAY}/start`, {}));
-      await owner("SELECT app_private.auto_close_eod_routes()");
+      await owner("SELECT app_private.auto_close_eod_routes($1::timestamptz)", [new Date(routeAutoCloseMs(h.today)).toISOString()]);
       const closed = await planOf("MR3_TODAY");
       assert.ok(closed.route_ended_at);
       assert.equal(closed.eod_note, null);

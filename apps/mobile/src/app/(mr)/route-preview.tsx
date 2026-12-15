@@ -15,7 +15,7 @@ import { routeTrackingStatus } from "../../features/tracker/view-models";
 import { routeStatusLabel, type RouteStatus } from "../../home/mr-home-state";
 import { useMrHome } from "../../home/use-mr-home";
 import { colors, spacing, touchTarget, typography } from "../../theme/tokens";
-import { formatIstDateLabel, formatIstTime } from "../../utils/ist-date";
+import { formatIstDateLabel, formatIstTime, getCurrentIstDateString } from "../../utils/ist-date";
 
 /** Today's Stop List Preview, read from the offline bundle, with Start Navigation pinned in the thumb zone. */
 export default function RoutePreview() {
@@ -24,10 +24,16 @@ export default function RoutePreview() {
   const { home, prefetch } = useMrHome();
   const plan = useTodayRoutePlan();
   const tracker = useTrackerView();
-  const trackingStatus = routeTrackingStatus(tracker.state, plan?.id ?? null);
+  const todayIst = getCurrentIstDateString();
+  const trackingStatus = routeTrackingStatus(tracker.state, plan?.id ?? null, todayIst);
   const navigation = useStartNavigation(plan);
   const goBack = () => (router.canGoBack() ? router.back() : router.replace("/(mr)"));
-  const entry = resolveRouteEntry(home.kind === "ROUTE" ? home.status : null, trackingStatus);
+  const routeDate = home.kind === "ROUTE" ? home.istDate : (plan?.plan_date ?? null);
+  const entry = resolveRouteEntry(
+    home.kind === "ROUTE" ? home.status : null,
+    trackingStatus,
+    routeDate ? { routeDate, todayIst } : undefined,
+  );
   const summaryMode = entry === "SUMMARY";
   const shownStatus: RouteStatus = entry === "SUMMARY" ? "COMPLETED" : entry === "RESUME" ? "IN_PROGRESS" : "PLANNED";
   const canNavigate = home.kind === "ROUTE" && !summaryMode && plan !== null && tracker.hydrated;

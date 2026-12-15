@@ -3,6 +3,7 @@
  *
  *   pnpm --filter api db:audit
  */
+import { ROUTE_AUTO_CLOSE_CRON_UTC, ROUTE_AUTO_CLOSE_LABEL_IST, ROUTE_AUTO_CLOSE_UTC_LABEL } from "@dravya/shared";
 import pg from "pg";
 import { logger } from "../logger.ts";
 import { pgConnectionParams } from "./connection.ts";
@@ -268,8 +269,8 @@ async function main(): Promise<void> {
     );
     const eodClose = jobs.find((j) => j.jobname === "dravya-eod-auto-close-routes");
     record(
-      "cron: EOD route auto-close at 16:30 UTC (10:00 PM IST) is active",
-      eodClose?.schedule === "30 16 * * *" && eodClose.active && eodClose.command.includes("auto_close_eod_routes"),
+      `cron: EOD route auto-close at ${ROUTE_AUTO_CLOSE_UTC_LABEL} (${ROUTE_AUTO_CLOSE_LABEL_IST}) is active`,
+      eodClose?.schedule === ROUTE_AUTO_CLOSE_CRON_UTC && eodClose.active && eodClose.command.includes("auto_close_eod_routes"),
       eodClose ?? "missing",
     );
     const cronHelpers = await rows<{ proname: string; secdef: boolean; config: string[] | null; public_exec: boolean }>(

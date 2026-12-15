@@ -11,6 +11,7 @@ import type { DbClient } from "./db/types.ts";
 import { logger } from "./logger.ts";
 import { createLiveHub } from "./realtime/live-hub.ts";
 import { createEmailService } from "./services/email.ts";
+import { closeStaleOpenRoutes, startRouteAutoCloseScheduler } from "./services/route-auto-close.ts";
 import { recomputeAllScores } from "./services/scoring-engine.ts";
 import { startDailyScoreRecompute } from "./services/scoring-scheduler.ts";
 import { attachWebSocketServer } from "./ws.ts";
@@ -127,9 +128,16 @@ const scoringScheduler = startDailyScoreRecompute({
   logger,
 });
 
+const routeAutoClose = startRouteAutoCloseScheduler({
+  nodeEnv: env.NODE_ENV,
+  closeStale: (now) => sessions.withAdminSession((client) => closeStaleOpenRoutes(client, now)),
+  logger,
+});
+
 async function shutdown(reason: string, exitCode: number): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
+  routeAutoClose.stop();
   scoringScheduler.stop();
   logger.info({ reason }, "graceful shutdown started");
 

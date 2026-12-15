@@ -88,7 +88,7 @@ If an MR is out in the field and bumps into a doctor unexpectedly (or inside a h
 
   * **If NOT approved by 9:30 PM IST:** The nightly `pg_cron` job automatically marks the visit and its `questionnaire_instances` record as `INVALIDATED`. It is excluded from KPIs, `total_visit_count` does not increment, and it is excluded from Phase 2 AI history.
 
-* **The 10:00 PM IST EOD Route Auto-Close:** Separately, the nightly `pg_cron` job auto-closes any route the MR never ended at **10:00 PM IST (`16:30 UTC`)**, 30 minutes after the ad-hoc invalidation cutoff.
+* **The 11:30 PM IST EOD Route Auto-Close:** Separately, the nightly `pg_cron` job auto-closes any route the MR never ended at **11:30 PM IST (`18:00 UTC`)**, two hours after the ad-hoc invalidation cutoff. The API runs the same close once on startup, so a missed night still ends routes from earlier IST dates. Today's route stays open until 11:30 PM IST.
 
 ### 3. Separating Personal Calendars vs. the Route Planner
 

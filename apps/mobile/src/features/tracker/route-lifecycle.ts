@@ -1,17 +1,11 @@
+import { isPastIstRouteDate, routeAutoCloseMs } from "@dravya/shared";
 import { loadMorningPrefetch } from "../../storage/home-cache";
 import type { SqlDatabase } from "../../storage/sql";
 import { getCurrentIstDateString } from "../../utils/ist-date";
 
-/** Mirrors the 10:00 PM IST pg_cron auto-close. */
-const ROUTE_CUTOFF_IST_TIME = "T22:00:00+05:30";
-
-/**
- * 22:00 IST on the IST calendar day of `startedAtMs`.
- * A session that began before this instant can be closed by the cron; one that began after it cannot
- * (the job has already passed).
- */
+/** 23:30 IST on the IST calendar day of `startedAtMs`. Mirrors the shared route auto-close cutoff. */
 export const routeCutoffMs = (startedAtMs: number): number =>
-  Date.parse(`${getCurrentIstDateString(new Date(startedAtMs))}${ROUTE_CUTOFF_IST_TIME}`);
+  routeAutoCloseMs(getCurrentIstDateString(new Date(startedAtMs)));
 
 /** What today's downloaded bundle says about one plan. UNKNOWN means that plan is not in today's cache. */
 export type CachedRoutePhase = "ACTIVE" | "ENDED" | "NOT_STARTED" | "UNKNOWN";
@@ -27,16 +21,24 @@ export async function loadCachedRoutePhase(db: SqlDatabase, userId: string, rout
 
 /**
  * Whether a TRACKING session is still the live route.
- * The 10 PM job only closes routes that had already started. A bundle that still says ACTIVE or NOT_STARTED
- * wins over the clock, and a session that itself started after 22:00 IST was never closed by that job.
- * With no bundle, a session left open from earlier in the day is dropped so tracking does not run all night.
+ * A session whose IST calendar day is already over is expired, even when the bundle still says active
+ * or the session itself started after 23:30 IST. On the same IST day, a bundle that still says ACTIVE or
+ * NOT_STARTED wins over the clock. With no bundle, a session left open from before 23:30 IST is dropped
+ * so tracking does not run all night. A session that itself started after 23:30 IST on this same day was
+ * never closed by that job.
  */
 export function sessionSurvivesCutoff(input: {
   phase: CachedRoutePhase;
   startedAtMs: number;
   nowMs: number;
   planMarkedStarted: boolean;
+  /** Plan date (`YYYY-MM-DD`) when the caller has it. An earlier IST day never stays live. */
+  routeDate?: string | null;
 }): boolean {
+  const todayIst = getCurrentIstDateString(new Date(input.nowMs));
+  const sessionDate = getCurrentIstDateString(new Date(input.startedAtMs));
+  if (isPastIstRouteDate(sessionDate, todayIst)) return false;
+  if (input.routeDate && isPastIstRouteDate(input.routeDate, todayIst)) return false;
   if (input.phase === "ENDED") return false;
   const cutoff = routeCutoffMs(input.startedAtMs);
   if (input.nowMs < cutoff) return true;
@@ -49,12 +51,25 @@ export type RouteEntry = "START" | "RESUME" | "SUMMARY";
 export type RouteDayStatus = "PLANNED" | "IN_PROGRESS" | "COMPLETED";
 export type LocalTrackingStatus = "OPEN" | "ENDED" | null;
 
+export type RouteEntryClock = {
+  /** Cached bundle or plan date (`YYYY-MM-DD`). */
+  routeDate?: string | null;
+  /** Today's date in Asia/Kolkata (`YYYY-MM-DD`). */
+  todayIst?: string | null;
+};
+
 /**
  * Server COMPLETED and a local ENDED both close the day.
  * A server route that is already in progress is Resume even when Sign Out wiped the local session.
  * A local OPEN session is Resume even before that start has reached the server.
+ * A route date from an earlier IST day is ended: Home must not offer Resume Active Route for it.
  */
-export function resolveRouteEntry(homeStatus: RouteDayStatus | null, trackingStatus: LocalTrackingStatus): RouteEntry {
+export function resolveRouteEntry(
+  homeStatus: RouteDayStatus | null,
+  trackingStatus: LocalTrackingStatus,
+  clock?: RouteEntryClock,
+): RouteEntry {
+  if (clock?.routeDate && clock.todayIst && isPastIstRouteDate(clock.routeDate, clock.todayIst)) return "SUMMARY";
   if (homeStatus === "COMPLETED" || trackingStatus === "ENDED") return "SUMMARY";
   if (homeStatus === "IN_PROGRESS" || trackingStatus === "OPEN") return "RESUME";
   return "START";

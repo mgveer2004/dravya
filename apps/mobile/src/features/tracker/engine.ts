@@ -527,7 +527,7 @@ export function endRoute(state: TrackerState, nowMs: number, eodNote: string): T
 
 /**
  * A different plan was started on this phone while an older route was still open: closes it locally exactly like End
- * Route but queues no ROUTE_ENDED (there is no MR note); the server's 10 PM IST job ends it with eod_note = NULL.
+ * Route but queues no ROUTE_ENDED (there is no MR note); the server's 11:30 PM IST job ends it with eod_note = NULL.
  */
 export function abandonRoute(state: TrackerState, nowMs: number): TrackerStep {
   return state.status === "ENDED" ? unchanged(state) : closeRoute(state, nowMs, null);

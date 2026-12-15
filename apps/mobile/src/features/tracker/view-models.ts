@@ -1,5 +1,6 @@
-import { EOD_NOTE_MAX_LENGTH, EOD_NOTE_MIN_LENGTH, type VisitOutcomeStatus } from "@dravya/shared";
+import { EOD_NOTE_MAX_LENGTH, EOD_NOTE_MIN_LENGTH, isPastIstRouteDate, type VisitOutcomeStatus } from "@dravya/shared";
 import type { RoutePlan } from "../../api/read-models";
+import { getCurrentIstDateString } from "../../utils/ist-date";
 import { projectElapsedMs, projectWallMs } from "./clock";
 import { arrivalRadiusM, MAX_COARSE_ACCURACY_M, type TrackerConfig } from "./config";
 import { distanceToPinM } from "./geo";
@@ -747,8 +748,12 @@ export function composeReason(choice: string | null, note: string): ReasonResult
 
 export type RouteTrackingStatus = "OPEN" | "ENDED" | null;
 
-/** Whether today's plan is being tracked on this phone right now (Resume Active Route) or was ended here. */
-export function routeTrackingStatus(state: TrackerState | null, planId: string | null): RouteTrackingStatus {
+/**
+ * Whether today's plan is being tracked on this phone right now (Resume Active Route) or was ended here.
+ * A session whose IST day is already over is not an open route, so Home does not offer Resume for it.
+ */
+export function routeTrackingStatus(state: TrackerState | null, planId: string | null, todayIst?: string): RouteTrackingStatus {
   if (!state || !planId || state.routePlanId !== planId) return null;
+  if (todayIst && isPastIstRouteDate(getCurrentIstDateString(new Date(state.startedAtMs)), todayIst)) return null;
   return state.status === "TRACKING" ? "OPEN" : "ENDED";
 }

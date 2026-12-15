@@ -359,7 +359,7 @@ describe("reboot / relaunch recovery", () => {
     assert.equal(after.runtime.getSnapshot().state?.status, "TRACKING", "the route itself is kept for when access returns");
   });
 
-  it("with no open route, or one left open past the 10 PM IST cutoff, nothing is re-armed and the stale route is dropped", async () => {
+  it("with no open route, or one left open past the 11:30 PM IST cutoff, nothing is re-armed and the stale route is dropped", async () => {
     const empty = await createRuntimeHarness();
     assert.deepEqual(await empty.runtime.restoreActiveRouteIfNeeded(), { status: "NO_ROUTE" });
     assert.equal(empty.location.continuous, null);
@@ -368,7 +368,7 @@ describe("reboot / relaunch recovery", () => {
     const before = await createRuntimeHarness({ db });
     await before.runtime.startRoute(twoStopRoute().routePlan);
     const startedAt = before.clock.wallMs;
-    assert.equal(new Date(routeCutoffMs(startedAt)).toISOString(), "2026-12-14T16:30:00.000Z");
+    assert.equal(new Date(routeCutoffMs(startedAt)).toISOString(), "2026-12-14T18:00:00.000Z");
 
     before.clock.advance((routeCutoffMs(startedAt) - startedAt) / 1000);
     const after = await createRuntimeHarness({ db, clock: before.clock });

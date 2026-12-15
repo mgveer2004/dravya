@@ -451,7 +451,7 @@ export type AdHocDecisionResponse = z.output<typeof AdHocDecisionResponseSchema>
 export const EndRouteParamsSchema = routeIdParamsSchema;
 export type EndRouteParams = z.output<typeof EndRouteParamsSchema>;
 
-/** The MR's end-of-day note for the ASM: required on every manual End Route (the 10 PM IST auto-close has none). */
+/** The MR's end-of-day note for the ASM: required on every manual End Route (the 11:30 PM IST auto-close has none). */
 export const EOD_NOTE_MIN_LENGTH = 5;
 export const EOD_NOTE_MAX_LENGTH = 2000;
 export const EOD_NOTE_TOO_SHORT_MESSAGE = "Please write at least 5 characters about your day before ending your route.";
@@ -515,7 +515,7 @@ export type EndRouteSummary = z.output<typeof EndRouteSummarySchema>;
 export const EndRouteResponseSchema = z.strictObject({
   route_plan_id: z.uuid(),
   route_ended_at: IsoInstantSchema,
-  /** Null only when the 10 PM IST auto-close ended the route before the MR did. */
+  /** Null only when the 11:30 PM IST auto-close ended the route before the MR did. */
   eod_note: z.string().nullable(),
   summary: EndRouteSummarySchema,
 });

@@ -1,8 +1,11 @@
-import type { DevicePlatform } from "@dravya/shared";
+import { isPastIstRouteDate, type DevicePlatform } from "@dravya/shared";
 import type { RoutePlan } from "../../api/read-models";
+import { loadMorningPrefetch } from "../../storage/home-cache";
 import type { NewOutboxItem, OutboxClock } from "../../storage/outbox";
 import type { SqlDatabase } from "../../storage/sql";
 import { clearTrackerState, commitTrackerStep, loadTrackerConfig, loadTrackerState, type TrackerCommitEffect } from "../../storage/tracker-state";
+import { ensureRouteStartQueued } from "../../sync/route-start-recovery";
+import { getCurrentIstDateString } from "../../utils/ist-date";
 import {
   isLocationReady,
   type BackgroundTaskAdapter,
@@ -17,7 +20,6 @@ import * as engine from "./engine";
 import { isValidFix } from "./geo";
 import { loadCachedRoutePhase, routeCutoffMs, sessionSurvivesCutoff } from "./route-lifecycle";
 import { heartbeatToOutboxItem, routeStartToOutboxItem } from "./outbox-mappers";
-import { ensureRouteStartQueued } from "../../sync/route-start-recovery";
 import { getActiveStop } from "./state-queries";
 import type {
   AdHocStopInput,
@@ -164,7 +166,8 @@ export class TrackerRuntime {
 
   /**
    * Start or resume today's route. A bundle (or local session) that is already ended never opens the map.
-   * An in-progress bundle resumes the same session, including after 22:00 IST when the server has not closed it.
+   * An in-progress bundle resumes the same session, including after 23:30 IST when the server has not closed it.
+   * A plan from an earlier IST day is already over and never opens the map.
    * The returned promise settles only after that session is published, so the map is not opened on an empty snapshot.
    */
   startRoute(plan: RoutePlan): Promise<StartRouteResult> {
@@ -172,6 +175,26 @@ export class TrackerRuntime {
       const ctx = await this.load();
       if (!ctx) throw new engine.TrackerInputError("ROUTE_ENDED", "Sign in to start the route.");
       const now = this.deps.clock.now();
+      const todayIst = getCurrentIstDateString(new Date(now.timestampMs));
+      const todayBundle = await loadMorningPrefetch(ctx.db, ctx.userId, todayIst);
+      const bundledToday = todayBundle?.payload.route_plans.some((item) => item.id === plan.id) ?? false;
+      if (!bundledToday && isPastIstRouteDate(plan.plan_date, todayIst)) {
+        const sessionDate = ctx.state ? getCurrentIstDateString(new Date(ctx.state.startedAtMs)) : null;
+        const staleSession =
+          ctx.state?.status === "TRACKING" && sessionDate !== null && isPastIstRouteDate(sessionDate, todayIst);
+        const staleBundle = await loadMorningPrefetch(ctx.db, ctx.userId, plan.plan_date);
+        const cachedStale = staleBundle?.payload.route_plans.some((item) => item.id === plan.id) ?? false;
+        // Today's bundle (this plan isn't on it) or yesterday's cached copy both mean the calendar day has moved on.
+        if (staleSession || cachedStale || todayBundle !== null) {
+          if (staleSession) {
+            await clearTrackerState(ctx.db, ctx.userId);
+            ctx.state = null;
+            await this.stopHardware();
+            this.publish(null, ctx.config, this.snapshot.lastEvents);
+          }
+          return { ok: false, code: "ROUTE_ALREADY_ENDED", message: ROUTE_ALREADY_ENDED_MESSAGE };
+        }
+      }
       const phase = await loadCachedRoutePhase(ctx.db, ctx.userId, plan.id, new Date(now.timestampMs));
       const serverEnded = Boolean(plan.route_ended_at) || phase === "ENDED";
       const localEnded = ctx.state?.routePlanId === plan.id && ctx.state.status === "ENDED";
@@ -378,7 +401,8 @@ export class TrackerRuntime {
   /**
    * App launch / reboot recovery for a signed-in MR: an open route catches its clocks up, then continuous tracking,
    * the active stop's geofences and the heartbeat are registered again. A downloaded bundle that has ended the
-   * route closes it here. With no bundle, a session left open from before 22:00 IST is dropped.
+   * route closes it here. A session from an earlier IST day is cleared. With no bundle, a session left open
+   * from before 23:30 IST is dropped.
    */
   restoreActiveRouteIfNeeded(): Promise<RestoreResult> {
     return this.enqueue(async (): Promise<RestoreResult> => {
@@ -424,7 +448,7 @@ export class TrackerRuntime {
   }
 
   /**
-   * The open route, or null after reconciling SQLite with the downloaded bundle and the 22:00 IST cutoff.
+   * The open route, or null after reconciling SQLite with the downloaded bundle, the IST calendar day, and the 23:30 IST cutoff.
    * A published null here means the route is really gone — callers must not keep rendering an older session.
    */
   private async openRoute(): Promise<OpenContext | null> {
@@ -437,8 +461,9 @@ export class TrackerRuntime {
   }
 
   /**
-   * Bundle ENDED always closes a local session. Past 22:00 IST, a session is dropped only when the bundle
-   * does not still have the route open and the session itself began before the cron.
+   * Bundle ENDED always closes a local session. A session from an earlier IST day is cleared. Past 23:30 IST
+   * on the same day, a session is dropped only when the bundle does not still have the route open and the
+   * session itself began before the cutoff.
    */
   private async applyServerLifecycle(ctx: Context): Promise<void> {
     const state = ctx.state;

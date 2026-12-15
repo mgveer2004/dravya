@@ -217,6 +217,7 @@ export type ResolveMrHomeInput = {
  */
 export function resolveMrHomeState({ isBenched, payload, todayIst }: ResolveMrHomeInput): MrHomeState {
   if (isBenched) return { kind: "BENCHED" };
+  // A cached bundle from an earlier IST day (yesterday's route, opened offline this morning) is not today's route.
   if (!payload || payload.ist_date !== todayIst) return { kind: "NO_ROUTE", reason: "NOT_DOWNLOADED", dayType: null };
 
   const plan = payload.route_plans.find((p) => p.plan_date === todayIst && p.status === "PUBLISHED");

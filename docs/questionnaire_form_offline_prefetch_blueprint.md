@@ -162,7 +162,7 @@ Created at **Start Navigation** (or on-the-fly for ad-hoc stops). Freezes the ex
 * `status` (`Text`: `'PENDING'`, `'SUBMITTED'`, or `'INVALIDATED'`; default `'PENDING'`) — Tracks form lifecycle.
 * `created_at` / `submitted_at` (`Timestamps`) — When the form was generated and when it was submitted.
 * **Strict Target Rule:** The database enforces that exactly one target is set per row (`doctor_id` for doctors with `chemist_id` null, or `chemist_id` for chemists with `doctor_id` null).
-* **9:30 PM IST Ad-Hoc Invalidation Rule:** If an MR submits an `UNAPPROVED_DEVIATION` visit and the ASM does not approve it before 9:30 PM IST (`16:00 UTC`), the nightly `pg_cron` job sets `status = 'INVALIDATED'`. Invalidated rows are excluded from KPIs, `total_visit_count`, and Phase 2 AI history. (EOD route auto-close remains separate, at 10:00 PM IST / `16:30 UTC`.) Ad-hoc stops are limited to `ACTIVE` doctors/chemists inside the MR's currently assigned Areas; `PENDING_APPROVAL` entities cannot be added.
+* **9:30 PM IST Ad-Hoc Invalidation Rule:** If an MR submits an `UNAPPROVED_DEVIATION` visit and the ASM does not approve it before 9:30 PM IST (`16:00 UTC`), the nightly `pg_cron` job sets `status = 'INVALIDATED'`. Invalidated rows are excluded from KPIs, `total_visit_count`, and Phase 2 AI history. (EOD route auto-close remains separate, at 11:30 PM IST / `18:00 UTC`.) Ad-hoc stops are limited to `ACTIVE` doctors/chemists inside the MR's currently assigned Areas; `PENDING_APPROVAL` entities cannot be added.
 
 ### 4. `questionnaire_response_items` (Individual MR Answers)
 

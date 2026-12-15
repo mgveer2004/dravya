@@ -9,7 +9,7 @@ import { clearTrackerState, loadTrackerState } from "../src/storage/tracker-stat
 import { getCurrentIstDateString } from "../src/utils/ist-date";
 import { payload, plan, stop, USER_ID } from "./support/home-fixtures";
 import { adHocSubject, AREA_ID, BASE, DAY_NOTE, doctorAt, north, T0 } from "./support/tracker-fixtures";
-import { countOf, createRuntimeHarness, outboxTypes } from "./support/tracker-hardware";
+import { countOf, createFakeClock, createRuntimeHarness, outboxTypes } from "./support/tracker-hardware";
 
 const homeFor = (routePlan: ReturnType<typeof plan>) =>
   resolveMrHomeState({ isBenched: false, payload: payload([routePlan]), todayIst: routePlan.plan_date });
@@ -49,11 +49,38 @@ describe("cutoff vs the downloaded bundle", () => {
   const morning = T0;
   const cutoff = routeCutoffMs(morning);
 
-  it("drops a morning session with no bundle once 22:00 IST has passed, and keeps one the bundle still calls active", () => {
+  it("keeps an unbundled session at 23:29 IST and drops it at 23:30 IST, while a bundle that still calls it active wins", () => {
+    assert.equal(new Date(cutoff).toISOString(), "2026-12-14T18:00:00.000Z");
+    assert.equal(sessionSurvivesCutoff({ phase: "UNKNOWN", startedAtMs: morning, nowMs: cutoff - 60_000, planMarkedStarted: false }), true);
     assert.equal(sessionSurvivesCutoff({ phase: "UNKNOWN", startedAtMs: morning, nowMs: cutoff, planMarkedStarted: false }), false);
     assert.equal(sessionSurvivesCutoff({ phase: "ACTIVE", startedAtMs: morning, nowMs: cutoff + 60_000, planMarkedStarted: false }), true);
     assert.equal(sessionSurvivesCutoff({ phase: "ENDED", startedAtMs: morning, nowMs: morning + 60_000, planMarkedStarted: true }), false);
     assert.equal(sessionSurvivesCutoff({ phase: "UNKNOWN", startedAtMs: cutoff + 120_000, nowMs: cutoff + 180_000, planMarkedStarted: false }), true);
+  });
+
+  it("treats a previous IST day's session as ended the next morning, even if it started after 23:30 IST or the bundle still says active", () => {
+    const late = Date.parse("2026-12-15T18:01:00.000Z");
+    const nextMorning = Date.parse("2026-12-16T04:00:00.000Z");
+    assert.equal(sessionSurvivesCutoff({ phase: "UNKNOWN", startedAtMs: late, nowMs: nextMorning, planMarkedStarted: false }), false);
+    assert.equal(sessionSurvivesCutoff({ phase: "ACTIVE", startedAtMs: late, nowMs: nextMorning, planMarkedStarted: true, routeDate: "2026-12-15" }), false);
+    assert.equal(resolveRouteEntry("IN_PROGRESS", "OPEN", { routeDate: "2026-12-15", todayIst: "2026-12-16" }), "SUMMARY");
+    const dayStops = [stop(1, [doctorAt(BASE)])];
+    const staleHome = resolveMrHomeState({
+      isBenched: false,
+      payload: payload([plan(dayStops, { plan_date: "2026-12-15", route_started_at: "2026-12-15T04:00:00.000Z" })], { ist_date: "2026-12-15" }),
+      todayIst: "2026-12-16",
+    });
+    assert.equal(staleHome.kind, "NO_ROUTE");
+    const offlineHero = resolveHeroModel({ home: staleHome, hydrating: false, trackingStatus: "OPEN", isOnline: false, prefetchStatus: "CACHED_OFFLINE" });
+    assert.notEqual(offlineHero.kind === "ACTIVE" ? offlineHero.title : "", "Resume Active Route");
+    const liveYesterday = resolveMrHomeState({
+      isBenched: false,
+      payload: payload([plan(dayStops, { plan_date: "2026-12-15", route_started_at: "2026-12-15T04:00:00.000Z" })], { ist_date: "2026-12-15" }),
+      todayIst: "2026-12-15",
+    });
+    assert.equal(liveYesterday.kind, "ROUTE");
+    const hero = resolveHeroModel({ home: liveYesterday, hydrating: false, trackingStatus: "OPEN", todayIst: "2026-12-16" });
+    assert.equal(hero.kind === "ACTIVE" && hero.title, "View Today's Summary");
   });
 
   it("never opens the map from a snapshot that is not a published TRACKING session", () => {
@@ -81,7 +108,7 @@ describe("Sign Out → re-login → prefetch", () => {
     await saveMorningPrefetch(h.db, USER_ID, payload([{ ...routePlan, plan_date: istDate }], { ist_date: istDate }), new Date(h.clock.wallMs));
   }
 
-  it("an already-ACTIVE route resumes after the wipe, survives the 22:00 IST cutoff, accepts Add Stop, and End Route leaves the session", async () => {
+  it("an already-ACTIVE route resumes after the wipe, survives the 23:30 IST cutoff, accepts Add Stop, and End Route leaves the session", async () => {
     const h = await createRuntimeHarness();
     const cutoff = routeCutoffMs(h.clock.wallMs);
     h.clock.advance((cutoff - h.clock.wallMs) / 1000 + 120);
@@ -108,7 +135,7 @@ describe("Sign Out → re-login → prefetch", () => {
     assert.equal(countOf(await outboxTypes(h.db), "ROUTE_ENDED"), 1);
   });
 
-  it("keeps a morning session past 22:00 IST when today's bundle still has the route active", async () => {
+  it("keeps a morning session past 23:30 IST when today's bundle still has the route active", async () => {
     const h = await createRuntimeHarness();
     const routePlan = plan([stop(1, [doctorAt(BASE)])], { route_started_at: new Date(h.clock.wallMs).toISOString() });
     await bundle(h, routePlan);
@@ -142,6 +169,31 @@ describe("Sign Out → re-login → prefetch", () => {
     const afterWipe = await h.runtime.startRoute(ended);
     assert.deepEqual(afterWipe, { ok: false, code: "ROUTE_ALREADY_ENDED", message: ROUTE_ALREADY_ENDED_MESSAGE });
     assert.notEqual(h.runtime.getSnapshot().state?.status, "TRACKING");
+  });
+
+  it("an active 2026-12-15 session opened on 2026-12-16 while offline is ended: no resume and no map tracking", async () => {
+    const startedAt = Date.parse("2026-12-15T18:01:00.000Z");
+    const h = await createRuntimeHarness({ clock: createFakeClock({ wallMs: startedAt, monotonicMs: 1_000 }) });
+    const routePlan = plan([stop(1, [doctorAt(BASE)])], {
+      plan_date: "2026-12-15",
+      route_started_at: new Date(startedAt).toISOString(),
+    });
+    await bundle(h, routePlan);
+    assert.deepEqual(await h.runtime.startRoute(routePlan), { ok: true, resumed: false });
+    assert.equal(h.runtime.getSnapshot().state?.status, "TRACKING");
+
+    const nextMorning = Date.parse("2026-12-16T04:00:00.000Z");
+    h.clock.advance((nextMorning - h.clock.wallMs) / 1000);
+    const after = await createRuntimeHarness({ db: h.db, clock: h.clock });
+    assert.deepEqual(await after.runtime.restoreActiveRouteIfNeeded(), { status: "NO_ROUTE" });
+    assert.equal(await loadTrackerState(h.db, USER_ID), null);
+    assert.equal(after.location.continuous, null);
+    assert.deepEqual(after.location.armHistory, []);
+
+    const refused = await after.runtime.startRoute(routePlan);
+    assert.deepEqual(refused, { ok: false, code: "ROUTE_ALREADY_ENDED", message: ROUTE_ALREADY_ENDED_MESSAGE });
+    assert.notEqual(after.runtime.getSnapshot().state?.status, "TRACKING");
+    assert.equal(after.location.continuous, null);
   });
 
   it("End Route on a session SQLite no longer has publishes the clear and does not leave a tracking snapshot behind", async () => {

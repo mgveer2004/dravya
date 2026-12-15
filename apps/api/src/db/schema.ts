@@ -899,7 +899,7 @@ export const routePlans = pgTable(
     routeStartedAt: timestamptz("route_started_at"),
     navigationStartedAt: timestamptz("navigation_started_at"),
     routeEndedAt: timestamptz("route_ended_at"),
-    /** MR's End Route note for the ASM (migration 0017). NULL when the 10 PM IST auto-close ended the route. */
+    /** MR's End Route note for the ASM (migration 0017). NULL when the 11:30 PM IST auto-close ended the route. */
     eodNote: text("eod_note"),
     createdAt: createdAt(),
     updatedAt: updatedAt(),

@@ -214,7 +214,7 @@ The MR sees the full day's route. Every stop that is not the active stop is a gr
 
 **Ad-hoc additions.** On today's live route the MR may only append **`ACTIVE`** doctors or chemists inside their currently assigned Areas. `PENDING_APPROVAL` entities cannot be added.
 
-**Nightly cutoffs (`pg_cron`).** Unapproved ad-hoc visits auto-invalidate at **9:30 PM IST (`16:00 UTC`)**. Routes the MR never closed auto-close at **10:00 PM IST (`16:30 UTC`)**.
+**Nightly cutoffs (`pg_cron`).** Unapproved ad-hoc visits auto-invalidate at **9:30 PM IST (`16:00 UTC`)**. Routes the MR never closed auto-close at **11:30 PM IST (`18:00 UTC`)**. The API repeats that close once when the process starts, so a route left open across a reboot still ends: any started route from an earlier IST date, and today's route once 11:30 PM IST has passed. Offline, the phone treats a cached route from an earlier IST date as ended and does not offer Resume Active Route.
 
 A stop entity is finished only by one of these:
 

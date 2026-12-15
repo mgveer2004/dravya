@@ -62,7 +62,7 @@ export default function MrHome() {
 
   const areas = useMemo(() => resolveAreaPills((state.bootstrap?.territory.areas ?? []).map((a) => ({ code: a.code, name: a.name }))), [state.bootstrap]);
   const tracker = useTrackerView();
-  const trackingStatus = routeTrackingStatus(tracker.state, home.kind === "ROUTE" ? home.planId : null);
+  const trackingStatus = routeTrackingStatus(tracker.state, home.kind === "ROUTE" ? home.planId : null, todayIst);
   const livePlan = useMemo(() => {
     if (home.kind !== "ROUTE") return null;
     return routePayload?.route_plans.find((item) => item.id === home.planId) ?? null;
@@ -75,6 +75,7 @@ export default function MrHome() {
     isOnline,
     prefetchStatus: prefetch.result?.status ?? null,
     trackingStatus,
+    todayIst,
   });
   const metrics = resolveTodayMetrics(routePayload, todayIst);
   const kpiView = resolveMrKpi(kpi.loaded?.data ?? null, todayIst);

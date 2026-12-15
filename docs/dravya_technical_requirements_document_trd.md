@@ -286,7 +286,7 @@ Four constrained database roles exist — none hold `BYPASSRLS`, none hold `SUPE
 
 ## 8. Automation, CI/CD & Startup Verification Gates
 
-- **Database-Native Scheduling:** Recurring background jobs (daily 9:30 PM IST / `16:00 UTC` ad-hoc invalidation, daily 10:00 PM IST / `16:30 UTC` EOD route auto-close, daily EOD aggregation, stale sales-line escalation, 28-day PDF purge, distributor escalation, 7-day identity ghost check, monthly missed-cycle computation, and monthly child-partition pre-creation for `pii_access_audit`) run inside PostgreSQL via `pg_cron` and `pg_net`. DPDP erasure cascades run synchronously in Express (never cron-batched).
+- **Database-Native Scheduling:** Recurring background jobs (daily 9:30 PM IST / `16:00 UTC` ad-hoc invalidation, daily 11:30 PM IST / `18:00 UTC` EOD route auto-close (also once on API startup), daily EOD aggregation, stale sales-line escalation, 28-day PDF purge, distributor escalation, 7-day identity ghost check, monthly missed-cycle computation, and monthly child-partition pre-creation for `pii_access_audit`) run inside PostgreSQL via `pg_cron` and `pg_net`. DPDP erasure cascades run synchronously in Express (never cron-batched).
 - **Mandatory Boot & CI Fail-Closed Checks:** Express refuses to boot (and CI fails the build) if any of the following automated checks fail:
   1. **Forced RLS Coverage:** Every table has `ENABLE ROW LEVEL SECURITY` and `FORCE ROW LEVEL SECURITY` plus an explicit policy or documented no-client-access entry.
   2. **Role Safety:** Connected database roles hold zero `BYPASSRLS`, zero `SUPERUSER`, and own zero tables.

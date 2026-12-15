@@ -53,7 +53,7 @@ export type EndRouteResult = {
 /**
  * End Route (one-way): every still-PLANNED target becomes EOD_AUTO_DIVERT (no Red Alert, total_visit_count
  * untouched; MR_DIVERTED and worked targets keep their outcome), `route_ended_at` is stamped with the MR's note and
- * the EOD counts are returned. A repeat call returns the same summary; it only fills in the note when the 10 PM IST
+ * the EOD counts are returned. A repeat call returns the same summary; it only fills in the note when the 11:30 PM IST
  * auto-close ended the route first (eod_note still NULL).
  */
 export async function endRouteForMr(

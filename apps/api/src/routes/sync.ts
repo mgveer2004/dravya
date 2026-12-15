@@ -321,7 +321,7 @@ function handleRouteStart(ctx: Ctx, item: SyncItemOf<"ROUTE_START">): Promise<Ou
 /**
  * ROUTE_ENDED: the offline twin of POST /api/routes/:id/end. Stores the MR's note, closes only still-PLANNED targets
  * as EOD_AUTO_DIVERT (MR_DIVERTED and worked targets keep their outcome) and never raises a Red Alert. One-way, so
- * a replay (or a late item after the 10 PM auto-close) changes nothing but a still-missing note.
+ * a replay (or a late item after the 11:30 PM IST auto-close) changes nothing but a still-missing note.
  */
 function handleRouteEnded(ctx: Ctx, item: SyncItemOf<"ROUTE_ENDED">): Promise<Outcome> {
   const p = item.payload;
