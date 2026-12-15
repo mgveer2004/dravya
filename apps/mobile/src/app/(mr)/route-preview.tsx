@@ -7,11 +7,12 @@ import { Button } from "../../components/button";
 import { Badge, ProgressBar } from "../../components/home-ui";
 import { StopRow } from "../../components/stop-row";
 import { LocationRequiredModal } from "../../features/tracker/components/location-required-modal";
+import { navigationButtonLabel, resolveRouteEntry } from "../../features/tracker/route-lifecycle";
 import { useStartNavigation } from "../../features/tracker/use-start-navigation";
 import { useTodayRoutePlan } from "../../features/tracker/use-today-route-plan";
 import { useTrackerView } from "../../features/tracker/use-tracker-snapshot";
 import { routeTrackingStatus } from "../../features/tracker/view-models";
-import { routeStatusLabel } from "../../home/mr-home-state";
+import { routeStatusLabel, type RouteStatus } from "../../home/mr-home-state";
 import { useMrHome } from "../../home/use-mr-home";
 import { colors, spacing, touchTarget, typography } from "../../theme/tokens";
 import { formatIstDateLabel, formatIstTime } from "../../utils/ist-date";
@@ -26,7 +27,9 @@ export default function RoutePreview() {
   const trackingStatus = routeTrackingStatus(tracker.state, plan?.id ?? null);
   const navigation = useStartNavigation(plan);
   const goBack = () => (router.canGoBack() ? router.back() : router.replace("/(mr)"));
-  const summaryMode = (home.kind === "ROUTE" && home.status === "COMPLETED") || trackingStatus === "ENDED";
+  const entry = resolveRouteEntry(home.kind === "ROUTE" ? home.status : null, trackingStatus);
+  const summaryMode = entry === "SUMMARY";
+  const shownStatus: RouteStatus = entry === "SUMMARY" ? "COMPLETED" : entry === "RESUME" ? "IN_PROGRESS" : "PLANNED";
   const canNavigate = home.kind === "ROUTE" && !summaryMode && plan !== null && tracker.hydrated;
   const fetchedAt = prefetch.result?.fetchedAt ?? null;
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
@@ -38,7 +41,7 @@ export default function RoutePreview() {
       return next;
     });
   };
-  const routeLabel = home.kind === "ROUTE" ? routeStatusLabel(home.status) : "PLANNED";
+  const routeLabel = routeStatusLabel(shownStatus);
 
   return (
     <SafeAreaView style={styles.safe} edges={["top", "left", "right"]}>
@@ -100,7 +103,7 @@ export default function RoutePreview() {
       {canNavigate ? (
         <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, spacing.sm) }]}>
           <Button
-            label={trackingStatus === "OPEN" ? "Resume Navigation" : "Start Navigation"}
+            label={navigationButtonLabel(entry)}
             leadingIcon="navigate"
             loading={navigation.starting}
             onPress={navigation.start}

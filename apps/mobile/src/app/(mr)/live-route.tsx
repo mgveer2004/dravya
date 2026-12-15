@@ -155,6 +155,10 @@ export default function LiveRoute() {
         onOpen={setOverlay}
         onClose={close}
         onCloseWithMessage={closeWithMessage}
+        onEndedRoute={() => {
+          setOverlay(null);
+          router.replace("/(mr)");
+        }}
         onGo={go}
       />
       <LocationRequiredModal visible={locationBlocked} onCancel={goHome} />

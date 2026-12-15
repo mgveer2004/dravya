@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { trackerRuntime } from "../../services/runtime";
 import type { TrackerConfig } from "./config";
 import { expoDeviceClock } from "./expo-adapters";
+import { selectDisplayedTracker } from "./route-lifecycle";
 import type { TrackerSnapshot } from "./runtime";
 import type { TrackerEvent, TrackerState } from "./types";
 
@@ -32,8 +33,8 @@ export type TrackerView = {
 };
 
 /**
- * The live route as a screen should render it. Right after launch the runtime may not have published the persisted
- * route yet (restore still running), so one consistent read fills the gap.
+ * The live route as a screen should render it. Before the runtime's first publish, one SQLite read fills the gap.
+ * After a publish, the snapshot is the only source — a stale read must not put a cleared route back on screen.
  */
 export function useTrackerView(): TrackerView {
   const { snapshot, nowMonotonicMs } = useTrackerSnapshot();
@@ -54,8 +55,8 @@ export function useTrackerView(): TrackerView {
     };
   }, []);
 
-  if (snapshot.state) return { state: snapshot.state, config: snapshot.config, nowMonotonicMs, hydrated: true };
-  return { state: persisted?.state ?? null, config: persisted?.config ?? snapshot.config, nowMonotonicMs, hydrated: persisted !== null };
+  const displayed = selectDisplayedTracker(snapshot, persisted);
+  return { state: displayed.state, config: displayed.config, nowMonotonicMs, hydrated: displayed.hydrated };
 }
 
 /**

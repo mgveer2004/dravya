@@ -13,8 +13,8 @@ import { RouteSummaryGrid } from "./route-summary-grid";
 type Props = {
   counts: RouteSummaryCounts;
   onCancel: () => void;
-  /** trackerRuntime.endRoute(note): refuses a note under 5 characters, else closes unfinished work, stops every sensor and flushes. */
-  onConfirm: (eodNote: string) => Promise<void>;
+  /** trackerRuntime.endRoute(note). Resolves when the route is ended or was already ended; rejects on any other failure. */
+  onConfirm: (eodNote: string) => Promise<unknown>;
   onEnded: () => void;
 };
 

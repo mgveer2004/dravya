@@ -26,12 +26,14 @@ type Props = {
   onOpen: (overlay: LiveRouteOverlay) => void;
   onClose: () => void;
   onCloseWithMessage: (message: string | null) => void;
+  /** End Route succeeded, or the route was already ended: leave the map. */
+  onEndedRoute: () => void;
   /** GO: arms the stop, closes the open sheet and toasts `Heading to …`; reports its own failure. */
   onGo: (stopId: string, label: string) => Promise<void>;
 };
 
 /** The one sheet / modal open over Live Route at a time (each mounted only while open). */
-export function LiveRouteOverlays({ overlay, state, config, nowMonotonicMs, plan, vm, onOpen, onClose, onCloseWithMessage, onGo }: Props) {
+export function LiveRouteOverlays({ overlay, state, config, nowMonotonicMs, plan, vm, onOpen, onClose, onCloseWithMessage, onEndedRoute, onGo }: Props) {
   if (!overlay) return null;
   const tracking = state.status === "TRACKING";
 
@@ -70,6 +72,6 @@ export function LiveRouteOverlays({ overlay, state, config, nowMonotonicMs, plan
         />
       );
     case "END":
-      return <EndRouteModal counts={buildEndRouteSummary(state)} onCancel={onClose} onConfirm={(eodNote) => trackerRuntime.endRoute(eodNote)} onEnded={onClose} />;
+      return <EndRouteModal counts={buildEndRouteSummary(state)} onCancel={onClose} onConfirm={(eodNote) => trackerRuntime.endRoute(eodNote)} onEnded={onEndedRoute} />;
   }
 }

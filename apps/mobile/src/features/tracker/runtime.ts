@@ -3,7 +3,6 @@ import type { RoutePlan } from "../../api/read-models";
 import type { NewOutboxItem, OutboxClock } from "../../storage/outbox";
 import type { SqlDatabase } from "../../storage/sql";
 import { clearTrackerState, commitTrackerStep, loadTrackerConfig, loadTrackerState, type TrackerCommitEffect } from "../../storage/tracker-state";
-import { getCurrentIstDateString } from "../../utils/ist-date";
 import {
   isLocationReady,
   type BackgroundTaskAdapter,
@@ -16,6 +15,7 @@ import {
 import { arrivalRadiusM, DEFAULT_TRACKER_CONFIG, type TrackerConfig } from "./config";
 import * as engine from "./engine";
 import { isValidFix } from "./geo";
+import { loadCachedRoutePhase, routeCutoffMs, sessionSurvivesCutoff } from "./route-lifecycle";
 import { heartbeatToOutboxItem, routeStartToOutboxItem } from "./outbox-mappers";
 import { ensureRouteStartQueued } from "../../sync/route-start-recovery";
 import { getActiveStop } from "./state-queries";
@@ -34,12 +34,11 @@ import type {
 
 export const LOCATION_REQUIRED_MESSAGE = "Location access is strictly required for field duty. Please enable it in Settings to continue.";
 export const ROUTE_ALREADY_ENDED_MESSAGE = "Today's route has already ended.";
+export { routeCutoffMs };
 
 /** Android's WorkManager safety net runs at the platform minimum; iPhone uses heartbeat_ios_min. */
 const ANDROID_SAFETY_NET_MIN = 15;
 const GEOFENCE_FIX_TIMEOUT_MS = 10_000;
-/** Mirrors the 10:00 PM IST pg_cron auto-close: past it the server has already closed the route. */
-const ROUTE_CUTOFF_IST_TIME = "T22:00:00+05:30";
 
 /** Events that should reach the ASM promptly rather than wait for the next periodic flush (End Route always flushes). */
 const FLUSH_ON: ReadonlySet<TrackerEventType> = new Set(["YELLOW_ALERT", "LEFT_WITHOUT_SUBMIT", "ENTITY_RESOLVED", "MR_DIVERTED", "AD_HOC_STOP_ADDED"]);
@@ -50,6 +49,8 @@ export type TrackerBlocked =
   | { ok: false; code: "LOCATION_REQUIRED"; message: string }
   | { ok: false; code: "ROUTE_ALREADY_ENDED"; message: string };
 export type StartRouteResult = { ok: true; resumed: boolean } | TrackerBlocked;
+/** ENDED: this call closed the route. ALREADY_ENDED: it was already closed, so the map must leave. */
+export type EndRouteResult = { outcome: "ENDED" | "ALREADY_ENDED" };
 export type RestoreResult = { status: "NO_ROUTE" } | { status: "RESTORED" } | { status: "BLOCKED"; message: string };
 /** `flush` settles when the triggered outbox flush finishes (null when offline), so a background task can await it. */
 export type HeartbeatResult = { status: "NO_ROUTE" | "SENT" | "NO_FIX"; flush: Promise<void> | null };
@@ -64,6 +65,11 @@ export type TrackerSnapshot = {
   armedPinIds: readonly string[];
   /** Events produced by the latest transition (arrival, dwell unlock, alerts) for the UI to react to. */
   lastEvents: readonly TrackerEvent[];
+  /**
+   * False only until this process publishes its first load or mutation.
+   * A null state after that means there is no route — it is not "still loading".
+   */
+  hydrated: boolean;
 };
 
 export type TrackerTimers = {
@@ -108,9 +114,6 @@ async function settle<T>(work: () => Promise<T>, fallback: T): Promise<T> {
   }
 }
 
-export const routeCutoffMs = (startedAtMs: number): number =>
-  Date.parse(`${getCurrentIstDateString(new Date(startedAtMs))}${ROUTE_CUTOFF_IST_TIME}`);
-
 /**
  * The single owner of the live route on the device. Every state mutation (foreground action, background ping,
  * geofence wake-up, heartbeat) runs through one sequential queue, reloads the route from SQLite, applies one Pass 1
@@ -126,7 +129,7 @@ export class TrackerRuntime {
   private armedPinIds: readonly string[] = [];
   private heartbeatTimer: unknown = null;
   private heartbeatIntervalMs = 0;
-  private snapshot: TrackerSnapshot = { state: null, config: { ...DEFAULT_TRACKER_CONFIG }, armedPinIds: [], lastEvents: [] };
+  private snapshot: TrackerSnapshot = { state: null, config: { ...DEFAULT_TRACKER_CONFIG }, armedPinIds: [], lastEvents: [], hydrated: false };
   private readonly listeners = new Set<() => void>();
 
   constructor(deps: TrackerRuntimeDeps) {
@@ -159,24 +162,54 @@ export class TrackerRuntime {
   /* User actions                                                             */
   /* ------------------------------------------------------------------------ */
 
-  /** Start Route: hard-gated on Always-on location. Tapping it again on the open route resumes instead of resetting. */
+  /**
+   * Start or resume today's route. A bundle (or local session) that is already ended never opens the map.
+   * An in-progress bundle resumes the same session, including after 22:00 IST when the server has not closed it.
+   * The returned promise settles only after that session is published, so the map is not opened on an empty snapshot.
+   */
   startRoute(plan: RoutePlan): Promise<StartRouteResult> {
     return this.enqueue(async () => {
-      const permissions = await settle(() => this.deps.location.requestPermissions(), DENIED);
-      if (!isLocationReady(permissions)) return { ok: false, code: "LOCATION_REQUIRED", message: LOCATION_REQUIRED_MESSAGE };
-
       const ctx = await this.load();
       if (!ctx) throw new engine.TrackerInputError("ROUTE_ENDED", "Sign in to start the route.");
       const now = this.deps.clock.now();
-      if (ctx.state?.routePlanId === plan.id && ctx.state.status === "ENDED") {
+      const phase = await loadCachedRoutePhase(ctx.db, ctx.userId, plan.id, new Date(now.timestampMs));
+      const serverEnded = Boolean(plan.route_ended_at) || phase === "ENDED";
+      const localEnded = ctx.state?.routePlanId === plan.id && ctx.state.status === "ENDED";
+      if (serverEnded || localEnded) {
+        if (ctx.state?.status === "TRACKING" && ctx.state.routePlanId === plan.id) {
+          // The server already closed the day. Keep the local row ENDED so Home and the map agree,
+          // without queueing a second set of diverts for stops the cron already closed.
+          const closed = engine.abandonRoute(ctx.state, now.timestampMs);
+          await this.commit(ctx, { nextState: closed.nextState, events: [] });
+        }
+        if (ctx.state?.status !== "TRACKING" || ctx.state.routePlanId === plan.id) {
+          await this.stopHardware();
+          this.publish(ctx.state, ctx.config, this.snapshot.lastEvents);
+        }
         return { ok: false, code: "ROUTE_ALREADY_ENDED", message: ROUTE_ALREADY_ENDED_MESSAGE };
       }
 
+      const permissions = await settle(() => this.deps.location.requestPermissions(), DENIED);
+      if (!isLocationReady(permissions)) return { ok: false, code: "LOCATION_REQUIRED", message: LOCATION_REQUIRED_MESSAGE };
+
       const open = ctx.state?.status === "TRACKING" ? ctx.state : null;
-      const resumed = open !== null && open.routePlanId === plan.id && now.timestampMs < routeCutoffMs(open.startedAtMs);
+      const resumed =
+        open !== null &&
+        open.routePlanId === plan.id &&
+        sessionSurvivesCutoff({
+          phase,
+          startedAtMs: open.startedAtMs,
+          nowMs: now.timestampMs,
+          planMarkedStarted: Boolean(plan.route_started_at),
+        });
       if (open && !resumed) {
-        if (now.timestampMs >= routeCutoffMs(open.startedAtMs)) await clearTrackerState(ctx.db, ctx.userId);
-        else await commitTrackerStep(ctx.db, ctx.userId, engine.abandonRoute(open, now.timestampMs), this.deps.outboxClock);
+        if (now.timestampMs >= routeCutoffMs(open.startedAtMs)) {
+          await clearTrackerState(ctx.db, ctx.userId);
+          ctx.state = null;
+          this.publish(null, ctx.config, []);
+        } else {
+          await this.commit(ctx, engine.abandonRoute(open, now.timestampMs));
+        }
       }
 
       await this.startHardware(ctx.config);
@@ -247,18 +280,23 @@ export class TrackerRuntime {
   /**
    * End Route with the MR's day note: a note under 5 characters is refused before anything stops. Then unfinished
    * work closes as EOD_AUTO_DIVERT (never a Red Alert), ROUTE_ENDED is queued, every sensor stops and the outbox flushes.
+   * A route that is already ended (or has no local session) resolves as ALREADY_ENDED and publishes that fact,
+   * so the map can leave instead of treating a stale in-memory session as still live.
    */
-  endRoute(eodNote: string): Promise<void> {
+  endRoute(eodNote: string): Promise<EndRouteResult> {
     return this.enqueue(async () => {
       const ctx = await this.load();
-      const step = ctx?.state?.status === "TRACKING" ? engine.endRoute(ctx.state, this.deps.clock.now().timestampMs, eodNote) : null;
-      try {
-        if (ctx && step) await this.commit(ctx, step);
-      } finally {
+      if (ctx?.state?.status !== "TRACKING") {
         await this.stopHardware();
-        this.publish(this.snapshot.state, this.snapshot.config, this.snapshot.lastEvents);
+        this.publish(ctx?.state ?? null, ctx?.config ?? this.snapshot.config, []);
+        return { outcome: "ALREADY_ENDED" };
       }
+      const step = engine.endRoute(ctx.state, this.deps.clock.now().timestampMs, eodNote);
+      await this.commit(ctx, step);
+      await this.stopHardware();
+      this.publish(ctx.state, ctx.config, this.snapshot.lastEvents);
       await this.flushIfOnline();
+      return { outcome: "ENDED" };
     });
   }
 
@@ -339,7 +377,8 @@ export class TrackerRuntime {
 
   /**
    * App launch / reboot recovery for a signed-in MR: an open route catches its clocks up, then continuous tracking,
-   * the active stop's geofences and the heartbeat are registered again. A route past the 10 PM cutoff is dropped.
+   * the active stop's geofences and the heartbeat are registered again. A downloaded bundle that has ended the
+   * route closes it here. With no bundle, a session left open from before 22:00 IST is dropped.
    */
   restoreActiveRouteIfNeeded(): Promise<RestoreResult> {
     return this.enqueue(async (): Promise<RestoreResult> => {
@@ -384,17 +423,38 @@ export class TrackerRuntime {
     return { db, userId, state, config };
   }
 
-  /** The open route, or null after making sure nothing is left tracking for a missing, ended or expired route. */
+  /**
+   * The open route, or null after reconciling SQLite with the downloaded bundle and the 22:00 IST cutoff.
+   * A published null here means the route is really gone — callers must not keep rendering an older session.
+   */
   private async openRoute(): Promise<OpenContext | null> {
     const ctx = await this.load();
-    if (ctx?.state?.status === "TRACKING" && this.deps.clock.now().timestampMs >= routeCutoffMs(ctx.state.startedAtMs)) {
-      await clearTrackerState(ctx.db, ctx.userId);
-      ctx.state = null;
-    }
+    if (ctx) await this.applyServerLifecycle(ctx);
     if (ctx?.state?.status === "TRACKING") return ctx as OpenContext;
     await this.stopHardware();
     this.publish(ctx?.state ?? null, ctx?.config ?? this.snapshot.config, []);
     return null;
+  }
+
+  /**
+   * Bundle ENDED always closes a local session. Past 22:00 IST, a session is dropped only when the bundle
+   * does not still have the route open and the session itself began before the cron.
+   */
+  private async applyServerLifecycle(ctx: Context): Promise<void> {
+    const state = ctx.state;
+    if (state?.status !== "TRACKING") return;
+    const nowMs = this.deps.clock.now().timestampMs;
+    const phase = await loadCachedRoutePhase(ctx.db, ctx.userId, state.routePlanId, new Date(nowMs));
+    if (phase === "ENDED") {
+      const closed = engine.abandonRoute(state, nowMs);
+      await this.commit(ctx, { nextState: closed.nextState, events: [] });
+      return;
+    }
+    const survives = sessionSurvivesCutoff({ phase, startedAtMs: state.startedAtMs, nowMs, planMarkedStarted: false });
+    if (!survives) {
+      await clearTrackerState(ctx.db, ctx.userId);
+      ctx.state = null;
+    }
   }
 
   /** Engine actions run after a clock catch-up, so an alert that came due first is never skipped by a tap. */
@@ -512,7 +572,7 @@ export class TrackerRuntime {
   }
 
   private publish(state: TrackerState | null, config: TrackerConfig, events: readonly TrackerEvent[]): void {
-    this.snapshot = { state, config, armedPinIds: this.armedPinIds, lastEvents: events };
+    this.snapshot = { state, config, armedPinIds: this.armedPinIds, lastEvents: events, hydrated: true };
     for (const listener of this.listeners) listener();
   }
 }

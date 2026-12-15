@@ -16,6 +16,8 @@ import { resolvePlannerSubtitle } from "../../../features/home/planner-subtitle"
 import { useTodayReminderTitle } from "../../../features/planner/use-today-reminder";
 import { QuickActions } from "../../../features/home/quick-actions";
 import { resolveTodayMetrics } from "../../../features/home/today-metrics";
+import { LocationRequiredModal } from "../../../features/tracker/components/location-required-modal";
+import { useStartNavigation } from "../../../features/tracker/use-start-navigation";
 import { useTrackerView } from "../../../features/tracker/use-tracker-snapshot";
 import { routeTrackingStatus } from "../../../features/tracker/view-models";
 import { UpcomingButton } from "../../../features/home/upcoming-button";
@@ -61,6 +63,11 @@ export default function MrHome() {
   const areas = useMemo(() => resolveAreaPills((state.bootstrap?.territory.areas ?? []).map((a) => ({ code: a.code, name: a.name }))), [state.bootstrap]);
   const tracker = useTrackerView();
   const trackingStatus = routeTrackingStatus(tracker.state, home.kind === "ROUTE" ? home.planId : null);
+  const livePlan = useMemo(() => {
+    if (home.kind !== "ROUTE") return null;
+    return routePayload?.route_plans.find((item) => item.id === home.planId) ?? null;
+  }, [home, routePayload]);
+  const navigation = useStartNavigation(livePlan, "push");
   const hero = resolveHeroModel({
     home,
     // Until the tracker's SQLite read lands, an open route could flash "Start Today's Route".
@@ -99,8 +106,17 @@ export default function MrHome() {
   const openPreview = () => router.push("/(mr)/route-preview");
 
   const onHeroPress = async (status: RouteStatus) => {
-    if (trackingStatus === "OPEN") return router.push("/(mr)/live-route");
     if (status === "COMPLETED") return openPreview();
+    if (status === "IN_PROGRESS") {
+      // The session is already on this phone: the map can open immediately. After Sign Out the bundle can
+      // still say in progress while SQLite is empty — that path must create the session before navigating.
+      if (trackingStatus === "OPEN" && tracker.state?.status === "TRACKING") {
+        router.push("/(mr)/live-route");
+        return;
+      }
+      navigation.start();
+      return;
+    }
     setStarting(true);
     try {
       if (status === "PLANNED") {
@@ -158,7 +174,7 @@ export default function MrHome() {
         <View style={styles.heroGroup}>
           <HeroCard
             model={hero}
-            starting={starting}
+            starting={starting || navigation.starting}
             downloading={downloading}
             onPress={() => (hero.kind === "ACTIVE" ? void onHeroPress(hero.status) : undefined)}
             onDownload={() => void download()}
@@ -178,6 +194,7 @@ export default function MrHome() {
           onEodReports={() => router.push("/(mr)/eod-reports")}
         />
       </ScrollView>
+      <LocationRequiredModal visible={navigation.locationRequired} onCancel={navigation.dismissLocationRequired} />
     </View>
   );
 }

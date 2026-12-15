@@ -1,5 +1,6 @@
-import type { PrefetchStatus } from "../../sync/morning-prefetch";
 import type { MrHomeState, RouteStatus } from "../../home/mr-home-state";
+import type { PrefetchStatus } from "../../sync/morning-prefetch";
+import { resolveRouteEntry } from "../tracker/route-lifecycle";
 
 /** Exact spec copy for the disabled hero states. */
 export const HERO_MESSAGES = {
@@ -52,7 +53,8 @@ export function resolveHeroModel({ home, hydrating, isOnline = null, prefetchSta
   }
 
   const targets = home.doctorCount + home.chemistCount + home.linkedChemistCount;
-  const status: RouteStatus = trackingStatus === "OPEN" ? "IN_PROGRESS" : trackingStatus === "ENDED" ? "COMPLETED" : home.status;
+  const entry = resolveRouteEntry(home.status, trackingStatus ?? null);
+  const status: RouteStatus = entry === "SUMMARY" ? "COMPLETED" : entry === "RESUME" ? "IN_PROGRESS" : "PLANNED";
   if (status === "COMPLETED") {
     return { kind: "ACTIVE", status, title: "View Today's Summary", subtitle: `${home.completedStops} of ${plural(home.totalStops, "stop")} completed`, live: false };
   }
