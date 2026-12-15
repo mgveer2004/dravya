@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
-import { SNIPER_MESSAGES } from "../src/features/tracker/sniper";
 import { runSniperPingForEntity, SniperAbortedError, type SniperRuntime } from "../src/features/tracker/sniper-runner";
 import { plan, stop } from "./support/home-fixtures";
 import { BASE, createTrackerSim, doctorAt, north } from "./support/tracker-fixtures";
@@ -124,14 +123,14 @@ describe("runSniperPingForEntity", () => {
     assert.equal(ctx.location.watchers.size, 0);
   });
 
-  it("fails immediately on a mocked fix, even a sharp one at the door", async () => {
+  it("settles immediately on a mocked fix and allows ON_SITE (silent gpsMocked on the payload)", async () => {
     const ctx = unlockedAtDoor();
     const { run } = await start(ctx);
     ctx.location.emit(ctx.sim.fix(north(5), { accuracyM: 3, mocked: true }));
     const result = await run;
-    assert.ok(!result.evaluation.allowed);
-    assert.equal(result.evaluation.code, "MOCK_LOCATION");
-    assert.equal(result.evaluation.reason, SNIPER_MESSAGES.MOCK_LOCATION);
+    assert.equal(result.evaluation.allowed, true);
+    assert.equal(result.evaluation.mode, "ON_SITE");
+    assert.equal(result.fix?.mocked, true);
     assert.equal(ctx.location.watchers.size, 0);
   });
 

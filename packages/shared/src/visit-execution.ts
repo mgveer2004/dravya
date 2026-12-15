@@ -1,12 +1,5 @@
 import { z } from "zod";
-import {
-  FORM_TIME_ORDER_ISSUE,
-  FormTimestampSchema,
-  PobAmountInrSchema,
-  PrivateNoteSchema,
-  ShelfStockListSchema,
-  isFormTimeOrdered,
-} from "./execution-common.ts";
+import { FormTimestampSchema, PobAmountInrSchema, PrivateNoteSchema, ShelfStockListSchema } from "./execution-common.ts";
 import {
   AnswerSourceTagSchema,
   NOT_OBSERVED_OPTION_CODE,
@@ -162,6 +155,8 @@ export type Visit9Confirmation = z.output<typeof Visit9ConfirmationSchema>;
  * - `dispensingClinicStock` and `dispensingPobAmountInr` are for Dispensing Doctors only (the server rejects them
  *   for anyone else); Point of Business for a doctor is recorded in this single field.
  * - `answers`: see `DoctorAnswerSchema`; the set must match the visit stage exactly.
+ * - `formSubmittedAt` earlier than `formOpenedAt` is accepted: the server stores a zero duration and flags the visit
+ *   (CLOCK_NEGATIVE_DURATION) instead of dropping it.
  */
 export const DoctorVisitExecutionSchema = z
   .strictObject({
@@ -204,8 +199,7 @@ export const DoctorVisitExecutionSchema = z
     if (form.visit9Confirmation !== undefined && form.visitStage !== PROFILING_VISIT_STAGE_MAX) {
       ctx.addIssue({ code: "custom", path: ["visit9Confirmation"], message: "Only Visit 9 carries the handover confirmation" });
     }
-  })
-  .refine(isFormTimeOrdered, FORM_TIME_ORDER_ISSUE);
+  });
 export type DoctorVisitExecution = z.output<typeof DoctorVisitExecutionSchema>;
 
 /* -------------------------------------------------------------------------- */

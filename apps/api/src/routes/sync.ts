@@ -189,7 +189,7 @@ async function handleVisitSubmission(ctx: Ctx, item: SyncItemOf<"VISIT_SUBMISSIO
     );
   }
 
-  await recordVisitExecution(ctx, { clientUuid: item.client_uuid, occurredAt: item.occurred_at, target }, execution);
+  await recordVisitExecution(ctx, { clientUuid: item.client_uuid, occurredAt: item.occurred_at, target, gpsMocked: p.gpsMocked === true }, execution);
   return ACCEPTED;
 }
 

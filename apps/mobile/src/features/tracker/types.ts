@@ -104,6 +104,11 @@ export const PinStateSchema = z.strictObject({
   yellowAlerted: z.boolean(),
   redStartedAt: TrackerTimeSchema.nullable(),
   lastDistanceM: finiteNumber.min(0).nullable(),
+  /**
+   * True when any GPS fix for this pin reported `mocked === true` (watermark / dwell / submit-time). Mocked fixes
+   * never unlock or watermark the pin; the flag only rides on VISIT_SUBMISSION.gpsMocked for silent server quarantine.
+   */
+  mockedSeen: z.boolean().default(false),
 });
 export type PinState = z.output<typeof PinStateSchema>;
 

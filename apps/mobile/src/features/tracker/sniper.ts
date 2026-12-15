@@ -6,7 +6,6 @@ import type { SniperPing, TrackerState, Watermark } from "./types";
 export const SNIPER_MESSAGES = {
   NOT_ACTIVE: "This visit is not part of the active stop.",
   DWELL_LOCKED: "Walk to the door to unlock this form.",
-  MOCK_LOCATION: "Mock location detected. Turn off any location-faking app to submit.",
   TOO_FAR: "You must be at the clinic/chemist to submit. Please return to the doorstep.",
   WATERMARK_EXPIRED: "Watermark expired because you left the area. Please return to the clinic doorstep to submit.",
 } as const;
@@ -30,6 +29,9 @@ const block = (code: SniperBlockCode, distance: number | null = null): SniperEva
  * Submit-time doorstep check for one pin (Master Guide §10). Pure: the caller records the outcome with resolveEntity.
  * A sharp fix decides on its own (inside the doorstep radius = ON_SITE, outside = hard block even with a watermark);
  * a weak fix or a timeout falls back to the pin's watermark.
+ *
+ * A mocked fix is evaluated the same way (never blocked here): VISIT_SUBMISSION.gpsMocked rides silently and the
+ * server quarantines the visit. Directory pin capture still rejects mocked locations separately.
  */
 export function evaluateSniperPing(state: TrackerState, pinId: string, sniperPing: SniperPing, config: TrackerConfig): SniperEvaluation {
   const stop = state.status === "TRACKING" ? getActiveStop(state) : null;
@@ -38,7 +40,6 @@ export function evaluateSniperPing(state: TrackerState, pinId: string, sniperPin
   if (!stop || !pin || !pinState || unresolvedOnPin(stop, pinId).length === 0) return block("NOT_ACTIVE");
   if (!pinState.dwellUnlocked) return block("DWELL_LOCKED");
 
-  if (sniperPing?.mocked) return block("MOCK_LOCATION");
   const fix = sniperPing && isValidFix(sniperPing) ? sniperPing : null;
   const distance = fix ? distanceToPinM(fix, pin) : null;
 

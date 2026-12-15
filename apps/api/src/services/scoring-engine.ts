@@ -46,6 +46,8 @@ type SignalRow = {
   pob_verified: number;
   joint_verified: number;
   joint_disputed: number;
+  mock_gps: number;
+  clock_tamper: number;
 };
 
 /**
@@ -69,7 +71,8 @@ async function readMrSignals(db: DbClient, mrId: string): Promise<MrReliabilityS
        WHERE mr_id = $1 AND created_at >= now() - make_interval(days => $2::int)
      )
      SELECT
-       ((SELECT count(*) FROM logs WHERE outcome = 'MET') + (SELECT count(*) FROM audits WHERE outcome = 'MET'))::int AS total_visits,
+       ((SELECT count(*) FROM logs WHERE outcome = 'MET' AND NOT (quarantine_reasons ? 'MOCK_GPS_DETECTED'))
+         + (SELECT count(*) FROM audits WHERE outcome = 'MET' AND NOT (quarantine_reasons ? 'MOCK_GPS_DETECTED')))::int AS total_visits,
        ((SELECT count(*) FROM logs WHERE quarantine_reasons ? 'AQ_3_SPEED_ENTRY')
          + (SELECT count(*) FROM audits WHERE quarantine_reasons ? 'AQ_3_SPEED_ENTRY'))::int AS speed_taps,
        (SELECT count(*) FROM logs WHERE quarantine_reasons ? 'AQ_1_CLONED_ANSWERS')::int AS clones,
@@ -101,7 +104,11 @@ async function readMrSignals(db: DbClient, mrId: string): Promise<MrReliabilityS
               AND coalesce(l.dispensing_pob_amount_inr, 0) > 0
               AND EXISTS (SELECT 1 FROM public.chemist_shelf_stocks AS s WHERE s.doctor_visit_log_id = l.id)))::int AS pob_verified,
        (SELECT count(*) FROM logs WHERE asm_verified_status = 'VERIFIED' AND NOT is_quarantined)::int AS joint_verified,
-       (SELECT count(*) FROM logs WHERE asm_verified_status = 'ASM_DISPUTED')::int AS joint_disputed`,
+       (SELECT count(*) FROM logs WHERE asm_verified_status = 'ASM_DISPUTED')::int AS joint_disputed,
+       ((SELECT count(*) FROM logs WHERE quarantine_reasons ? 'MOCK_GPS_DETECTED')
+         + (SELECT count(*) FROM audits WHERE quarantine_reasons ? 'MOCK_GPS_DETECTED'))::int AS mock_gps,
+       (SELECT count(*) FROM logs
+        WHERE quarantine_reasons ? 'CLOCK_SKEW_FUTURE' OR quarantine_reasons ? 'CLOCK_NEGATIVE_DURATION')::int AS clock_tamper`,
     [mrId, MR_RELIABILITY_WINDOW_DAYS, CORROBORATION_DAYS],
   );
   const row = rows[0];
@@ -115,6 +122,8 @@ async function readMrSignals(db: DbClient, mrId: string): Promise<MrReliabilityS
     pobVerifiedCount: row?.pob_verified ?? 0,
     jointVerifiedCount: row?.joint_verified ?? 0,
     jointDisputedCount: row?.joint_disputed ?? 0,
+    mockGpsCount: row?.mock_gps ?? 0,
+    clockTamperCount: row?.clock_tamper ?? 0,
   };
 }
 
@@ -142,7 +151,13 @@ export async function recomputeMrReliability(db: DbClient, mrId: string): Promis
     [
       mrId, reliabilityR.toFixed(3), signals.totalVisitsEvaluated, signals.speedTapCount, signals.cloneCount,
       signals.contradictionCount, signals.cv2MismatchCount, signals.chemistCorroboratedCount, signals.jointVerifiedCount,
-      signals.jointDisputedCount, JSON.stringify({ ...breakdown, pobVerifiedCount: signals.pobVerifiedCount }),
+      signals.jointDisputedCount,
+      JSON.stringify({
+        ...breakdown,
+        pobVerifiedCount: signals.pobVerifiedCount,
+        mockGpsCount: signals.mockGpsCount,
+        clockTamperCount: signals.clockTamperCount,
+      }),
     ],
   );
   return { mrId, reliabilityR, signals, breakdown };

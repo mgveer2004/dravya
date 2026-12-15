@@ -206,6 +206,11 @@ export const VisitSubmissionPayloadSchema = z
     chemistAuditExecution: ChemistAuditExecutionSchema.optional(),
     /** Did Not Meet details. Omitted on legacy visits and on met submits. */
     didNotMeetDetails: DidNotMeetDetailsSchema.optional(),
+    /**
+     * True when any GPS fix captured for this visit (watermark, Sniper Ping, submit-time) came from a mock-location
+     * provider. The server quarantines the visit silently; omitted means no mocked fix was seen.
+     */
+    gpsMocked: z.boolean().optional(),
   })
   .refine((v) => (v.status === "DID_NOT_MEET" ? v.met === false : v.met === true), {
     path: ["met"],

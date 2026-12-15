@@ -708,7 +708,6 @@ export type SniperOutcomeCopy =
 const BLOCK_TITLES: Readonly<Record<SniperBlockCode, string>> = {
   NOT_ACTIVE: "This visit is closed",
   DWELL_LOCKED: "Form still locked",
-  MOCK_LOCATION: "Mock location detected",
   TOO_FAR: "Too far from the doorstep",
   WATERMARK_EXPIRED: "Watermark expired",
 };

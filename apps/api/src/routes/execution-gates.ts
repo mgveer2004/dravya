@@ -10,7 +10,28 @@ export const QUALITY_REASONS = {
   CLONED_ANSWERS: "AQ_1_CLONED_ANSWERS",
   VISIT_9_DISPUTE: "VISIT_9_DISPUTE",
   CHEMIST_CONTRADICTION: "CV_2_CHEMIST_CONTRADICTION",
+  MOCK_GPS: "MOCK_GPS_DETECTED",
+  CLOCK_SKEW_FUTURE: "CLOCK_SKEW_FUTURE",
+  CLOCK_NEGATIVE_DURATION: "CLOCK_NEGATIVE_DURATION",
 } as const;
+
+/** Same tolerance as OCCURRED_AT_IN_FUTURE: a device clock may run up to 5 minutes ahead of the server. */
+export const CLOCK_SKEW_TOLERANCE_MS = 5 * 60_000;
+/** A physically impossible form timestamp caps Q like a speed tap. */
+export const CLOCK_TAMPER_Q = 0.3;
+
+export type FormClockCheck = { futureDated: boolean; negativeDuration: boolean };
+
+/**
+ * The two impossible form clocks: stamped beyond the server's now (+ tolerance), or submitted before it was opened.
+ * A past timestamp (offline sync) or a long duration (waiting-room draft) is legitimate and never flagged.
+ */
+export function checkFormClock(form: { formOpenedAt: string; formSubmittedAt: string }, serverNowMs: number): FormClockCheck {
+  const opened = Date.parse(form.formOpenedAt);
+  const submitted = Date.parse(form.formSubmittedAt);
+  const limit = serverNowMs + CLOCK_SKEW_TOLERANCE_MS;
+  return { futureDated: opened > limit || submitted > limit, negativeDuration: submitted < opened };
+}
 
 /** AQ-3: a doctor profiling form under 40 s, or a chemist audit under 15 s, is a speed tap. */
 export const DOCTOR_SPEED_TAP_SECONDS = 40;

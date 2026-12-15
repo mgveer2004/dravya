@@ -575,8 +575,7 @@ describe("Sniper Ping copy", () => {
       canRetry: true,
     });
     const mocked = sniperOutcomeCopy(sim.sniper(pinId, north(10), { mocked: true }), "VISIT");
-    assert.equal(mocked.kind === "BLOCKED" && mocked.message, SNIPER_MESSAGES.MOCK_LOCATION);
-    assert.equal(mocked.kind === "BLOCKED" && mocked.canRetry, true);
+    assert.deepEqual(mocked, { kind: "SUCCESS", title: "Visit Submitted" });
 
     const closed = sniperOutcomeCopy(sim.sniper("FRONT_DOOR:unknown", north(10)), "VISIT");
     assert.equal(closed.kind === "BLOCKED" && closed.canRetry, false);

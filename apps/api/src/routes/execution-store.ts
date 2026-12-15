@@ -8,7 +8,8 @@ import { FieldReject } from "./field-common.ts";
  * `jointVisitWindowMinutes`: a MET joint visit synced later than this after form submission is born EXPIRED_SOLO.
  */
 export type ExecutionCtx = { client: DbClient; userId: string; jointVisitWindowMinutes: number };
-export type ExecutionVisit = { clientUuid: string; occurredAt: string; target: TargetRow };
+/** `gpsMocked`: the device reported a mock-location fix for this visit (VISIT_SUBMISSION.gpsMocked). */
+export type ExecutionVisit = { clientUuid: string; occurredAt: string; target: TargetRow; gpsMocked: boolean };
 
 /** Every referenced product must exist in the active catalog. */
 export async function assertActiveProducts(client: DbClient, ids: readonly string[]): Promise<void> {

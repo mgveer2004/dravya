@@ -11,6 +11,8 @@ import {
 } from "@dravya/shared";
 import type { DbClient } from "../db/types.ts";
 import {
+  checkFormClock,
+  CLOCK_TAMPER_Q,
   CONTRADICTION_Q_FACTOR,
   DOCTOR_SPEED_TAP_SECONDS,
   formDurationSec,
@@ -122,8 +124,9 @@ async function loadDoctorHistory(
 }
 
 /**
- * A met doctor visit with its Step 4.5 form. Gates lower Q and record reasons; they never reject the visit. The stage
- * itself is advanced by the 0018 AFTER INSERT trigger, which skips quarantined logs and a disputed Visit 9.
+ * A met doctor visit with its Step 4.5 form. Gates lower Q and record reasons; they never reject the visit, and none of
+ * them is ever reported back to the device. The stage itself is advanced by the 0018 AFTER INSERT trigger, which
+ * skips quarantined logs and a disputed Visit 9.
  */
 export async function recordDoctorVisit(ctx: ExecutionCtx, visit: ExecutionVisit, form: DoctorVisitExecution): Promise<void> {
   const { client } = ctx;
@@ -153,13 +156,20 @@ export async function recordDoctorVisit(ctx: ExecutionCtx, visit: ExecutionVisit
   }
 
   const durationSec = formDurationSec(form);
+  const clock = checkFormClock(form, Date.now());
   const reasons: string[] = [];
   let logQ = 1;
   const profiling = form.visitStage <= PROFILING_VISIT_STAGE_MAX;
 
+  // Clock guard: a form stamped in the future or submitted before it was opened is impossible on an honest clock.
+  // A negative duration is stored as 0 and replaces AQ-3 (its real length is unknown).
+  if (clock.futureDated) reasons.push(QUALITY_REASONS.CLOCK_SKEW_FUTURE);
+  if (clock.negativeDuration) reasons.push(QUALITY_REASONS.CLOCK_NEGATIVE_DURATION);
+  if (clock.futureDated || clock.negativeDuration) logQ = Math.min(logQ, CLOCK_TAMPER_Q);
+
   // Gate 1 (AQ-3): a profiling form filled in under 40 seconds.
-  if (profiling && durationSec < DOCTOR_SPEED_TAP_SECONDS) {
-    logQ = SPEED_TAP_Q;
+  if (profiling && !clock.negativeDuration && durationSec < DOCTOR_SPEED_TAP_SECONDS) {
+    logQ = Math.min(logQ, SPEED_TAP_Q);
     reasons.push(QUALITY_REASONS.SPEED_ENTRY);
   }
 
@@ -168,11 +178,14 @@ export async function recordDoctorVisit(ctx: ExecutionCtx, visit: ExecutionVisit
   const clonedLogIds = profiling
     ? await findClonedLogs(client, { mrId: ctx.userId, visitStage: form.visitStage, submittedAt: form.formSubmittedAt, answers: currentOptions })
     : [];
-  const quarantined = clonedLogIds.length > 0;
-  if (quarantined) {
+  if (clonedLogIds.length > 0) {
     await quarantineClonedLogs(client, clonedLogIds);
     reasons.push(QUALITY_REASONS.CLONED_ANSWERS);
   }
+
+  // Mock GPS: the device reported a mock-location fix for this visit. Quarantined (Q = 0, stage frozen), never refused.
+  if (visit.gpsMocked) reasons.push(QUALITY_REASONS.MOCK_GPS);
+  const quarantined = clonedLogIds.length > 0 || visit.gpsMocked;
 
   // Gate 3 (CX): contradictions against this doctor's earlier trusted answers.
   const history = await loadDoctorHistory(client, doctorId);
@@ -198,7 +211,8 @@ export async function recordDoctorVisit(ctx: ExecutionCtx, visit: ExecutionVisit
   if (visit9Disputed) reasons.push(QUALITY_REASONS.VISIT_9_DISPUTE);
 
   // A joint visit that reaches the server after the Joint Visit window can no longer be decided by the ASM: it is
-  // born EXPIRED_SOLO (a neutral solo visit). The 0020 INSERT trigger accepts only PENDING_ASM / EXPIRED_SOLO here.
+  // born EXPIRED_SOLO (a neutral solo visit). So is a future-dated one, whose window (keyed on form_submitted_at) a
+  // forward-set phone clock would otherwise hold open. The 0020 INSERT trigger accepts only PENDING_ASM / EXPIRED_SOLO.
   const { rows } = await client.query<{ id: string }>(
     `INSERT INTO public.doctor_visit_logs
        (client_event_id, route_plan_id, route_target_id, doctor_id, mr_id, visit_stage, outcome, is_joint_visit,
@@ -208,6 +222,7 @@ export async function recordDoctorVisit(ctx: ExecutionCtx, visit: ExecutionVisit
      VALUES ($1, $2, $3, $4, $5, $6, 'MET', $7::boolean, $8, $9, $10::jsonb, $11::jsonb, $12, $13, $14, $15, $16,
              $17::timestamptz, $18::timestamptz, $19, $20, $21, $22::jsonb,
              CASE WHEN NOT $7::boolean THEN 'NOT_APPLICABLE'
+                  WHEN $24::boolean THEN 'EXPIRED_SOLO'
                   WHEN now() - coalesce($18::timestamptz, now()) > make_interval(mins => $23::int) THEN 'EXPIRED_SOLO'
                   ELSE 'PENDING_ASM' END)
      ON CONFLICT (client_event_id) DO NOTHING
@@ -219,7 +234,7 @@ export async function recordDoctorVisit(ctx: ExecutionCtx, visit: ExecutionVisit
       form.dispensingPobAmountInr === undefined ? null : Math.round(form.dispensingPobAmountInr), form.nextStepAgreed,
       form.visit9Confirmation?.agreesWithProposedProfile ?? null, form.visit9Confirmation?.disputeReason ?? null,
       form.privateNote ?? null, form.formOpenedAt, form.formSubmittedAt, durationSec, quarantined ? 0 : roundQ(logQ),
-      quarantined, JSON.stringify(reasons), ctx.jointVisitWindowMinutes,
+      quarantined, JSON.stringify(reasons), ctx.jointVisitWindowMinutes, clock.futureDated,
     ],
   );
   const logId = rows[0]?.id;

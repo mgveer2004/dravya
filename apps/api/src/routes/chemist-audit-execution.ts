@@ -83,20 +83,24 @@ export async function recordChemistAudit(ctx: ExecutionCtx, visit: ExecutionVisi
 
   const durationSec = formDurationSec(form);
   const speedTap = durationSec < CHEMIST_SPEED_TAP_SECONDS;
+  const reasons = [...(speedTap ? [QUALITY_REASONS.SPEED_ENTRY] : []), ...(visit.gpsMocked ? [QUALITY_REASONS.MOCK_GPS] : [])];
+  let auditQ = speedTap ? SPEED_TAP_Q : 1;
+  // A mock-location audit is quarantined silently: it earns no RCPA / POB evidence for anyone.
+  if (visit.gpsMocked) auditQ = 0;
 
   const { rows } = await client.query<{ id: string }>(
     `INSERT INTO public.chemist_visit_audits
        (client_event_id, route_plan_id, route_target_id, chemist_id, mr_id, outcome, top_competitor_brand,
         competitor_issue, dravya_counter_issue, pob_amount_inr, pob_attributed_doctor_ids, private_note,
-        form_opened_at, form_submitted_at, form_duration_sec, quality_multiplier_q, quarantine_reasons)
-     VALUES ($1, $2, $3, $4, $5, 'MET', $6, $7, $8, $9, $10::jsonb, $11, $12::timestamptz, $13::timestamptz, $14, $15, $16::jsonb)
+        form_opened_at, form_submitted_at, form_duration_sec, quality_multiplier_q, quarantine_reasons, is_quarantined)
+     VALUES ($1, $2, $3, $4, $5, 'MET', $6, $7, $8, $9, $10::jsonb, $11, $12::timestamptz, $13::timestamptz, $14, $15, $16::jsonb, $17)
      ON CONFLICT (client_event_id) DO NOTHING
      RETURNING id`,
     [
       visit.clientUuid, visit.target.route_plan_id, visit.target.id, chemistId, ctx.userId, form.topCompetitorBrand,
       form.competitorIssue, form.dravyaCounterIssue, form.pobAmountInr === undefined ? null : Math.round(form.pobAmountInr),
       JSON.stringify(attributed), form.privateNote ?? null, form.formOpenedAt, form.formSubmittedAt, durationSec,
-      speedTap ? SPEED_TAP_Q : 1, JSON.stringify(speedTap ? [QUALITY_REASONS.SPEED_ENTRY] : []),
+      auditQ, JSON.stringify(reasons), visit.gpsMocked,
     ],
   );
   const auditId = rows[0]?.id;
@@ -114,7 +118,7 @@ export async function recordChemistAudit(ctx: ExecutionCtx, visit: ExecutionVisi
     await recordSurveyResponse(client, { auditId, chemistId, occurredAt: visit.occurredAt, response: form.launchSurveyResponse });
   }
 
-  if (form.shelfStocks.every((s) => EMPTY_SHELF_STATUSES.has(s.status))) {
+  if (!visit.gpsMocked && form.shelfStocks.every((s) => EMPTY_SHELF_STATUSES.has(s.status))) {
     const notSeen = form.linkedDoctorRcpa.filter((r) => r.writesDravya === "NOT_SEEN").map((r) => r.doctorId);
     await crossCheckDoctorClaims(client, notSeen, visit.occurredAt);
   }

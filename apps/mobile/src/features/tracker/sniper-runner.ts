@@ -30,8 +30,8 @@ const isOpenOnPin = (state: TrackerState, pinId: string, entityId: string): bool
   getActiveStop(state)?.entities.some((entity) => entity.entityId === entityId && entity.pinId === pinId && entity.outcome === null) === true;
 
 /**
- * Collects the submit-time fix: the first sharp (≤ accuracy bar) non-mocked fix ends the wait at once, a mocked fix
- * ends it at once (and hard-blocks), weaker fixes are kept (best accuracy wins) until the timeout.
+ * Collects the submit-time fix: the first sharp (≤ accuracy bar) fix ends the wait at once (mocked included — the
+ * payload flags gpsMocked and the server quarantines silently), weaker fixes are kept (best accuracy wins) until timeout.
  */
 async function collectSniperFix(location: SniperRuntime["location"], config: TrackerConfig, signal?: AbortSignal): Promise<LocationPing | null> {
   if (signal?.aborted) throw new SniperAbortedError();

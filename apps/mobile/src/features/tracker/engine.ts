@@ -88,6 +88,7 @@ const freshPinState = (): PinState => ({
   yellowAlerted: false,
   redStartedAt: null,
   lastDistanceM: null,
+  mockedSeen: false,
 });
 
 /** A user action carries only wall time; it happens "now" on the tracker timeline. */
@@ -332,11 +333,23 @@ export function startRoute(routePlan: RoutePlan, nowMs: number, monotonicMs: num
 }
 
 /**
- * One GPS fix. A mocked or malformed fix is dropped before it can touch any clock. Timers run first against the last
+ * One GPS fix. A mocked or malformed fix never unlocks, watermarks, or moves alert clocks. A mocked-but-valid fix only
+ * sets `mockedSeen` on active pins so VISIT_SUBMISSION can flag gpsMocked silently. Timers run first against the last
  * known position (that is where the MR was while the time passed), then the new fix is applied.
  */
 export function processLocationPing(state: TrackerState, ping: LocationPing, config: TrackerConfig): TrackerStep {
-  if (state.status !== "TRACKING" || ping.mocked || !isValidFix(ping)) return unchanged(state);
+  if (state.status !== "TRACKING" || !isValidFix(ping)) return unchanged(state);
+  if (ping.mocked) {
+    const next = clone(state);
+    let changed = false;
+    for (const pinState of Object.values(next.pins)) {
+      if (!pinState.mockedSeen) {
+        pinState.mockedSeen = true;
+        changed = true;
+      }
+    }
+    return changed ? { nextState: next, events: [] } : unchanged(state);
+  }
   const next = clone(state);
   const now = advanceTrackerClock(next.clock, ping);
   const events: TrackerEvent[] = [

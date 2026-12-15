@@ -136,10 +136,15 @@ export type VisitSubmissionInput = {
  */
 export function visitSubmissionToOutboxItem(input: VisitSubmissionInput): NewOutboxItem {
   const { state, entityId, outcome, evaluation, fix, now } = input;
-  const arrivedAt = state.stops.find((stop) => stop.entities.some((entity) => entity.entityId === entityId))?.arrivedAt ?? null;
-  const sniper = fix && !fix.mocked && isValidFix(fix) ? fix : null;
+  const stop = state.stops.find((candidate) => candidate.entities.some((entity) => entity.entityId === entityId));
+  const entity = stop?.entities.find((candidate) => candidate.entityId === entityId);
+  const arrivedAt = stop?.arrivedAt ?? null;
+  // Mocked sniper coords still travel as GPS proof so ON_SITE stays schema-valid; the server quarantines via gpsMocked.
+  const sniper = fix && isValidFix(fix) ? fix : null;
   const watermark = evaluation.mode === "SUBMITTED_VIA_WATERMARK" ? evaluation.watermark : null;
   const onSiteSec = arrivedAt ? Math.round((projectElapsedMs(state.clock, now.monotonicMs) - arrivedAt.elapsedMs) / 1000) : null;
+  const pinMocked = entity?.pinId ? state.pins[entity.pinId]?.mockedSeen === true : false;
+  const gpsMocked = fix?.mocked === true || pinMocked;
 
   const payload: VisitSubmissionPayload = {
     route_stop_target_id: entityId,
@@ -172,6 +177,7 @@ export function visitSubmissionToOutboxItem(input: VisitSubmissionInput): NewOut
     ...(input.doctorVisitExecution ? { doctorVisitExecution: input.doctorVisitExecution } : {}),
     ...(input.chemistAuditExecution ? { chemistAuditExecution: input.chemistAuditExecution } : {}),
     ...(input.didNotMeetDetails ? { didNotMeetDetails: input.didNotMeetDetails } : {}),
+    ...(gpsMocked ? { gpsMocked: true } : {}),
   };
   return { event_type: "VISIT_SUBMISSION", occurred_at: iso(now.timestampMs), payload };
 }

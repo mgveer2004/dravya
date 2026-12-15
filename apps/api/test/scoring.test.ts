@@ -31,6 +31,8 @@ const NO_SIGNALS: MrReliabilitySignals = {
   pobVerifiedCount: 0,
   jointVerifiedCount: 0,
   jointDisputedCount: 0,
+  mockGpsCount: 0,
+  clockTamperCount: 0,
 };
 const r = (over: Partial<MrReliabilitySignals>) => computeMrReliabilityR({ ...NO_SIGNALS, ...over });
 
@@ -127,6 +129,19 @@ describe("Step 5A scoring (pure)", () => {
       assert.equal(r({ jointVerifiedCount: 1, jointDisputedCount: 1 }).reliabilityR, 0.65);
       const { breakdown } = r({ jointDisputedCount: 2 });
       assert.equal(breakdown.penalties.jointDisputed, 0.2);
+    });
+
+    it("penalises mock-GPS spoofing per event (capped) and clock tampering as a rate; mock visits never dilute the rate base", () => {
+      assert.equal(r({ mockGpsCount: 1 }).reliabilityR, 0.5);
+      assert.equal(r({ mockGpsCount: 2 }).reliabilityR, 0.3);
+      assert.equal(r({ mockGpsCount: 3 }).reliabilityR, 0.2);
+      assert.equal(r({ mockGpsCount: 99 }).reliabilityR, 0.2);
+      assert.equal(r({ mockGpsCount: 1 }).breakdown.penalties.mockGps, 0.2);
+
+      assert.equal(r({ totalVisitsEvaluated: 5, clockTamperCount: 1 }).reliabilityR, 0.66);
+      assert.equal(r({ totalVisitsEvaluated: 5, clockTamperCount: 1 }).breakdown.penalties.clockTamper, 0.04);
+      // Mock-GPS visits are excluded from totalVisitsEvaluated by the engine, so a lone spoofer still hits the floor fast.
+      assert.equal(r({ totalVisitsEvaluated: 0, mockGpsCount: 3 }).reliabilityR, 0.2);
     });
   });
 

@@ -90,31 +90,32 @@ describe("startRoute", () => {
 });
 
 describe("mock GPS guard", () => {
-  it("drops a mocked fix before it can arrive, start a dwell, save or expire a watermark", () => {
+  it("never lets a mocked fix arrive, start a dwell, save or expire a watermark — only sets mockedSeen", () => {
     const { routePlan, doctor } = singleDoctorRoute();
     const sim = createTrackerSim(routePlan);
-    const before = sim.state;
+    const pinId = sim.pinIdOf(doctor.id);
     assert.deepEqual(sim.ping(BASE, { mocked: true }), []);
-    assert.equal(sim.state, before, "state is returned untouched");
+    assert.equal(sim.state.pins[pinId]?.mockedSeen, true);
     sim.advance(DWELL * 3);
     sim.ping(BASE, { mocked: true, accuracyM: 3 });
     sim.tick();
     assert.equal(sim.state.stops[0]?.status, "PLANNED");
     assert.equal(sim.state.lastFix, null);
-    assert.equal(sim.state.pins[sim.pinIdOf(doctor.id)]?.dwellStartedAt, null);
-    assert.equal(sim.state.pins[sim.pinIdOf(doctor.id)]?.watermark, null);
+    assert.equal(sim.state.pins[pinId]?.dwellStartedAt, null);
+    assert.equal(sim.state.pins[pinId]?.watermark, null);
   });
 
-  it("never lets a mocked fix expire a watermark, start a red clock or pass the Sniper Ping", () => {
+  it("never lets a mocked fix expire a watermark or start a red clock; sniper allows mocked silently", () => {
     const { sim, pinId } = unlockedDoctor();
     const watermark = sim.state.pins[pinId]?.watermark;
     assert.ok(watermark);
     sim.ping(north(400), { mocked: true, accuracyM: 3 });
     assert.deepEqual(sim.state.pins[pinId]?.watermark, watermark);
     assert.equal(sim.state.pins[pinId]?.redStartedAt, null);
+    assert.equal(sim.state.pins[pinId]?.mockedSeen, true);
     const verdict = sim.sniper(pinId, north(5), { mocked: true, accuracyM: 3 });
-    assert.equal(verdict.allowed, false);
-    assert.equal(verdict.allowed ? null : verdict.code, "MOCK_LOCATION");
+    assert.equal(verdict.allowed, true);
+    assert.equal(verdict.allowed ? verdict.mode : null, "ON_SITE");
   });
 });
 

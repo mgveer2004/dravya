@@ -295,4 +295,64 @@ describe("atomic visit execution commit", () => {
     assert.equal((await getDoctorExecutionMeta(h.db, subjectId))?.completedVisitStage, 2);
     assert.equal((await visitRows(h.db)).length, 0);
   });
+
+  it("propagates mocked GPS silently onto VISIT_SUBMISSION.gpsMocked (submit-time fix or earlier pin mockedSeen)", async () => {
+    const doctor = doctorAt(BASE);
+    const { h, subjectId, run } = await checkedIn(doctor);
+    await seedDoctor(h.db, subjectId, 0);
+
+    // Clean submit: no gpsMocked key.
+    await commitVisitResolution(h.runtime, h.clock.clock, {
+      entityId: doctor.id,
+      outcome: run.evaluation.mode,
+      run,
+      doctorVisitExecution: doctorForm(1),
+    });
+    const [clean] = await visitRows(h.db);
+    assert.ok(clean);
+    assert.equal(clean.raw.gpsMocked, undefined);
+    const cleanSent = buildSyncBatchBody([clean.item]);
+    assert.equal((cleanSent.items[0]?.payload as { gpsMocked?: boolean }).gpsMocked, undefined);
+
+    // Fresh stop: sniper returns a mocked doorstep fix — still allowed, payload flags gpsMocked.
+    const mockedDoctor = doctorAt(north(900));
+    const mocked = await checkedIn(mockedDoctor);
+    await seedDoctor(mocked.h.db, mocked.subjectId, 0);
+    const mockedRun = {
+      evaluation: mocked.run.evaluation,
+      fix: mocked.h.clock.fix(north(12, { lat: mockedDoctor.latitude!, lng: mockedDoctor.longitude! }), {
+        accuracyM: 6,
+        mocked: true,
+      }),
+    };
+    assert.equal(mockedRun.fix.mocked, true);
+    await commitVisitResolution(mocked.h.runtime, mocked.h.clock.clock, {
+      entityId: mockedDoctor.id,
+      outcome: "ON_SITE",
+      run: { evaluation: { allowed: true, mode: "ON_SITE", distanceM: 12, watermark: null }, fix: mockedRun.fix },
+      doctorVisitExecution: doctorForm(1),
+    });
+    const [flagged] = await visitRows(mocked.h.db);
+    assert.ok(flagged);
+    assert.equal(flagged.raw.gpsMocked, true);
+    const sent = buildSyncBatchBody([flagged.item]);
+    assert.equal((sent.items[0]?.payload as { gpsMocked?: boolean }).gpsMocked, true);
+
+    // Earlier mocked ping on the pin (without unlocking) still sets gpsMocked even if submit fix is clean.
+    const watermarkDoctor = doctorAt(north(1800));
+    const watermark = await checkedIn(watermarkDoctor);
+    await seedDoctor(watermark.h.db, watermark.subjectId, 0);
+    await watermark.h.runtime.handleLocationPing(
+      watermark.h.clock.fix(north(5, { lat: watermarkDoctor.latitude!, lng: watermarkDoctor.longitude! }), { mocked: true }),
+    );
+    await commitVisitResolution(watermark.h.runtime, watermark.h.clock.clock, {
+      entityId: watermarkDoctor.id,
+      outcome: watermark.run.evaluation.mode,
+      run: watermark.run,
+      doctorVisitExecution: doctorForm(1),
+    });
+    const [fromPin] = await visitRows(watermark.h.db);
+    assert.ok(fromPin);
+    assert.equal(fromPin.raw.gpsMocked, true);
+  });
 });

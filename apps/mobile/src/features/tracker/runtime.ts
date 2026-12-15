@@ -279,7 +279,8 @@ export class TrackerRuntime {
       for (const ping of [...pings].sort((a, b) => a.timestampMs - b.timestampMs)) {
         step = chain(step, engine.processLocationPing(step.nextState, ping, ctx.config));
       }
-      if (step.events.length > 0) await this.commit(ctx, step);
+      // Mocked fixes set pin.mockedSeen with no outbox events; still persist so VISIT_SUBMISSION can flag gpsMocked.
+      if (step.events.length > 0 || step.nextState !== ctx.state) await this.commit(ctx, step);
     });
   }
 

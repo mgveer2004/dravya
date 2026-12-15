@@ -79,8 +79,13 @@ export const MR_RELIABILITY_WINDOW_DAYS = 60;
  * while a habit across many visits does. Proof bonuses and joint-visit outcomes are per event, capped.
  */
 const RATE_PSEUDO_VISITS = 5;
-const RATE_PENALTY_WEIGHTS = { clone: 0.5, speedTap: 0.4, contradiction: 0.25, cv2: 0.45 } as const;
+const RATE_PENALTY_WEIGHTS = { clone: 0.5, speedTap: 0.4, contradiction: 0.25, cv2: 0.45, clockTamper: 0.4 } as const;
 const JOINT_DISPUTED_PENALTY = { perEvent: 0.1, cap: 0.3 } as const;
+/**
+ * A mock-location fix is deliberate spoofing, not noise: it costs per event and is never diluted by clean visits, so
+ * a repeat spoofer reaches the 0.20 floor within three visits.
+ */
+const MOCK_GPS_PENALTY = { perEvent: 0.2, cap: 0.6 } as const;
 const PROOF_BONUSES = {
   chemistCorroborated: { perEvent: 0.03, cap: 0.15 },
   pobVerified: { perEvent: 0.02, cap: 0.06 },
@@ -88,7 +93,7 @@ const PROOF_BONUSES = {
 } as const;
 
 export interface MrReliabilitySignals {
-  /** MET doctor visit logs + MET chemist audits in the window. */
+  /** MET doctor visit logs + MET chemist audits in the window, minus mock-GPS visits (they never dilute a penalty). */
   totalVisitsEvaluated: number;
   /** AQ-3 speed taps (doctor forms and chemist audits). */
   speedTapCount: number;
@@ -109,12 +114,24 @@ export interface MrReliabilitySignals {
    * not attend (SOLO_FALLBACK) or let the window lapse (EXPIRED_SOLO) leaves a neutral solo visit: never counted here.
    */
   jointDisputedCount: number;
+  /** Visits submitted with a mock-location GPS fix (MOCK_GPS_DETECTED; always quarantined). */
+  mockGpsCount: number;
+  /** Doctor forms stamped in the future or submitted before they were opened (CLOCK_SKEW_FUTURE / CLOCK_NEGATIVE_DURATION). */
+  clockTamperCount: number;
 }
 
 export interface MrReliabilityBreakdown {
   prior: number;
   evidenceVisits: number;
-  penalties: { speedTap: number; clone: number; contradiction: number; cv2: number; jointDisputed: number };
+  penalties: {
+    speedTap: number;
+    clone: number;
+    contradiction: number;
+    cv2: number;
+    clockTamper: number;
+    jointDisputed: number;
+    mockGps: number;
+  };
   bonuses: { chemistCorroborated: number; pobVerified: number; jointVerified: number };
   unclampedR: number;
 }
@@ -131,7 +148,9 @@ export function computeMrReliabilityR(signals: MrReliabilitySignals): { reliabil
     clone: round(RATE_PENALTY_WEIGHTS.clone * rate(signals.cloneCount), 3),
     contradiction: round(RATE_PENALTY_WEIGHTS.contradiction * rate(signals.contradictionCount), 3),
     cv2: round(RATE_PENALTY_WEIGHTS.cv2 * rate(signals.cv2MismatchCount), 3),
+    clockTamper: round(RATE_PENALTY_WEIGHTS.clockTamper * rate(signals.clockTamperCount), 3),
     jointDisputed: round(capped(count(signals.jointDisputedCount), JOINT_DISPUTED_PENALTY), 3),
+    mockGps: round(capped(count(signals.mockGpsCount), MOCK_GPS_PENALTY), 3),
   };
   const bonuses = {
     chemistCorroborated: round(capped(count(signals.chemistCorroboratedCount), PROOF_BONUSES.chemistCorroborated), 3),
