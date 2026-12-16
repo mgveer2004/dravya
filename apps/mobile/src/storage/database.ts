@@ -222,6 +222,22 @@ export const MIGRATIONS: readonly string[] = [
     SELECT RAISE(ABORT, 'planner event category is not allowed');
   END;
   `,
+  // v9: clinical catalog columns on product_catalog. Applied once via user_version. Existing rows keep their
+  // name and category; the new columns default to empty so an older visit can still resolve a product id.
+  `
+  ALTER TABLE product_catalog ADD COLUMN product_code TEXT;
+  ALTER TABLE product_catalog ADD COLUMN dosage_form TEXT;
+  ALTER TABLE product_catalog ADD COLUMN therapy_area TEXT;
+  ALTER TABLE product_catalog ADD COLUMN secondary_therapy_areas TEXT NOT NULL DEFAULT '[]';
+  ALTER TABLE product_catalog ADD COLUMN composition TEXT;
+  ALTER TABLE product_catalog ADD COLUMN tagline TEXT;
+  ALTER TABLE product_catalog ADD COLUMN highlights TEXT NOT NULL DEFAULT '[]';
+  ALTER TABLE product_catalog ADD COLUMN indications TEXT NOT NULL DEFAULT '[]';
+  ALTER TABLE product_catalog ADD COLUMN specialty_pitches TEXT NOT NULL DEFAULT '[]';
+  ALTER TABLE product_catalog ADD COLUMN usage_directions TEXT;
+  ALTER TABLE product_catalog ADD COLUMN image_url TEXT;
+  ALTER TABLE product_catalog ADD COLUMN display_order INTEGER NOT NULL DEFAULT 100;
+  `,
 ];
 
 export async function getUserVersion(db: SqlDatabase): Promise<number> {

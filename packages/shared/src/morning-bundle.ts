@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { FormTimestampSchema } from "./execution-common.ts";
+import { productClinicalCamelFields } from "./product-catalog.ts";
 
 /**
  * Read-only metadata the morning prefetch bundle carries so the Step 4.5 forms work fully offline.
@@ -8,12 +9,17 @@ import { FormTimestampSchema } from "./execution-common.ts";
 
 export const PRODUCT_DEFAULT_COMPETITORS_MAX = 20;
 
-/** A catalog product; `defaultCompetitors` seed the V3_Q1 and chemist "top competitor brand" presets. */
+/**
+ * A catalog product. `defaultCompetitors` seed the V3_Q1 and chemist "top competitor brand" presets.
+ * Clinical fields are optional so visit-form fixtures written before 0023 still parse. The morning bundle
+ * sends them for every active brand. `imageUrl` is display-only.
+ */
 export const ProductCatalogItemSchema = z.strictObject({
   id: z.uuid(),
   name: z.string().min(1).max(200),
   category: z.string().min(1).max(120),
   defaultCompetitors: z.array(z.string().trim().min(1).max(120)).max(PRODUCT_DEFAULT_COMPETITORS_MAX),
+  ...productClinicalCamelFields,
 });
 export type ProductCatalogItem = z.output<typeof ProductCatalogItemSchema>;
 

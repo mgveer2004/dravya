@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { productClinicalSnakeFields } from "./product-catalog.ts";
 import {
   DoctorGenderSchema,
   DoctorQualificationSchema,
@@ -455,7 +456,11 @@ export type ListDoctorMatchesQuery = z.output<typeof ListDoctorMatchesQuerySchem
 const productNameSchema = z.string().trim().min(2).max(120).refine(hasLetterOrDigit, { message: "Must contain letters or digits" });
 const productPackagingSchema = z.string().trim().min(1).max(60);
 
-/** Explicit projection of a products row. UNIQUE (name, packaging); retired products are hidden, never deleted. */
+/**
+ * Explicit projection of a products row. UNIQUE (name, packaging); retired products are hidden, never deleted.
+ * Clinical fields (0023) are optional so a phone that still has yesterday's cache can parse it. Active responses
+ * always include them. Internal scoring columns are not part of this DTO.
+ */
 export const ProductSchema = z.strictObject({
   id: z.uuid(),
   name: z.string(),
@@ -463,6 +468,7 @@ export const ProductSchema = z.strictObject({
   is_active: z.boolean(),
   created_at: z.iso.datetime({ offset: true }),
   updated_at: z.iso.datetime({ offset: true }),
+  ...productClinicalSnakeFields,
 });
 export type Product = z.output<typeof ProductSchema>;
 
@@ -485,7 +491,7 @@ export type UpdateProductRequest = z.output<typeof UpdateProductRequestSchema>;
 
 /**
  * GET /api/products. Every signed-in role reads the ACTIVE catalog (MRs prefetch it offline); only the CEO may
- * pass `includeInactive=true` to see retired products too. Keyset by (name, packaging, id); `cursor` is a product id.
+ * pass `includeInactive=true` to see retired products too. Keyset by (display_order, name, packaging, id); `cursor` is a product id.
  */
 export const ListProductsQuerySchema = CursorPaginationQuerySchema.extend({
   cursor: z.uuid().optional(),

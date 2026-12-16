@@ -5,10 +5,12 @@ import { after, before, describe, it } from "node:test";
 import {
   LiveMapResponseSchema,
   MrTrailResponseSchema,
+  ProductSchema,
   WS_CLOSE_CODES,
   WsServerMessageSchema,
   type Role,
 } from "@dravya/shared";
+import { DRAVYA_PRODUCT_CATALOG, LEGACY_DEV_PRODUCT_NAMES } from "../src/db/dravya-product-catalog.ts";
 import { WebSocket } from "ws";
 import {
   closingItem,
@@ -386,23 +388,71 @@ describe("live map, alerts, products, tracking settings and /ws (HTTP + WebSocke
 
   describe("/api/products", () => {
     const names = (body: Json) => (body.items as Json[]).map((p) => p.name);
+    const catalogNames = DRAVYA_PRODUCT_CATALOG.map((product) => product.name);
+    const activeNames = [...catalogNames, "Cough Syrup", "Paracetamol 650"];
 
     it("every role reads the ACTIVE catalog, ordered and keyset-paginated; search is server side", async () => {
       for (const who of ["MR1", "ASM1", "RBM1", "SM", "CEO"]) {
-        assert.deepEqual(names(ok(await call(who, "GET", "/api/products"))), ["Cough Syrup", "Paracetamol 650"], who);
+        assert.deepEqual(names(ok(await call(who, "GET", "/api/products"))), activeNames, who);
       }
       assert.equal((await call(null, "GET", "/api/products")).status, 401);
       const first = ok(await call("MR1", "GET", "/api/products?limit=1"));
-      assert.deepEqual(names(first), ["Cough Syrup"]);
+      assert.deepEqual(names(first), [catalogNames[0]]);
       assert.ok(first.nextCursor);
       const second = ok(await call("MR1", "GET", `/api/products?limit=1&cursor=${first.nextCursor}`));
-      assert.deepEqual(names(second), ["Paracetamol 650"]);
-      assert.equal(second.nextCursor, null);
+      assert.deepEqual(names(second), [catalogNames[1]]);
+      assert.ok(second.nextCursor);
       assert.deepEqual(names(ok(await call("MR1", "GET", "/api/products?search=cough"))), ["Cough Syrup"]);
       assert.deepEqual(names(ok(await call("MR1", "GET", "/api/products?search=strip"))), ["Paracetamol 650"]);
       fails(await call("MR1", "GET", "/api/products?limit=101"), 400, "VALIDATION_ERROR");
       const item = (ok(await call("MR1", "GET", "/api/products")).items as Json[])[0]!;
-      assert.deepEqual(Object.keys(item).sort(), ["created_at", "id", "is_active", "name", "packaging", "updated_at"]);
+      assert.deepEqual(Object.keys(item).sort(), [
+        "composition",
+        "created_at",
+        "display_order",
+        "dosage_form",
+        "highlights",
+        "id",
+        "image_url",
+        "indications",
+        "is_active",
+        "name",
+        "packaging",
+        "product_code",
+        "secondary_therapy_areas",
+        "specialty_pitches",
+        "tagline",
+        "therapy_area",
+        "updated_at",
+        "usage_directions",
+      ]);
+    });
+
+    it("returns clinical fields for the 14 Dravya brands and omits the retired placeholders", async () => {
+      const items = ok(await call("MR1", "GET", "/api/products?limit=100")).items as Json[];
+      for (const item of items) ProductSchema.parse(item);
+      const exa = items.find((item) => item.product_code === "EXAP");
+      const spec = DRAVYA_PRODUCT_CATALOG.find((product) => product.productCode === "EXAP");
+      assert.ok(exa && spec);
+      assert.equal(exa.composition, spec.composition);
+      assert.equal(exa.dosage_form, spec.dosageForm);
+      assert.equal(exa.therapy_area, spec.therapyArea);
+      assert.equal(exa.tagline, spec.tagline);
+      assert.equal(exa.usage_directions, spec.usageDirections);
+      assert.equal(exa.image_url, null);
+      assert.equal(exa.display_order, spec.displayOrder);
+      assert.equal(exa.is_active, true);
+      assert.deepEqual(exa.secondary_therapy_areas, [...spec.secondaryTherapyAreas]);
+      assert.deepEqual(exa.highlights, [...spec.highlights]);
+      assert.deepEqual(exa.indications, [...spec.indications]);
+      assert.deepEqual(
+        exa.specialty_pitches,
+        spec.specialtyPitches.map((pitch) => ({ specialty: pitch.specialty, title: pitch.title, points: [...pitch.points] })),
+      );
+      const listed = items.map((item) => item.name as string);
+      for (const legacy of LEGACY_DEV_PRODUCT_NAMES) assert.equal(listed.includes(legacy), false, legacy);
+      assert.deepEqual(names(ok(await call("MR1", "GET", "/api/products?search=PFOR"))), ["PneumaFor"]);
+      assert.deepEqual(names(ok(await call("MR1", "GET", "/api/products?search=Montelukast"))), ["Dramont-LC", "Dramont LC Kid"]);
     });
 
     it("only the CEO writes: create, duplicate 409, strict bodies, rename, retire", async () => {

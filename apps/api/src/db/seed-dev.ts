@@ -5,7 +5,7 @@
  *
  *   Region (DEV) > Zone > Area DEV-TST-01 > 2 Micro-Areas
  *   test ASM (holds the Zone) <- test MR (reports to the ASM, actively assigned to the Area)
- *   2 approved Doctors, 2 approved Chemists (one linked to a Doctor), 2 Products
+ *   2 approved Doctors, 2 approved Chemists (one linked to a Doctor), the 14-brand catalog
  *   1 PUBLISHED WORKDAY Route Plan for today's IST date: 3 stops / 4 targets
  *
  * Runs over the database owner / migration connection (MIGRATION_DATABASE_URL, session pooler 5432), the same
@@ -28,6 +28,7 @@ import "../config/env.ts";
 import { generateTemporaryPassword, hashPassword } from "../auth/password.ts";
 import { logger } from "../logger.ts";
 import { pgConnectionParams } from "./connection.ts";
+import { upsertDravyaProductCatalog } from "./dravya-product-catalog.ts";
 import type { DbClient } from "./types.ts";
 
 /* -------------------------------------------------------------------------- */
@@ -138,11 +139,6 @@ const CHEMISTS: readonly ChemistSpec[] = [
     latitude: 12.935,
     longitude: 77.59,
   },
-];
-
-const PRODUCTS: readonly { name: string; packaging: string }[] = [
-  { name: "Dravya Amlo 5", packaging: "10 x 10 tablets" },
-  { name: "Dravya Metfo 500", packaging: "15 tablets strip" },
 ];
 
 /** Route stops in visit order; entries index DOCTORS / CHEMISTS. A linked chemist rides on its doctor's stop. */
@@ -432,13 +428,8 @@ export async function seedDev(client: DbClient): Promise<DevSeedResult> {
     }
     const chemistId = (index: 0 | 1): string => chemistIds[index]!;
 
-    /* ---- Products (Shelf Stock Check catalog) -------------------------------------------------------------- */
-    for (const product of PRODUCTS) {
-      await client.query(
-        "INSERT INTO public.products (name, packaging) VALUES ($1, $2) ON CONFLICT (name, packaging) DO NOTHING",
-        [product.name, product.packaging],
-      );
-    }
+    /* ---- Products: the 14 real brands. Placeholders stay inactive and are never re-inserted. -------------- */
+    await upsertDravyaProductCatalog(client);
 
     /* ---- Today's PUBLISHED route plan (IST) ---------------------------------------------------------------- */
     const today = (

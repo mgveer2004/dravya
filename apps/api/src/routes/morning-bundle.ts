@@ -3,6 +3,7 @@ import type { RequestHandler } from "express";
 import type { Sessions } from "../db/session.ts";
 import type { RouteSpec } from "../http/routes.ts";
 import { authOf } from "../middleware/require-auth.ts";
+import { readDisplayOrder, readSpecialtyPitches, readStringList } from "./product-fields.ts";
 
 export type MorningBundleDeps = { sessions: Sessions };
 
@@ -20,7 +21,24 @@ export type MorningBundleResponse = {
   doctors: Record<string, DoctorBundleMetadata>;
 };
 
-type ProductRow = { id: string; name: string; category: string; default_competitors: unknown };
+type ProductRow = {
+  id: string;
+  name: string;
+  category: string;
+  default_competitors: unknown;
+  product_code: string | null;
+  dosage_form: string | null;
+  therapy_area: string | null;
+  secondary_therapy_areas: unknown;
+  composition: string | null;
+  tagline: string | null;
+  highlights: unknown;
+  indications: unknown;
+  specialty_pitches: unknown;
+  usage_directions: string | null;
+  image_url: string | null;
+  display_order: number | string;
+};
 type SurveyRow = {
   id: string;
   title: string;
@@ -34,7 +52,6 @@ type SurveyRow = {
 type DoctorRow = { id: string; completed_visit_stage: number; is_dispensing: boolean; has_whatsapp: boolean };
 
 const isoOf = (value: Date | string) => new Date(value).toISOString();
-const stringList = (value: unknown): string[] => (Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : []);
 
 /**
  * Step 4.5 read-only metadata for the offline visit forms, read through the MR's own RLS session:
@@ -49,10 +66,13 @@ export function morningBundleRoutes(deps: MorningBundleDeps): RouteSpec[] {
     const { userId, role } = authOf(req);
     const body = await sessions.withSession(userId, role, async (client): Promise<MorningBundleResponse> => {
       const { rows: products } = await client.query<ProductRow>(
-        `SELECT p.id, p.name, p.category, p.default_competitors
+        `SELECT p.id, p.name, p.category, p.default_competitors,
+                p.product_code, p.dosage_form, p.therapy_area, p.secondary_therapy_areas,
+                p.composition, p.tagline, p.highlights, p.indications, p.specialty_pitches,
+                p.usage_directions, p.image_url, p.display_order
          FROM public.products AS p
          WHERE p.is_active
-         ORDER BY p.name, p.packaging, p.id
+         ORDER BY p.display_order, p.name, p.packaging, p.id
          LIMIT $1`,
         [PRODUCTS_MAX],
       );
@@ -80,7 +100,24 @@ export function morningBundleRoutes(deps: MorningBundleDeps): RouteSpec[] {
       );
 
       return {
-        products: products.map((p) => ({ id: p.id, name: p.name, category: p.category, defaultCompetitors: stringList(p.default_competitors) })),
+        products: products.map((p) => ({
+          id: p.id,
+          name: p.name,
+          category: p.category,
+          defaultCompetitors: readStringList(p.default_competitors),
+          productCode: p.product_code,
+          dosageForm: p.dosage_form,
+          therapyArea: p.therapy_area,
+          secondaryTherapyAreas: readStringList(p.secondary_therapy_areas),
+          composition: p.composition,
+          tagline: p.tagline,
+          highlights: readStringList(p.highlights),
+          indications: readStringList(p.indications),
+          specialtyPitches: readSpecialtyPitches(p.specialty_pitches),
+          usageDirections: p.usage_directions,
+          imageUrl: p.image_url,
+          displayOrder: readDisplayOrder(p.display_order),
+        })),
         launchSurveys: surveys.map((s) => ({
           id: s.id,
           title: s.title,

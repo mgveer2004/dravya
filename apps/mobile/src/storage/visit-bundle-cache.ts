@@ -2,9 +2,12 @@ import {
   DoctorBundleMetadataSchema,
   LaunchSurveySummarySchema,
   ProductCatalogItemSchema,
+  ProductSpecialtyPitchSchema,
   type DoctorBundleMetadata,
   type LaunchSurveySummary,
+  type Product,
   type ProductCatalogItem,
+  type ProductSpecialtyPitch,
 } from "@dravya/shared";
 import { MorningBundleResponseSchema, type MorningBundleResponse } from "../api/morning-bundle";
 import { getApplicableLaunchSurvey } from "../features/visits/execution-engine";
@@ -18,6 +21,158 @@ import { inTransaction, type SqlDatabase } from "./sql";
  */
 
 const flag = (value: boolean) => (value ? 1 : 0);
+
+type CatalogWrite = {
+  id: string;
+  name: string;
+  category: string;
+  defaultCompetitors: readonly string[];
+  productCode: string | null;
+  dosageForm: string | null;
+  therapyArea: string | null;
+  secondaryTherapyAreas: readonly string[];
+  composition: string | null;
+  tagline: string | null;
+  highlights: readonly string[];
+  indications: readonly string[];
+  specialtyPitches: readonly ProductSpecialtyPitch[];
+  usageDirections: string | null;
+  imageUrl: string | null;
+  displayOrder: number;
+};
+
+function cleanText(value: string | null | undefined): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function textList(value: readonly string[] | null | undefined): string[] {
+  if (!value) return [];
+  return value.filter((item) => item.trim().length > 0);
+}
+
+function catalogFromBundle(product: ProductCatalogItem): CatalogWrite {
+  const pitches: ProductSpecialtyPitch[] = [];
+  for (const pitch of product.specialtyPitches ?? []) {
+    const parsed = ProductSpecialtyPitchSchema.safeParse(pitch);
+    if (parsed.success) pitches.push(parsed.data);
+  }
+  return {
+    id: product.id,
+    name: product.name,
+    category: product.category,
+    defaultCompetitors: product.defaultCompetitors,
+    productCode: cleanText(product.productCode),
+    dosageForm: cleanText(product.dosageForm),
+    therapyArea: cleanText(product.therapyArea),
+    secondaryTherapyAreas: textList(product.secondaryTherapyAreas),
+    composition: cleanText(product.composition),
+    tagline: cleanText(product.tagline),
+    highlights: textList(product.highlights),
+    indications: textList(product.indications),
+    specialtyPitches: pitches,
+    usageDirections: cleanText(product.usageDirections),
+    imageUrl: cleanText(product.imageUrl),
+    displayOrder: product.displayOrder ?? 100,
+  };
+}
+
+function catalogFromApi(product: Product): CatalogWrite {
+  return catalogFromBundle({
+    id: product.id,
+    name: product.name,
+    category: cleanText(product.therapy_area) ?? "General",
+    defaultCompetitors: [],
+    productCode: product.product_code,
+    dosageForm: product.dosage_form,
+    therapyArea: product.therapy_area,
+    secondaryTherapyAreas: product.secondary_therapy_areas,
+    composition: product.composition,
+    tagline: product.tagline,
+    highlights: product.highlights,
+    indications: product.indications,
+    specialtyPitches: product.specialty_pitches,
+    usageDirections: product.usage_directions,
+    imageUrl: product.image_url,
+    displayOrder: product.display_order,
+  });
+}
+
+const CATALOG_UPSERT = `INSERT INTO product_catalog (
+  id, name, category, default_competitors_json, is_active,
+  product_code, dosage_form, therapy_area, secondary_therapy_areas,
+  composition, tagline, highlights, indications, specialty_pitches,
+  usage_directions, image_url, display_order
+) VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET
+  name = excluded.name,
+  is_active = 1,
+  product_code = excluded.product_code,
+  dosage_form = excluded.dosage_form,
+  therapy_area = excluded.therapy_area,
+  secondary_therapy_areas = excluded.secondary_therapy_areas,
+  composition = excluded.composition,
+  tagline = excluded.tagline,
+  highlights = excluded.highlights,
+  indications = excluded.indications,
+  specialty_pitches = excluded.specialty_pitches,
+  usage_directions = excluded.usage_directions,
+  image_url = excluded.image_url,
+  display_order = excluded.display_order`;
+
+function catalogParams(row: CatalogWrite): (string | number | null)[] {
+  return [
+    row.id,
+    row.name,
+    row.category,
+    JSON.stringify(row.defaultCompetitors),
+    row.productCode,
+    row.dosageForm,
+    row.therapyArea,
+    JSON.stringify(row.secondaryTherapyAreas),
+    row.composition,
+    row.tagline,
+    JSON.stringify(row.highlights),
+    JSON.stringify(row.indications),
+    JSON.stringify(row.specialtyPitches),
+    row.usageDirections,
+    row.imageUrl,
+    row.displayOrder,
+  ];
+}
+
+/** Active rows replace the visible catalog. Missing ids stay on disk as inactive so an old visit can still name them. */
+async function writeActiveCatalog(db: SqlDatabase, rows: readonly CatalogWrite[], preserveCategory: boolean): Promise<void> {
+  const updateCategory = preserveCategory
+    ? ""
+    : `,
+  category = excluded.category,
+  default_competitors_json = excluded.default_competitors_json`;
+  for (const row of rows) {
+    await db.runAsync(`${CATALOG_UPSERT}${updateCategory}`, catalogParams(row));
+  }
+  if (rows.length === 0) {
+    await db.runAsync("UPDATE product_catalog SET is_active = 0", []);
+    return;
+  }
+  const marks = rows.map(() => "?").join(", ");
+  await db.runAsync(
+    `UPDATE product_catalog SET is_active = 0 WHERE id NOT IN (${marks})`,
+    rows.map((row) => row.id),
+  );
+}
+
+/**
+ * Active products from GET /api/products when the morning bundle did not arrive.
+ * Category and competitor presets already on the phone are left as they are.
+ */
+export async function saveApiProductCatalog(db: SqlDatabase, products: readonly Product[]): Promise<void> {
+  const rows = products.filter((product) => product.is_active).map(catalogFromApi);
+  await inTransaction(db, async () => {
+    await writeActiveCatalog(db, rows, true);
+  });
+}
 
 function parseIdList(json: string): string[] {
   try {
@@ -136,13 +291,7 @@ export async function saveVisitBundle(db: SqlDatabase, bundle: MorningBundleResp
   const priorCompleted = new Map(existingSurveys.map((row) => [row.id, parseIdList(row.completed_chemist_ids_json)]));
 
   await inTransaction(db, async () => {
-    await db.runAsync("DELETE FROM product_catalog", []);
-    for (const product of valid.products) {
-      await db.runAsync(
-        `INSERT INTO product_catalog (id, name, category, default_competitors_json, is_active) VALUES (?, ?, ?, ?, 1)`,
-        [product.id, product.name, product.category, JSON.stringify(product.defaultCompetitors)],
-      );
-    }
+    await writeActiveCatalog(db, valid.products.map(catalogFromBundle), false);
 
     await db.runAsync("DELETE FROM launch_surveys", []);
     for (const survey of valid.launchSurveys) {
@@ -182,12 +331,45 @@ export async function saveVisitBundle(db: SqlDatabase, bundle: MorningBundleResp
   });
 }
 
-type ProductRow = { id: string; name: string; category: string; default_competitors_json: string };
+type ProductRow = {
+  id: string;
+  name: string;
+  category: string;
+  default_competitors_json: string;
+  product_code: string | null;
+  dosage_form: string | null;
+  therapy_area: string | null;
+  secondary_therapy_areas: string | null;
+  composition: string | null;
+  tagline: string | null;
+  highlights: string | null;
+  indications: string | null;
+  specialty_pitches: string | null;
+  usage_directions: string | null;
+  image_url: string | null;
+  display_order: number | null;
+};
 
-/** Active catalog products, in name order. A row that no longer matches the shared schema is skipped. */
+function parsePitches(text: string | null): ProductSpecialtyPitch[] {
+  const value = readJson(text ?? "");
+  if (!Array.isArray(value)) return [];
+  const pitches: ProductSpecialtyPitch[] = [];
+  for (const item of value) {
+    const parsed = ProductSpecialtyPitchSchema.safeParse(item);
+    if (parsed.success) pitches.push(parsed.data);
+  }
+  return pitches;
+}
+
+/** Active catalog products, display order then name. A row that no longer matches the shared schema is skipped. */
 export async function getCachedProducts(db: SqlDatabase): Promise<ProductCatalogItem[]> {
   const rows = await db.getAllAsync<ProductRow>(
-    `SELECT id, name, category, default_competitors_json FROM product_catalog WHERE is_active = 1 ORDER BY name, id`,
+    `SELECT id, name, category, default_competitors_json, product_code, dosage_form, therapy_area,
+            secondary_therapy_areas, composition, tagline, highlights, indications, specialty_pitches,
+            usage_directions, image_url, display_order
+     FROM product_catalog
+     WHERE is_active = 1
+     ORDER BY display_order ASC, name ASC, id ASC`,
     [],
   );
   const products: ProductCatalogItem[] = [];
@@ -197,6 +379,18 @@ export async function getCachedProducts(db: SqlDatabase): Promise<ProductCatalog
       name: row.name,
       category: row.category,
       defaultCompetitors: parseIdList(row.default_competitors_json),
+      productCode: row.product_code,
+      dosageForm: row.dosage_form,
+      therapyArea: row.therapy_area,
+      secondaryTherapyAreas: parseIdList(row.secondary_therapy_areas ?? "[]"),
+      composition: row.composition,
+      tagline: row.tagline,
+      highlights: parseIdList(row.highlights ?? "[]"),
+      indications: parseIdList(row.indications ?? "[]"),
+      specialtyPitches: parsePitches(row.specialty_pitches),
+      usageDirections: row.usage_directions,
+      imageUrl: row.image_url,
+      displayOrder: row.display_order ?? 100,
     });
     if (parsed.success) products.push(parsed.data);
   }

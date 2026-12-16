@@ -44,7 +44,8 @@
  *   Dr. Ananya Sharma   Visit 1 of 9, dispensing (clinic stock + personal order)
  *   Dr. Meera Nair      Visit 4 of 9
  *   Dr. Karthik Shetty  Visit 8 of 9, no WhatsApp number
- *   6 active products, and one Dravya-ImmunoKids Launch survey for the MR's areas
+ *   14 active Dravya Healthcare products (the six old placeholders stay inactive), and one
+ *   Dravya-ImmunoKids Launch survey for the MR's areas
  *
  * The plan is PUBLISHED, WORKDAY and a Joint Visit Day with the MR's ASM. With no env and no flags the anchor
  * is the home desk above. Set `SEED_LOCATION=gandhibazaar` or `SEED_LAT` / `SEED_LNG` for the office.
@@ -65,6 +66,7 @@ import { z } from "zod";
 import "../config/env.ts";
 import { logger } from "../logger.ts";
 import { pgConnectionParams } from "./connection.ts";
+import { upsertDravyaProductCatalog } from "./dravya-product-catalog.ts";
 import type { DbClient } from "./types.ts";
 
 /* -------------------------------------------------------------------------- */
@@ -411,15 +413,6 @@ async function upsertChemist(client: DbClient, ctx: Context, spec: ChemistSpec, 
   return existing.id;
 }
 
-const VISIT_PRODUCTS = [
-  { name: "Dravya Respira 5", packaging: "10 tablets strip", category: "Respiratory", competitors: ["Cipla", "Sun Pharma", "Mankind", "Macleods"] },
-  { name: "Dravya ImmunoKids", packaging: "60 ml syrup", category: "Paediatric", competitors: ["Cipla", "Sun Pharma", "Mankind", "Macleods"] },
-  { name: "Dravya GynaeCare", packaging: "10 tablets", category: "Gynaecology", competitors: ["Sun Pharma", "Mankind", "Cipla"] },
-  { name: "Dravya Amlo 5", packaging: "10 x 10 tablets", category: "General", competitors: ["Cipla", "Sun Pharma", "Mankind", "Macleods"] },
-  { name: "Dravya Metfo 500", packaging: "15 tablets strip", category: "General", competitors: ["Sun Pharma", "Mankind", "Macleods", "Cipla"] },
-  { name: "Dravya Fevercalm", packaging: "60 ml syrup", category: "Paediatric", competitors: ["Cipla", "Mankind", "Macleods"] },
-] as const;
-
 const LAUNCH_SURVEY_TITLE = "Dravya-ImmunoKids Launch";
 
 /**
@@ -436,18 +429,7 @@ async function stampDoctorProfile(client: DbClient, doctorId: string, stage: num
 }
 
 async function seedVisitProducts(client: DbClient): Promise<void> {
-  for (const product of VISIT_PRODUCTS) {
-    await client.query(
-      `INSERT INTO public.products (name, packaging, category, default_competitors, is_active)
-       VALUES ($1, $2, $3, $4::jsonb, true)
-       ON CONFLICT (name, packaging) DO UPDATE
-         SET category = EXCLUDED.category,
-             default_competitors = EXCLUDED.default_competitors,
-             is_active = true,
-             updated_at = now()`,
-      [product.name, product.packaging, product.category, JSON.stringify(product.competitors)],
-    );
-  }
+  await upsertDravyaProductCatalog(client);
 }
 
 /** One active launch survey for every area the dev MR currently holds. Older overlapping campaigns are turned off. */
@@ -776,7 +758,8 @@ function printSummary(result: TodayRouteResult): void {
     "",
     "Visit forms: Dr. Ananya Sharma is Visit 1 of 9 and a dispensing doctor.",
     "Dr. Meera Nair is Visit 4 of 9. Dr. Karthik Shetty is Visit 8 of 9 with no WhatsApp number.",
-    "6 active products. Dravya-ImmunoKids Launch is open from 7 days ago through 30 days ahead.",
+    "14 active Dravya Healthcare products. The six old placeholder brands stay inactive.",
+    "Dravya-ImmunoKids Launch is open from 7 days ago through 30 days ahead.",
     "On the phone: pull to refresh Home (forces the morning prefetch), then open the Live Route.",
     "",
   );

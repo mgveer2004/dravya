@@ -426,12 +426,32 @@ describe("visit execution: migration 0018, sync ingestion, quality gates, mornin
       const body = h.ok(await h.call("MR1", "GET", "/api/morning-bundle"));
 
       const products = body.products as Json[];
-      assert.equal(products.length, 2);
+      assert.equal(products.length, 16);
       for (const p of products) ProductCatalogItemSchema.parse(p);
       assert.deepEqual(products.find((p) => p.id === h.ids.P1), {
-        id: h.ids.P1, name: "Paracetamol 650", category: "Analgesics", defaultCompetitors: ["Dolo 650", "Calpol"],
+        id: h.ids.P1,
+        name: "Paracetamol 650",
+        category: "Analgesics",
+        defaultCompetitors: ["Dolo 650", "Calpol"],
+        productCode: null,
+        dosageForm: null,
+        therapyArea: null,
+        secondaryTherapyAreas: [],
+        composition: null,
+        tagline: null,
+        highlights: [],
+        indications: [],
+        specialtyPitches: [],
+        usageDirections: null,
+        imageUrl: null,
+        displayOrder: 100,
       });
       assert.equal(products.find((p) => p.id === h.ids.P2)!.category, "General");
+      const exa = products.find((p) => p.productCode === "EXAP");
+      assert.equal(exa?.therapyArea, "Gastro");
+      assert.deepEqual(exa?.secondaryTherapyAreas, ["Gynaecology"]);
+      assert.equal((exa?.specialtyPitches as Json[] | undefined)?.length, 2);
+      assert.equal(typeof exa?.usageDirections, "string");
 
       const surveys = body.launchSurveys as Json[];
       assert.equal(surveys.length, 1);

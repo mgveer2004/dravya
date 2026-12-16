@@ -6,7 +6,7 @@ import type { EntityDetail, MorningPrefetchPayload, MyTerritoriesResponse, Route
 import { bestEffort, isServerUnreachable, mapWithConcurrency } from "../api/resilience";
 import { loadMorningPrefetch, saveMorningPrefetch } from "../storage/home-cache";
 import type { SqlDatabase } from "../storage/sql";
-import { saveVisitBundle } from "../storage/visit-bundle-cache";
+import { saveApiProductCatalog, saveVisitBundle } from "../storage/visit-bundle-cache";
 import { getCurrentIstDateString } from "../utils/ist-date";
 
 export { getActiveLaunchSurveyForChemist, getCachedProducts, getDoctorExecutionMeta } from "../storage/visit-bundle-cache";
@@ -148,7 +148,13 @@ export function createMorningPrefetch(deps: MorningPrefetchDeps) {
       const downloaded = await download(istDate);
       const fetchedAt = now();
       await saveMorningPrefetch(db, userId, downloaded.payload, fetchedAt);
-      if (downloaded.bundle) await saveVisitBundle(db, downloaded.bundle);
+      if (downloaded.bundle) {
+        await saveVisitBundle(db, downloaded.bundle);
+      } else if (!deps.endpoints.getMorningBundle) {
+        // No bundle endpoint on this client. The products list is the whole catalog.
+        // A failed bundle request leaves the catalog already on the phone untouched.
+        await saveApiProductCatalog(db, downloaded.payload.products);
+      }
       return { status: "SYNCED_TODAY", istDate, payload: downloaded.payload, fetchedAt: fetchedAt.toISOString(), source: "NETWORK" };
     } catch (err) {
       if (!isServerUnreachable(err)) throw err;

@@ -37,8 +37,8 @@ describe("planner personal events", () => {
     for (let index = 0; index < 6; index += 1) await db.execAsync(MIGRATIONS[index] ?? "");
     await db.execAsync("PRAGMA user_version = 6");
 
-    assert.equal(await runMigrations(db), 8);
-    assert.equal(await getUserVersion(db), 8);
+    assert.equal(await runMigrations(db), 9);
+    assert.equal(await getUserVersion(db), 9);
     const names = (await db.getAllAsync<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table'", [])).map((row) => row.name);
     for (const table of ["planner_personal_events", "planner_cache", "performance_cache"]) {
       assert.ok(names.includes(table), table);
@@ -151,7 +151,7 @@ describe("planner personal events", () => {
       [NOW.toISOString(), NOW.toISOString()],
     );
 
-    assert.equal(await runMigrations(db), 8);
+    assert.equal(await runMigrations(db), 9);
     const kept = await db.getFirstAsync<{ category: string }>("SELECT category FROM planner_personal_events WHERE id = 'evt-old'", []);
     assert.equal(kept?.category, "GENERAL");
     assert.equal((await listPlannerEventsByDate(db, "2026-12-15"))[0]?.category, "GENERAL");

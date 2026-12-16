@@ -1143,8 +1143,9 @@ export const visits = pgTable(
 ).enableRLS();
 
 /**
- * Shelf Stock Check master catalog (migration 0011). Read by every ACTIVE user (MRs prefetch it into
- * `local_products`); written only by the CEO. Retired products are hidden via is_active, never deleted.
+ * Shelf Stock Check master catalog (migration 0011, clinical columns in 0023). Read by every ACTIVE user;
+ * written only by the CEO. Retired products are hidden via is_active, never deleted.
+ * `image_url` is a small pack photo supplied later by the admin portal. Mobile is read-only.
  */
 export const products = pgTable(
   "products",
@@ -1156,16 +1157,34 @@ export const products = pgTable(
     category: text("category").notNull().default("General"),
     defaultCompetitors: jsonb("default_competitors").notNull().default(sql`'[]'::jsonb`),
     isActive: boolean("is_active").notNull().default(true),
+    // Migration 0023: structured Dravya Healthcare catalog. Nullable copy stays empty until filled.
+    productCode: text("product_code"),
+    dosageForm: text("dosage_form"),
+    therapyArea: text("therapy_area"),
+    secondaryTherapyAreas: text("secondary_therapy_areas").array().notNull().default(sql`'{}'::text[]`),
+    composition: text("composition"),
+    tagline: text("tagline"),
+    highlights: text("highlights").array().notNull().default(sql`'{}'::text[]`),
+    indications: jsonb("indications").notNull().default(sql`'[]'::jsonb`),
+    specialtyPitches: jsonb("specialty_pitches").notNull().default(sql`'[]'::jsonb`),
+    usageDirections: text("usage_directions"),
+    imageUrl: text("image_url"),
+    displayOrder: integer("display_order").notNull().default(100),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
   (t) => [
     unique("products_name_packaging_key").on(t.name, t.packaging),
+    uniqueIndex("products_product_code_key").on(t.productCode).where(sql`product_code IS NOT NULL`),
     check("products_category_length", sql`length(btrim(category)) BETWEEN 1 AND 120`),
     check(
       "products_default_competitors_shape",
       sql`jsonb_typeof(default_competitors) = 'array' AND jsonb_array_length(default_competitors) <= 20`,
     ),
+    check("products_indications_array", sql`jsonb_typeof(indications) = 'array'`),
+    check("products_specialty_pitches_array", sql`jsonb_typeof(specialty_pitches) = 'array'`),
+    check("products_display_order_non_negative", sql`display_order >= 0`),
+    check("products_product_code_length", sql`product_code IS NULL OR length(btrim(product_code)) BETWEEN 2 AND 32`),
   ],
 ).enableRLS();
 

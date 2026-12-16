@@ -15,6 +15,7 @@ export * from "./mr-insights.ts";
 export * from "./my-planner.ts";
 export * from "./notifications.ts";
 export * from "./pagination.ts";
+export * from "./product-catalog.ts";
 export * from "./question-bank.ts";
 export * from "./reports.ts";
 export * from "./route-cutoff.ts";
