@@ -31,8 +31,6 @@ const stageAnswers = (stage: number, variant = 0, over: Record<string, Json> = {
     return over[q.code] ?? { questionCode: q.code, optionCode: options[variant % options.length]!.code, sourceTag: "SAW_MYSELF" };
   });
 
-const notObserved = (questionCode: string): Json => ({ questionCode, optionCode: NOT_OBSERVED_OPTION_CODE, sourceTag: "NOT_OBSERVED" });
-
 /**
  * Step 4.5 Pass 4.5A-2: migration 0018, structured visit execution through POST /api/sync/batch (instant quality
  * gates AQ-3 / AQ-1 / CX / CV-2) and GET /api/morning-bundle, over real Express HTTP against PGlite with forced RLS.
@@ -114,13 +112,14 @@ describe("visit execution: migration 0018, sync ingestion, quality gates, mornin
       assert.equal(doctor!.s, 0);
     });
 
-    it("AQ-1 clone matching: 5/5, or 4/5 when the one difference is NOT_OBSERVED", () => {
+    it("AQ-1 clone matching: 5/5 observed answers only; NOT_OBSERVED is never a match", () => {
+      const set = (codes: Record<string, string>) =>
+        Object.fromEntries(Object.entries(codes).map(([k, optionCode]) => [k, { optionCode, otherText: "" }]));
       const base = { A: "1", B: "2", C: "3", D: "4", E: "5" };
-      assert.equal(isClonedAnswerSet(base, { ...base }), true);
-      assert.equal(isClonedAnswerSet(base, { ...base, E: NOT_OBSERVED_OPTION_CODE }), true);
-      assert.equal(isClonedAnswerSet({ ...base, E: NOT_OBSERVED_OPTION_CODE }, base), true);
-      assert.equal(isClonedAnswerSet(base, { ...base, E: "9" }), false);
-      assert.equal(isClonedAnswerSet(base, { ...base, D: NOT_OBSERVED_OPTION_CODE, E: NOT_OBSERVED_OPTION_CODE }), false);
+      assert.equal(isClonedAnswerSet(set(base), set({ ...base })), true);
+      assert.equal(isClonedAnswerSet(set(base), set({ ...base, E: NOT_OBSERVED_OPTION_CODE })), false);
+      assert.equal(isClonedAnswerSet(set({ ...base, E: NOT_OBSERVED_OPTION_CODE }), set({ ...base, E: NOT_OBSERVED_OPTION_CODE })), false);
+      assert.equal(isClonedAnswerSet(set(base), set({ ...base, E: "9" })), false);
     });
   });
 
@@ -205,11 +204,11 @@ describe("visit execution: migration 0018, sync ingestion, quality gates, mornin
   });
 
   describe("instant quality gates", () => {
-    it("AQ-3: a profiling form under 40 s keeps the visit but drops Q to 0.3", async () => {
-      const item = await doctorVisit("Gwm45", doctorForm(4, stageAnswers(4, 0), { formOpenedAt: iso(-130), formSubmittedAt: iso(-100) }));
+    it("AQ-3: a profiling form under 20 s keeps the visit but drops Q to 0.3", async () => {
+      const item = await doctorVisit("Gwm45", doctorForm(4, stageAnswers(4, 0), { formOpenedAt: iso(-115), formSubmittedAt: iso(-100) }));
       accepted((await sync("MR1", [item]))[0]!);
       const log = await logOf(item.client_uuid);
-      assert.equal(log.form_duration_sec, 30);
+      assert.equal(log.form_duration_sec, 15);
       assert.equal(Number(log.quality_multiplier_q), 0.3);
       assert.deepEqual(log.quarantine_reasons, ["AQ_3_SPEED_ENTRY"]);
       assert.equal(log.is_quarantined, false);
@@ -217,18 +216,19 @@ describe("visit execution: migration 0018, sync ingestion, quality gates, mornin
       assert.equal(await stageOf("Gwm45"), 4);
     });
 
-    it("AQ-1: same-day clones (5/5, then 4/5 with NOT_OBSERVED) quarantine every matching submission at Q = 0", async () => {
+    it("AQ-1: a pair of same-day 5/5 look-alikes stays clean; the third quarantines all three at Q = 0", async () => {
       const first = await doctorVisit("Gwmns", doctorForm(2, stageAnswers(2, 0)));
       accepted((await sync("MR1", [first]))[0]!);
-      assert.equal((await logOf(first.client_uuid)).is_quarantined, false);
-      assert.equal(await stageOf("Gwmns"), 2);
-
       const clone = await doctorVisit("Gdnm45", doctorForm(2, stageAnswers(2, 0)));
       accepted((await sync("MR1", [clone]))[0]!);
-      const nearClone = await doctorVisit("Gdnmns", doctorForm(2, stageAnswers(2, 0, { V2_Q5: notObserved("V2_Q5") })));
-      accepted((await sync("MR1", [nearClone]))[0]!);
+      for (const item of [first, clone]) assert.equal((await logOf(item.client_uuid)).is_quarantined, false);
+      assert.equal(await stageOf("Gwmns"), 2);
+      assert.equal(await stageOf("Gdnm45"), 2);
 
-      for (const item of [first, clone, nearClone]) {
+      const third = await doctorVisit("Gdnmns", doctorForm(2, stageAnswers(2, 0)));
+      accepted((await sync("MR1", [third]))[0]!);
+
+      for (const item of [first, clone, third]) {
         const log = await logOf(item.client_uuid);
         assert.equal(log.is_quarantined, true, item.client_uuid);
         assert.equal(Number(log.quality_multiplier_q), 0);
@@ -238,14 +238,10 @@ describe("visit execution: migration 0018, sync ingestion, quality gates, mornin
           assert.equal(Number(a.quality_multiplier_q), 0);
         }
       }
-      // A quarantined clone never advances the stage.
-      assert.equal(await stageOf("Gdnm45"), 0);
+      // The 0018 trigger only advances at insert: the first two keep Visit 2, the form that completed the group does not.
+      assert.equal(await stageOf("Gwmns"), 2);
+      assert.equal(await stageOf("Gdnm45"), 2);
       assert.equal(await stageOf("Gdnmns"), 0);
-      const [nb] = await owner<{ s: number }>(
-        "SELECT source_weight_s::float AS s FROM public.doctor_visit_answers WHERE question_code = 'V2_Q5' AND doctor_id = $1",
-        [h.ent.Gdnmns],
-      );
-      assert.equal(nb!.s, 0);
     });
 
     it("CX: captures the WhatsApp number (so CX_8 stays quiet) and flags CX_6 on the affected answers at Q x 0.5", async () => {
@@ -374,7 +370,7 @@ describe("visit execution: migration 0018, sync ingestion, quality gates, mornin
       assert.deepEqual(after!.conflict_codes, ["CV_2_CHEMIST_CONTRADICTION"]);
     });
 
-    it("never stores a second survey response for the same shop, and speed-taps an audit under 15 s", async () => {
+    it("never stores a second survey response for the same shop, and speed-taps an audit under 10 s", async () => {
       const [seeded] = await owner<{ id: string }>(
         `INSERT INTO public.chemist_visit_audits
            (client_event_id, route_plan_id, chemist_id, mr_id, outcome, top_competitor_brand, competitor_issue, dravya_counter_issue)
@@ -394,12 +390,12 @@ describe("visit execution: migration 0018, sync ingestion, quality gates, mornin
         shelfStocks: [{ productId: h.ids.P1, status: "IN_STOCK", shelfUnits: 12 }],
         dravyaCounterIssue: "NONE",
         launchSurveyResponse: { surveyId, categoryMovement: "FAST_MOVING", leadingBrand: "Benadryl", salesDriver: "BOTH", stockingInterest: "READY_NOW" },
-        formOpenedAt: iso(-110),
+        formOpenedAt: iso(-109),
         formSubmittedAt: iso(-100),
       });
       accepted((await sync("MR1", [item]))[0]!);
       const [audit] = await owner<Json>("SELECT * FROM public.chemist_visit_audits WHERE client_event_id = $1", [item.client_uuid]);
-      assert.equal(audit!.form_duration_sec, 10);
+      assert.equal(audit!.form_duration_sec, 9);
       assert.equal(Number(audit!.quality_multiplier_q), 0.3);
       assert.deepEqual(audit!.quarantine_reasons, ["AQ_3_SPEED_ENTRY"]);
       const responses = await owner<Json>("SELECT chemist_audit_id, leading_brand FROM public.chemist_survey_responses WHERE survey_id = $1 AND chemist_id = $2", [

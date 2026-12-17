@@ -539,3 +539,49 @@ The CEO sees the MR's normal visit result. The CEO does not see the joint result
 ### Questionnaire data
 
 MR-submitted questionnaires, clinical feedback, and doctor discussions are the only source for follow-up questions and pitching recommendations. ASM coaching notes are excluded from that data.
+
+---
+
+## 19. Answer Quality & Reliability Rules (AQ-1, AQ-3, R)
+
+These gates run on the server when a met doctor form or chemist audit syncs. A gate never rejects or deletes a visit, never changes the visit status, the KPI counts, or `total_visit_count`, and is never shown to the MR. It only lowers the quality multiplier **Q** of the form and its answers and records a reason. Unlike the settings table at the top, these thresholds are code constants (`apps/api/src/routes/execution-gates.ts`); changing them needs a deploy.
+
+### AQ-3 Speed Entry (`AQ_3_SPEED_ENTRY`)
+
+The form clock starts when the MR first opens the visit sheet and stops when the MR taps Submit, before the Sniper Ping. Closing and reopening the sheet keeps the original start time.
+
+| Form | Timed part | Speed tap when |
+| :--- | :--- | :--- |
+| Doctor, Visits 1–9 | Core Visit Log + the 5 stage questions + private note | under **20 seconds** |
+| Doctor, Visit 10+ | (no profiling questions) | never checked |
+| Chemist audit | the whole Core Audit (+ Launch Survey when shown) | under **10 seconds** |
+
+* About 19 taps are required on a doctor form and about 7 on an independent chemist audit, so the floors leave roughly one second per tap with no time to read. A fast honest MR filling the form from memory stays above them.
+* Consequence: Q = **0.3** on the form and every answer. Not quarantined, the stage still advances, and the answers still count at 30% weight. Counts once toward the R speed-tap penalty.
+* A doctor form submitted before it was opened (clock moved backwards) is stored as 0 seconds and flagged `CLOCK_NEGATIVE_DURATION` instead of AQ-3. A form stamped more than 5 minutes in the future is flagged `CLOCK_SKEW_FUTURE`. Both cap Q at 0.3. A long offline delay or a multi-hour draft is never flagged.
+
+### AQ-1 Cloned Answers (`AQ_1_CLONED_ANSWERS`)
+
+Compared: the same MR's met doctor forms at the same visit stage (1–9) whose form submit time falls on the same IST calendar day.
+
+* **Two forms are clones** when every question of the stage (5 today) has a real answer on both forms and the same option. A "Not observed" answer is never a match. If both forms carry free text (the "Other" or optional note beside an answer) and that text differs, they are not clones. The text is compared ignoring case, padding and repeated spaces.
+* **A clone group** is three or more forms that are all clones of each other. Only a group triggers AQ-1. Two doctors who honestly got the same five answers stay clean.
+* A form already quarantined for another reason (mock GPS, ASM dispute) never counts toward a group, and a mock-GPS visit is not checked at all.
+* Consequence for every form in the group, including the earlier ones: `is_quarantined = true`, Q = **0** on the form and every answer, reason `AQ_1_CLONED_ANSWERS`. Quarantined answers are ignored by the doctor profile, tier, Dravya relationship stage, and the contradiction history. The visit, its KPI credit and `total_visit_count` are not touched. Each form in the group counts toward the R clone penalty.
+* Visit stage: the 9-visit stage (`completed_visit_stage`) is advanced only by the migration `0018` trigger when a form is inserted, and only for a non-quarantined form. The earlier forms of a group were clean when they arrived, so their doctors keep the stage they reached. The form that completes the group arrives quarantined, so its doctor is asked the same stage again on the next visit.
+
+### MR Reliability R
+
+R is recomputed after every sync from the MR's last **60 days**: `R = clamp(0.70 − penalties + bonuses, 0.20, 1.00)`. Each answer then counts with weight `w = S × R × Q × D` (source tag, MR reliability, quality multiplier, recency decay).
+
+| Signal | Rule |
+| :--- | :--- |
+| Rate penalties | `weight × count ÷ (visits + 5)`, where visits = met doctor forms + met chemist audits (mock-GPS visits excluded). Weights: AQ-1 clone 0.50, AQ-3 speed tap 0.40, CX contradiction 0.25, CV-2 chemist contradiction 0.45, clock tamper 0.40. |
+| Per-event penalties | ASM-disputed joint visit 0.10 each (cap 0.30); mock GPS 0.20 each (cap 0.60). |
+| Bonuses | Chemist-corroborated claim 0.03 each (cap 0.15); verified POB 0.02 each (cap 0.06); ASM-verified joint visit 0.05 each (cap 0.15). |
+
+Example: one AQ-1 group of 3 forms out of 20 visits costs `0.50 × 3 ÷ 25 = 0.06`, so R drops from 0.70 to 0.64.
+
+### One-way flags
+
+Migration `0018` makes the quality flags one-way for the request path: Q can only fall, a quarantine is never lifted and reasons can only be added (`QUALITY_FLAGS_ONE_WAY`). No user role can undo an AQ-1 or AQ-3 result today. A manager override (optional, Step 5) would need a new migration and an audited admin path. `completed_visit_stage` likewise moves only through the `0018` insert trigger, plus the `0020` recompute when an ASM disputes a joint visit.

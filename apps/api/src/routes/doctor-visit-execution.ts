@@ -15,9 +15,10 @@ import {
   CLOCK_TAMPER_Q,
   CONTRADICTION_Q_FACTOR,
   DOCTOR_SPEED_TAP_SECONDS,
+  findCloneGroup,
   formDurationSec,
-  isClonedAnswerSet,
   QUALITY_REASONS,
+  type CloneAnswerSet,
   roundQ,
   SPEED_TAP_Q,
 } from "./execution-gates.ts";
@@ -62,22 +63,28 @@ async function assertCompetitorPresets(client: DbClient, form: DoctorVisitExecut
   if (rows[0]?.n !== brands.length) throw new FieldReject("VALIDATION_FAILED");
 }
 
-/** AQ-1: this MR's MET logs at the same stage submitted on the same IST day whose answers clone the current set. */
+/**
+ * AQ-1: the clone group (see findCloneGroup) among this MR's MET logs at the same stage submitted on the same IST
+ * day. A log already quarantined for another reason (mock GPS, ASM dispute) is out: it is already at Q = 0 and
+ * penalised on its own, and must not turn two honest look-alikes into a group.
+ */
 async function findClonedLogs(
   client: DbClient,
-  input: { mrId: string; visitStage: number; submittedAt: string; answers: Record<string, string> },
+  input: { mrId: string; visitStage: number; submittedAt: string; answers: CloneAnswerSet },
 ): Promise<string[]> {
-  const { rows } = await client.query<{ id: string; answers: Record<string, string> }>(
-    `SELECT l.id, jsonb_object_agg(a.question_code, a.option_code) AS answers
+  const { rows } = await client.query<{ id: string; answers: CloneAnswerSet }>(
+    `SELECT l.id,
+            jsonb_object_agg(a.question_code, jsonb_build_object('optionCode', a.option_code, 'otherText', coalesce(a.other_text, ''))) AS answers
      FROM public.doctor_visit_logs AS l
      JOIN public.doctor_visit_answers AS a ON a.visit_log_id = l.id
      WHERE l.mr_id = $1 AND l.outcome = 'MET' AND l.visit_stage = $2
+       AND (NOT l.is_quarantined OR l.quarantine_reasons ? $4::text)
        AND l.form_submitted_at >= (date_trunc('day', $3::timestamptz AT TIME ZONE 'Asia/Kolkata') AT TIME ZONE 'Asia/Kolkata')
        AND l.form_submitted_at < ((date_trunc('day', $3::timestamptz AT TIME ZONE 'Asia/Kolkata') + interval '1 day') AT TIME ZONE 'Asia/Kolkata')
      GROUP BY l.id`,
-    [input.mrId, input.visitStage, input.submittedAt],
+    [input.mrId, input.visitStage, input.submittedAt, QUALITY_REASONS.CLONED_ANSWERS],
   );
-  return rows.filter((row) => isClonedAnswerSet(input.answers, row.answers)).map((row) => row.id);
+  return findCloneGroup(input.answers, rows);
 }
 
 async function quarantineClonedLogs(client: DbClient, logIds: readonly string[]): Promise<void> {
@@ -126,7 +133,8 @@ async function loadDoctorHistory(
 /**
  * A met doctor visit with its Step 4.5 form. Gates lower Q and record reasons; they never reject the visit, and none of
  * them is ever reported back to the device. The stage itself is advanced by the 0018 AFTER INSERT trigger, which
- * skips quarantined logs and a disputed Visit 9.
+ * skips quarantined logs and a disputed Visit 9. The trigger fires only at insert, so the earlier members of an AQ-1
+ * group keep the stage they reached; only the form that completes the group stays at its stage.
  */
 export async function recordDoctorVisit(ctx: ExecutionCtx, visit: ExecutionVisit, form: DoctorVisitExecution): Promise<void> {
   const { client } = ctx;
@@ -167,17 +175,21 @@ export async function recordDoctorVisit(ctx: ExecutionCtx, visit: ExecutionVisit
   if (clock.negativeDuration) reasons.push(QUALITY_REASONS.CLOCK_NEGATIVE_DURATION);
   if (clock.futureDated || clock.negativeDuration) logQ = Math.min(logQ, CLOCK_TAMPER_Q);
 
-  // Gate 1 (AQ-3): a profiling form filled in under 40 seconds.
+  // Gate 1 (AQ-3): a profiling form filled in under DOCTOR_SPEED_TAP_SECONDS.
   if (profiling && !clock.negativeDuration && durationSec < DOCTOR_SPEED_TAP_SECONDS) {
     logQ = Math.min(logQ, SPEED_TAP_Q);
     reasons.push(QUALITY_REASONS.SPEED_ENTRY);
   }
 
-  // Gate 2 (AQ-1): a same-day clone quarantines both submissions.
-  const currentOptions = Object.fromEntries(form.answers.map((a) => [a.questionCode, a.optionCode]));
-  const clonedLogIds = profiling
-    ? await findClonedLogs(client, { mrId: ctx.userId, visitStage: form.visitStage, submittedAt: form.formSubmittedAt, answers: currentOptions })
-    : [];
+  // Gate 2 (AQ-1): three same-day, same-stage forms that all clone each other are quarantined together. A mock-GPS
+  // visit is quarantined below anyway and, like any log quarantined for another reason, never joins a group.
+  const currentAnswers: CloneAnswerSet = Object.fromEntries(
+    form.answers.map((a) => [a.questionCode, { optionCode: a.optionCode, otherText: a.otherText ?? "" }]),
+  );
+  const clonedLogIds =
+    profiling && !visit.gpsMocked
+      ? await findClonedLogs(client, { mrId: ctx.userId, visitStage: form.visitStage, submittedAt: form.formSubmittedAt, answers: currentAnswers })
+      : [];
   if (clonedLogIds.length > 0) {
     await quarantineClonedLogs(client, clonedLogIds);
     reasons.push(QUALITY_REASONS.CLONED_ANSWERS);

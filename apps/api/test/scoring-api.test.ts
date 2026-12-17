@@ -233,7 +233,7 @@ describe("trust-weighted scoring: migrations 0019-0020, sync rescoring, MR relia
     });
 
     it("an AQ-3 speed tap lowers R as a rate over the MR's visits", async () => {
-      const item = await doctorVisit("MR1_TODAY", "Gwm45", doctorForm(4, V4_FAST, { formOpenedAt: iso(-130), formSubmittedAt: iso(-100) }));
+      const item = await doctorVisit("MR1_TODAY", "Gwm45", doctorForm(4, V4_FAST, { formOpenedAt: iso(-115), formSubmittedAt: iso(-100) }));
       accepted((await h.sync("MR1", [item]))[0]!);
       const mr1 = await reliabilityOf("MR1");
       assert.equal(mr1!.speed_tap_count, 1);
