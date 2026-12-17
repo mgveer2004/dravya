@@ -2,8 +2,11 @@ import "./support/quiet.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { after, before, describe, it } from "node:test";
-import { getQuestionsForStage, NOT_OBSERVED_OPTION_CODE, QUESTION_BANK_VERSION, type Question } from "@dravya/shared";
+import { getQuestionsForStage, NOT_OBSERVED_OPTION_CODE, QUESTION_BANK_VERSION, routeWeekStart, type Question } from "@dravya/shared";
 import { createFieldHarness, iso, MG_PIN, sniperFix, visitItem, watermarkFix, type Harness, type Json } from "./support/field-harness.ts";
+
+const DAY_MS = 86_400_000;
+const addDays = (date: string, days: number) => new Date(Date.parse(`${date}T00:00:00Z`) + days * DAY_MS).toISOString().slice(0, 10);
 
 const plainOptions = (q: Question) =>
   q.options.filter((o) => o.code !== NOT_OBSERVED_OPTION_CODE && o.code !== "OTHER" && !o.allowsOtherText && !o.capturesWhatsapp);
@@ -182,6 +185,16 @@ describe("MAIN_GATE shared dwell: per-doctor visits through POST /api/sync/batch
     );
     assert.deepEqual(deviation, { deviation_status: "UNAPPROVED_DEVIATION", counts_toward_kpi: false });
     assert.equal(await visitCount(mg4), 0);
+    // The 21:30 IST ad-hoc review window belongs to the route date: late in the evening, move the route to tomorrow.
+    const [clock] = await owner<{ m: number }>(
+      "SELECT (extract(hour FROM now() AT TIME ZONE 'Asia/Kolkata') * 60 + extract(minute FROM now() AT TIME ZONE 'Asia/Kolkata'))::int AS m",
+    );
+    if (clock!.m >= 21 * 60 + 15) {
+      const tomorrow = addDays(h.today, 1);
+      await owner("UPDATE public.route_plans SET plan_date = $2::date, week_start_date = $3::date WHERE id = $1", [
+        h.route.MR3_TODAY, tomorrow, routeWeekStart(tomorrow),
+      ]);
+    }
     h.ok(await h.call("ASM2", "POST", `/api/visits/${row.id}/ad-hoc-decision`, { decision: "APPROVED" }));
     assert.equal(await visitCount(mg4), 1);
   });

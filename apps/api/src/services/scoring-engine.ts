@@ -2,6 +2,7 @@ import {
   computeAnswerEffectiveWeight,
   computeMrReliabilityR,
   computeRecencyDecayD,
+  CROSS_VISIT_CONFLICT_CODES,
   DOCTOR_PROFILES,
   MR_RELIABILITY_PRIOR,
   MR_RELIABILITY_WINDOW_DAYS,
@@ -53,7 +54,8 @@ type SignalRow = {
 /**
  * Rolling 60-day evidence for one MR; see MrReliabilitySignals for what each count means. Bonuses (RCPA, POB, joint
  * VERIFIED) never count a quarantined visit; only ASM_DISPUTED is a joint penalty (ASM_AWAY_CONFIRMED,
- * SOLO_FALLBACK and EXPIRED_SOLO are neutral solo visits).
+ * SOLO_FALLBACK and EXPIRED_SOLO are neutral solo visits). Contradictions count CROSS_VISIT_CONFLICT codes only, so a
+ * SOFT_NUDGE code left on an older row never costs R.
  */
 async function readMrSignals(db: DbClient, mrId: string): Promise<MrReliabilitySignals> {
   const { rows } = await db.query<SignalRow>(
@@ -77,9 +79,7 @@ async function readMrSignals(db: DbClient, mrId: string): Promise<MrReliabilityS
          + (SELECT count(*) FROM audits WHERE quarantine_reasons ? 'AQ_3_SPEED_ENTRY'))::int AS speed_taps,
        (SELECT count(*) FROM logs WHERE quarantine_reasons ? 'AQ_1_CLONED_ANSWERS')::int AS clones,
        (SELECT count(*) FROM logs AS l
-        WHERE EXISTS (SELECT 1 FROM jsonb_array_elements_text(l.quarantine_reasons) AS r(code) WHERE starts_with(r.code, 'CX_'))
-           OR EXISTS (SELECT 1 FROM answers AS x CROSS JOIN LATERAL jsonb_array_elements_text(x.conflict_codes) AS c(code)
-                      WHERE x.visit_log_id = l.id AND starts_with(c.code, 'CX_')))::int AS contradictions,
+        WHERE EXISTS (SELECT 1 FROM answers AS x WHERE x.visit_log_id = l.id AND x.conflict_codes ?| $4::text[]))::int AS contradictions,
        (SELECT count(*) FROM answers WHERE conflict_codes ? 'CV_2_CHEMIST_CONTRADICTION')::int AS cv2,
        (SELECT count(*) FROM answers AS x
         WHERE NOT x.is_quarantined AND x.quality_multiplier_q > 0
@@ -111,7 +111,7 @@ async function readMrSignals(db: DbClient, mrId: string): Promise<MrReliabilityS
          WHERE quarantine_reasons ? 'CLOCK_SKEW_FUTURE' OR quarantine_reasons ? 'CLOCK_NEGATIVE_DURATION')
          + (SELECT count(*) FROM audits
             WHERE quarantine_reasons ? 'CLOCK_SKEW_FUTURE' OR quarantine_reasons ? 'CLOCK_NEGATIVE_DURATION'))::int AS clock_tamper`,
-    [mrId, MR_RELIABILITY_WINDOW_DAYS, CORROBORATION_DAYS],
+    [mrId, MR_RELIABILITY_WINDOW_DAYS, CORROBORATION_DAYS, CROSS_VISIT_CONFLICT_CODES],
   );
   const row = rows[0];
   return {

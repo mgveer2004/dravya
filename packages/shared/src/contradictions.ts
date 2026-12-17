@@ -4,7 +4,6 @@
  *
  * Rules look at the historical answers merged with the current form (current wins), but a rule only fires when
  * the current form touches one of its questions, so an old conflict is not repeated on every later visit.
- * `CX_CORE_TIME` also reads the Core Block, which is always part of the current form.
  */
 
 export const CONTRADICTION_CODES = [
@@ -20,7 +19,11 @@ export const CONTRADICTION_CODES = [
 ] as const;
 export type ContradictionCode = (typeof CONTRADICTION_CODES)[number];
 
-/** SOFT_NUDGE: one visit or form disagrees with itself. CROSS_VISIT_CONFLICT: answers from different visits disagree. */
+/**
+ * SOFT_NUDGE: a plausible-but-odd combination, shown as a non-blocking yellow warning on the phone only; the server
+ * never lowers Q or R for it. CROSS_VISIT_CONFLICT: two answers that cannot both be true; the server halves Q on the
+ * current answers and counts it toward R (same MR, recent prior answer only; see recordDoctorVisit).
+ */
 export type ContradictionSeverity = "SOFT_NUDGE" | "CROSS_VISIT_CONFLICT";
 
 export interface DoctorContradiction {
@@ -57,7 +60,7 @@ const RULES: readonly Rule[] = [
   {
     code: "CX_1",
     questionCodes: ["V2_Q1", "V4_Q3"],
-    severity: "CROSS_VISIT_CONFLICT",
+    severity: "SOFT_NUDGE",
     message:
       "This doctor sees more than 100 patients a day but gave you five minutes or more. Please double-check both answers.",
     applies: (answer) => answer("V2_Q1") === "VERY_HIGH_100_PLUS" && answer("V4_Q3") === "FIVE_PLUS_MIN",
@@ -65,7 +68,7 @@ const RULES: readonly Rule[] = [
   {
     code: "CX_2",
     questionCodes: ["V1_Q5", "V5_Q5"],
-    severity: "CROSS_VISIT_CONFLICT",
+    severity: "SOFT_NUDGE",
     message:
       "The doctor was completely dismissive at Visit 1 but now seems very interested, with no samples or Point of Business on record. Please confirm this change.",
     applies: (answer, input) =>
@@ -76,7 +79,7 @@ const RULES: readonly Rule[] = [
   {
     code: "CX_3",
     questionCodes: ["V3_Q5", "V6_Q1"],
-    severity: "CROSS_VISIT_CONFLICT",
+    severity: "SOFT_NUDGE",
     message:
       "The doctor writes Dravya regularly, but no samples were given and there is no Point of Business on record. Please check both answers.",
     applies: (answer, input) =>
@@ -92,7 +95,7 @@ const RULES: readonly Rule[] = [
   {
     code: "CX_5",
     questionCodes: ["V5_Q1", "V3_Q2"],
-    severity: "CROSS_VISIT_CONFLICT",
+    severity: "SOFT_NUDGE",
     message:
       "Patients are not price-sensitive, yet the doctor mostly writes low-cost or salt-name medicines. Please check both answers.",
     applies: (answer) =>
@@ -121,17 +124,20 @@ const RULES: readonly Rule[] = [
     applies: (answer, input) => answer("V8_Q1") === "WHATSAPP" && !input.hasDoctorWhatsappNumber,
   },
   {
+    // Visit 4 only: V4_Q3 must be on the current form, so a Visit 5+ Core Block is never compared with an old answer.
     code: "CX_CORE_TIME",
     questionCodes: ["V4_Q3"],
     severity: "SOFT_NUDGE",
     message:
       "You spent under one minute with the doctor today, but the doctor usually gives five minutes or more. Please check the time spent.",
-    applies: (answer, input) => input.coreBlock.timeSpent === "UNDER_1_MIN" && answer("V4_Q3") === "FIVE_PLUS_MIN",
+    applies: (_answer, input) => input.coreBlock.timeSpent === "UNDER_1_MIN" && input.currentAnswers.V4_Q3 === "FIVE_PLUS_MIN",
   },
 ];
 
-/** Rules that depend on the Core Block rather than on a current answer. */
-const CORE_RULE_CODES: ReadonlySet<ContradictionCode> = new Set<ContradictionCode>(["CX_CORE_TIME"]);
+/** The codes the server penalises (Q x 0.5 and the R contradiction count). Every other code is a phone-only nudge. */
+export const CROSS_VISIT_CONFLICT_CODES: readonly ContradictionCode[] = RULES.filter(
+  (rule) => rule.severity === "CROSS_VISIT_CONFLICT",
+).map((rule) => rule.code);
 
 export const detectDoctorContradictions = (input: DoctorContradictionInput): DoctorContradiction[] => {
   const merged: Record<string, string> = { ...input.historicalAnswers, ...input.currentAnswers };
@@ -139,8 +145,7 @@ export const detectDoctorContradictions = (input: DoctorContradictionInput): Doc
 
   const found: DoctorContradiction[] = [];
   for (const rule of RULES) {
-    const touchesCurrentForm =
-      CORE_RULE_CODES.has(rule.code) || rule.questionCodes.some((code) => input.currentAnswers[code] !== undefined);
+    const touchesCurrentForm = rule.questionCodes.some((code) => input.currentAnswers[code] !== undefined);
     if (touchesCurrentForm && rule.applies(answer, input)) {
       found.push({ code: rule.code, questionCodes: rule.questionCodes, message: rule.message, severity: rule.severity });
     }

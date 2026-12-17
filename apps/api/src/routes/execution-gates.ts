@@ -43,6 +43,30 @@ export const CHEMIST_SPEED_TAP_SECONDS = 10;
 export const SPEED_TAP_Q = 0.3;
 /** A contradiction halves Q on the affected answers. */
 export const CONTRADICTION_Q_FACTOR = 0.5;
+/** A CROSS_VISIT_CONFLICT is only held against a prior answer this recent (by real visit time). */
+export const CROSS_VISIT_LOOKBACK_DAYS = 90;
+const MS_PER_DAY = 86_400_000;
+
+/** The latest trusted answer to one question before the current visit: who gave it and when the visit happened. */
+export type PriorAnswer = { optionCode: string; mrId: string; answeredAtMs: number };
+
+/**
+ * The prior answers a CX conflict may be raised against: the current MR's own, from the last CROSS_VISIT_LOOKBACK_DAYS
+ * before this visit. Another MR's answer (territory split, handover, reliever) or an old one is a changed doctor or a
+ * different reading, not this MR contradicting themselves. A question whose latest answer is out never falls back to an
+ * older one.
+ */
+export function ownRecentAnswers(
+  history: Readonly<Record<string, PriorAnswer>>,
+  current: { mrId: string; occurredAtMs: number },
+): Record<string, string> {
+  const since = current.occurredAtMs - CROSS_VISIT_LOOKBACK_DAYS * MS_PER_DAY;
+  return Object.fromEntries(
+    Object.entries(history)
+      .filter(([, prior]) => prior.mrId === current.mrId && prior.answeredAtMs >= since)
+      .map(([code, prior]) => [code, prior.optionCode]),
+  );
+}
 
 /** Whole seconds between opening and submitting the form (never negative). */
 export const formDurationSec = (form: { formOpenedAt: string; formSubmittedAt: string }) =>

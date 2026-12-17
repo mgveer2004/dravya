@@ -542,7 +542,7 @@ MR-submitted questionnaires, clinical feedback, and doctor discussions are the o
 
 ---
 
-## 19. Answer Quality & Reliability Rules (AQ-1, AQ-3, R)
+## 19. Answer Quality & Reliability Rules (AQ-1, AQ-3, CX, CV-2, R)
 
 These gates run on the server when a met doctor form or chemist audit syncs. A gate never rejects or deletes a visit, never changes the visit status, the KPI counts, or `total_visit_count`, and is never shown to the MR. It only lowers the quality multiplier **Q** of the form and its answers and records a reason. Unlike the settings table at the top, these thresholds are code constants (`apps/api/src/routes/execution-gates.ts`); changing them needs a deploy.
 
@@ -570,13 +570,57 @@ Compared: the same MR's met doctor forms at the same visit stage (1–9) whose f
 * Consequence for every form in the group, including the earlier ones: `is_quarantined = true`, Q = **0** on the form and every answer, reason `AQ_1_CLONED_ANSWERS`. Quarantined answers are ignored by the doctor profile, tier, Dravya relationship stage, and the contradiction history. The visit, its KPI credit and `total_visit_count` are not touched. Each form in the group counts toward the R clone penalty.
 * Visit stage: the 9-visit stage (`completed_visit_stage`) is advanced only by the migration `0018` trigger when a form is inserted, and only for a non-quarantined form. The earlier forms of a group were clean when they arrived, so their doctors keep the stage they reached. The form that completes the group arrives quarantined, so its doctor is asked the same stage again on the next visit.
 
+### CX Answer Contradictions
+
+One shared rule set (`packages/shared/src/contradictions.ts`) runs on the phone and on the server. A rule fires only when the form being filled in answers one of its questions, so an old conflict is never repeated on later visits. Every code has a severity:
+
+* **`SOFT_NUDGE`**: an unusual but possible combination. The phone shows it as a yellow warning that never blocks Submit. The server ignores it completely: no Q change, no `conflict_codes` entry, no `quarantine_reasons` entry, nothing toward R.
+* **`CROSS_VISIT_CONFLICT`**: two answers that cannot both be true. The server lowers Q, as described below.
+
+| Code | Questions | Fires when | Severity |
+| :--- | :--- | :--- | :--- |
+| `CX_1` | `V2_Q1`, `V4_Q3` | more than 100 patients a day, yet five minutes or more for the MR | `SOFT_NUDGE` |
+| `CX_2` | `V1_Q5`, `V5_Q5` | completely dismissive at Visit 1, very interested at Visit 5, no POB or samples on record | `SOFT_NUDGE` |
+| `CX_3` | `V3_Q5`, `V6_Q1` | writes Dravya regularly, yet no samples given and no POB on record | `SOFT_NUDGE` |
+| `CX_4` | `V2_Q5`, `V3_Q3` | very loyal to current companies, yet switches brands easily | `CROSS_VISIT_CONFLICT` |
+| `CX_5` | `V5_Q1`, `V3_Q2` | patients not price-sensitive, yet mostly generics or salt names | `SOFT_NUDGE` |
+| `CX_6` | `V8_Q4`, `V8_Q5` | clearly warming up, yet the conversation is tense | `SOFT_NUDGE` |
+| `CX_7` | `V7_Q4`, `V9_Q3` | already prescribing at Visit 7, marked "prospect, not prescribing" at Visit 9 | `CROSS_VISIT_CONFLICT` |
+| `CX_8` | `V8_Q1` | WhatsApp chosen, but no WhatsApp number on file or captured | `SOFT_NUDGE` |
+| `CX_CORE_TIME` | `V4_Q3` + Core Block | **on the Visit 4 form itself**: `V4_Q3 = FIVE_PLUS_MIN` and time spent `UNDER_1_MIN`. A Visit 5, 6 or 10+ Core Block is never compared with an old Visit 4 answer. | `SOFT_NUDGE` |
+
+The phone checks only the form being filled in, so today it shows `CX_6`, `CX_8` and `CX_CORE_TIME`. `CX_1`, `CX_2`, `CX_3` and `CX_5` need earlier answers, which the phone does not pass yet.
+
+**`CX_4` / `CX_7` on the server.** For each question, the server takes the doctor's latest earlier answer that is not quarantined and not "Not observed", from a visit that happened **strictly before** the current visit's `occurred_at`. Answers are ordered by real visit time: the visit's `occurred_at`, else the form submit time, never the server insert time. Row-level security hides another MR's visit logs, so their answers fall back to the server insert time. That answer counts against the MR only when both are true:
+
+* it was given by the **same MR**. A different MR's answer (territory split, handover, reliever) is a different reading, not a contradiction. If another MR answered last, the MR's own older answer is not used instead.
+* it is from the last **90 days** before the current visit.
+
+An offline visit done earlier that syncs after a later visit is never compared with that later visit. Consequence: Q × **0.5** on the current form's answers to the rule's questions, and the code is added to their `conflict_codes`. The form itself keeps its Q, is not quarantined, gets no `quarantine_reasons` entry, and its stage still advances. Each form carrying `CX_4` or `CX_7` counts once toward the R contradiction penalty (weight **0.25**). R counts only these two codes, so a soft code left on an older row never costs R.
+
+### CV-2 Chemist Contradiction (`CV_2_CHEMIST_CONTRADICTION`)
+
+A chemist audit can cancel a doctor's "writes Dravya regularly" claim. The check runs only when all of these hold:
+
+* the audit is **trusted**: met, no mock GPS, and audit Q ≥ **1** (the same bar as the corroboration bonus). A speed-tapped (Q = 0.3) or clock-tampered (Q = 0.3) audit never triggers CV-2.
+* every Dravya shelf row recorded is `NEVER_STOCKED` or `OUT_OF_STOCK`.
+* the prescription check (RCPA) says `NOT_SEEN` for the linked doctor.
+
+It then targets that doctor's `V3_Q5 = YES_REGULARLY` answers that:
+
+* were submitted by the **same MR** who did the audit. One chemist check by MR B never touches MR A's claim.
+* are not already quarantined, so no answer is stamped or counted twice.
+* came from a visit whose real time (`occurred_at`, else form submit time) falls between `audit occurred_at − 30 days` and `audit occurred_at`. A claim made after the audit is never caught.
+
+Consequence for each matching answer: `is_quarantined = true`, Q = **0**, and `CV_2_CHEMIST_CONTRADICTION` is added to `conflict_codes`. The doctor's visit log and stage are not touched. Each answer counts toward the R CV-2 penalty (weight **0.45**).
+
 ### MR Reliability R
 
 R is recomputed after every sync from the MR's last **60 days**: `R = clamp(0.70 − penalties + bonuses, 0.20, 1.00)`. Each answer then counts with weight `w = S × R × Q × D` (source tag, MR reliability, quality multiplier, recency decay).
 
 | Signal | Rule |
 | :--- | :--- |
-| Rate penalties | `weight × count ÷ (visits + 5)`, where visits = met doctor forms + met chemist audits (mock-GPS visits excluded). Weights: AQ-1 clone 0.50, AQ-3 speed tap 0.40, CX contradiction 0.25, CV-2 chemist contradiction 0.45, clock tamper 0.40. |
+| Rate penalties | `weight × count ÷ (visits + 5)`, where visits = met doctor forms + met chemist audits (mock-GPS visits excluded). Weights: AQ-1 clone 0.50, AQ-3 speed tap 0.40, CX contradiction (`CX_4` / `CX_7` only) 0.25, CV-2 chemist contradiction 0.45, clock tamper 0.40. |
 | Per-event penalties | ASM-disputed joint visit 0.10 each (cap 0.30); mock GPS 0.20 each (cap 0.60). |
 | Bonuses | Chemist-corroborated claim 0.03 each (cap 0.15); verified POB 0.02 each (cap 0.06); ASM-verified joint visit 0.05 each (cap 0.15). |
 
@@ -584,4 +628,4 @@ Example: one AQ-1 group of 3 forms out of 20 visits costs `0.50 × 3 ÷ 25 = 0.0
 
 ### One-way flags
 
-Migration `0018` makes the quality flags one-way for the request path: Q can only fall, a quarantine is never lifted and reasons can only be added (`QUALITY_FLAGS_ONE_WAY`). No user role can undo an AQ-1 or AQ-3 result today. A manager override (optional, Step 5) would need a new migration and an audited admin path. `completed_visit_stage` likewise moves only through the `0018` insert trigger, plus the `0020` recompute when an ASM disputes a joint visit.
+Migration `0018` makes the quality flags one-way for the request path: Q can only fall, a quarantine is never lifted and reasons can only be added (`QUALITY_FLAGS_ONE_WAY`). The lock covers every gate in this section: AQ-1, AQ-3, the CX contradictions and CV-2. No user role can undo any of them today. A manager override (optional, Step 5) would need a new migration and an audited admin path. `completed_visit_stage` likewise moves only through the `0018` insert trigger, plus the `0020` recompute when an ASM disputes a joint visit.

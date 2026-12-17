@@ -17,6 +17,8 @@ import {
   DOCTOR_SPEED_TAP_SECONDS,
   findCloneGroup,
   formDurationSec,
+  ownRecentAnswers,
+  type PriorAnswer,
   QUALITY_REASONS,
   type CloneAnswerSet,
   roundQ,
@@ -108,17 +110,27 @@ async function quarantineClonedLogs(client: DbClient, logIds: readonly string[])
   );
 }
 
-/** Latest non-quarantined, observed answer per question, plus whether any earlier POB or samples are on record. */
+/**
+ * Latest non-quarantined, observed answer per question from a visit that happened strictly before `occurredAt`, plus
+ * whether any earlier POB or samples are on record. Answers are ordered by real visit time (the visit's occurred_at,
+ * else the form submit time), so an offline visit that syncs late is never compared with a later one that synced
+ * first. RLS hides another MR's logs and visits, so their answers fall back to the server insert time.
+ */
 async function loadDoctorHistory(
   client: DbClient,
   doctorId: string,
-): Promise<{ answers: Record<string, string>; hasPobOrSamples: boolean }> {
-  const { rows: answerRows } = await client.query<{ question_code: string; option_code: string }>(
-    `SELECT DISTINCT ON (question_code) question_code, option_code
-     FROM public.doctor_visit_answers
-     WHERE doctor_id = $1 AND NOT is_quarantined AND option_code <> $2
-     ORDER BY question_code, created_at DESC, id DESC`,
-    [doctorId, NOT_OBSERVED_OPTION_CODE],
+  occurredAt: string,
+): Promise<{ answers: Record<string, PriorAnswer>; hasPobOrSamples: boolean }> {
+  const { rows: answerRows } = await client.query<{ question_code: string; option_code: string; mr_id: string; answered_ms: number }>(
+    `SELECT DISTINCT ON (x.question_code) x.question_code, x.option_code, x.mr_id,
+            (extract(epoch FROM coalesce(v.occurred_at, l.form_submitted_at, x.created_at)) * 1000)::float8 AS answered_ms
+     FROM public.doctor_visit_answers AS x
+     LEFT JOIN public.doctor_visit_logs AS l ON l.id = x.visit_log_id
+     LEFT JOIN public.visits AS v ON v.route_stop_target_id = l.route_target_id
+     WHERE x.doctor_id = $1 AND NOT x.is_quarantined AND x.option_code <> $2
+       AND coalesce(v.occurred_at, l.form_submitted_at, x.created_at) < $3::timestamptz
+     ORDER BY x.question_code, answered_ms DESC, x.id DESC`,
+    [doctorId, NOT_OBSERVED_OPTION_CODE, occurredAt],
   );
   const { rows } = await client.query<{ has: boolean }>(
     `SELECT EXISTS (
@@ -129,7 +141,9 @@ async function loadDoctorHistory(
     [doctorId],
   );
   return {
-    answers: Object.fromEntries(answerRows.map((r) => [r.question_code, r.option_code])),
+    answers: Object.fromEntries(
+      answerRows.map((r) => [r.question_code, { optionCode: r.option_code, mrId: r.mr_id, answeredAtMs: Number(r.answered_ms) }]),
+    ),
     hasPobOrSamples: rows[0]?.has === true,
   };
 }
@@ -203,24 +217,21 @@ export async function recordDoctorVisit(ctx: ExecutionCtx, visit: ExecutionVisit
   if (visit.gpsMocked) reasons.push(QUALITY_REASONS.MOCK_GPS);
   const quarantined = clonedLogIds.length > 0 || visit.gpsMocked;
 
-  // Gate 3 (CX): contradictions against this doctor's earlier trusted answers.
-  const history = await loadDoctorHistory(client, doctorId);
+  // Gate 3 (CX): only a CROSS_VISIT_CONFLICT against this MR's own recent answer costs Q x 0.5 on the current answers
+  // (and, through conflict_codes, the R contradiction count). SOFT_NUDGE codes are phone-only warnings: never stored.
+  const history = await loadDoctorHistory(client, doctorId, visit.occurredAt);
   const observed = Object.fromEntries(form.answers.filter((a) => a.optionCode !== NOT_OBSERVED_OPTION_CODE).map((a) => [a.questionCode, a.optionCode]));
   const contradictions = detectDoctorContradictions({
     currentAnswers: observed,
-    historicalAnswers: history.answers,
+    historicalAnswers: ownRecentAnswers(history.answers, { mrId: ctx.userId, occurredAtMs: Date.parse(visit.occurredAt) }),
     coreBlock: { timeSpent: form.timeSpent, evidenceLadder: form.evidenceLadder, hasPobOrSamplesHistory: history.hasPobOrSamples },
     hasDoctorWhatsappNumber: hasWhatsapp,
-  });
+  }).filter((found) => found.severity === "CROSS_VISIT_CONFLICT");
   const conflictsByQuestion = new Map<string, string[]>();
   for (const found of contradictions) {
-    const affected = found.questionCodes.filter((code) => observed[code] !== undefined);
-    if (affected.length === 0) {
-      // Only the Core Block is current (e.g. CX_CORE_TIME against a historical answer): the log carries the conflict.
-      reasons.push(found.code);
-      logQ *= CONTRADICTION_Q_FACTOR;
+    for (const code of found.questionCodes.filter((c) => observed[c] !== undefined)) {
+      conflictsByQuestion.set(code, [...(conflictsByQuestion.get(code) ?? []), found.code]);
     }
-    for (const code of affected) conflictsByQuestion.set(code, [...(conflictsByQuestion.get(code) ?? []), found.code]);
   }
 
   const visit9Disputed = form.visit9Confirmation?.agreesWithProposedProfile === false;

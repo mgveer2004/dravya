@@ -60,19 +60,29 @@ async function recordSurveyResponse(
 }
 
 /**
- * Gate 4 (CV-2): the chemist has not seen the doctor's Dravya prescriptions and no Dravya is on the shelf, so a
- * recent "writes Dravya regularly" claim for that doctor is quarantined.
+ * Gate 4 (CV-2): the chemist has not seen the doctor's Dravya prescriptions and no Dravya is on the shelf, so the
+ * auditing MR's own "writes Dravya regularly" claims for that doctor from the CV_2_LOOKBACK before the audit (by real
+ * visit time: the visit's occurred_at, else the form submit time) are quarantined. A claim made after the audit, one
+ * already quarantined, or another MR's claim is left alone.
  */
-async function crossCheckDoctorClaims(client: DbClient, doctorIds: readonly string[], occurredAt: string): Promise<void> {
-  if (doctorIds.length === 0) return;
+async function crossCheckDoctorClaims(
+  client: DbClient,
+  input: { doctorIds: readonly string[]; auditorMrId: string; occurredAt: string },
+): Promise<void> {
+  if (input.doctorIds.length === 0) return;
   await client.query(
-    `UPDATE public.doctor_visit_answers
+    `UPDATE public.doctor_visit_answers AS x
      SET is_quarantined = true,
          quality_multiplier_q = 0,
-         conflict_codes = CASE WHEN conflict_codes ? $2::text THEN conflict_codes ELSE conflict_codes || jsonb_build_array($2::text) END
-     WHERE doctor_id = ANY($1::uuid[]) AND question_code = 'V3_Q5' AND option_code = 'YES_REGULARLY'
-       AND created_at >= $3::timestamptz - $4::interval`,
-    [doctorIds, QUALITY_REASONS.CHEMIST_CONTRADICTION, occurredAt, CV_2_LOOKBACK],
+         conflict_codes = x.conflict_codes || jsonb_build_array($2::text)
+     FROM public.doctor_visit_logs AS l
+     LEFT JOIN public.visits AS v ON v.route_stop_target_id = l.route_target_id
+     WHERE l.id = x.visit_log_id
+       AND x.doctor_id = ANY($1::uuid[]) AND x.question_code = 'V3_Q5' AND x.option_code = 'YES_REGULARLY'
+       AND NOT x.is_quarantined AND x.mr_id = $5::uuid
+       AND coalesce(v.occurred_at, l.form_submitted_at, x.created_at) >= $3::timestamptz - $4::interval
+       AND coalesce(v.occurred_at, l.form_submitted_at, x.created_at) <= $3::timestamptz`,
+    [input.doctorIds, QUALITY_REASONS.CHEMIST_CONTRADICTION, input.occurredAt, CV_2_LOOKBACK, input.auditorMrId],
   );
 }
 
@@ -134,9 +144,11 @@ export async function recordChemistAudit(ctx: ExecutionCtx, visit: ExecutionVisi
     await recordSurveyResponse(client, { auditId, chemistId, occurredAt: visit.occurredAt, response: form.launchSurveyResponse });
   }
 
-  if (!visit.gpsMocked && form.shelfStocks.every((s) => EMPTY_SHELF_STATUSES.has(s.status))) {
+  // Only a trusted audit (Q = 1, the same bar as the corroboration bonus) may quarantine a doctor claim: a speed-tapped
+  // or clock-tampered audit is itself suspect.
+  if (!visit.gpsMocked && auditQ >= 1 && form.shelfStocks.every((s) => EMPTY_SHELF_STATUSES.has(s.status))) {
     const notSeen = form.linkedDoctorRcpa.filter((r) => r.writesDravya === "NOT_SEEN").map((r) => r.doctorId);
-    await crossCheckDoctorClaims(client, notSeen, visit.occurredAt);
+    await crossCheckDoctorClaims(client, { doctorIds: notSeen, auditorMrId: ctx.userId, occurredAt: visit.occurredAt });
   }
 }
 

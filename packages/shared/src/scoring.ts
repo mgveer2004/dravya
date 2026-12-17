@@ -99,7 +99,7 @@ export interface MrReliabilitySignals {
   speedTapCount: number;
   /** AQ-1 cloned doctor forms. */
   cloneCount: number;
-  /** Doctor forms carrying a CX contradiction. */
+  /** Doctor forms carrying a CROSS_VISIT_CONFLICT contradiction (CX_4 / CX_7). SOFT_NUDGE codes never count. */
   contradictionCount: number;
   /** Doctor claims quarantined by the CV-2 chemist cross-check. */
   cv2MismatchCount: number;
