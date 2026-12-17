@@ -57,6 +57,11 @@ To handle field coaching, the Joint Visit option is dynamically tied to the rout
    * The ASM (physically standing with the MR) taps **Yes**, opens the coaching-note box, and triggers a quick **3-second high-accuracy GPS check**.
    * **The Server Check:** The backend validates that the ASM is within **250 meters** of that doctor's pin and that accuracy is $\le 20$ meters. Once verified, the system permanently locks the joint visit stamp and coaching note into the database.
 
+4. **Ad-Hoc Stops on a Joint Visit Day (Step 5):**
+   * An MR ad-hoc visit is `UNAPPROVED_DEVIATION` until the ASM decides it, and it often syncs late from an offline phone. While it is unapproved, it does **not** start its own 30-minute bell.
+   * The ASM confirms joint presence inside the ad-hoc **Approve** action itself, before the **9:30 PM IST (`16:00 UTC`)** `dravya-invalidate-unapproved-adhoc` cutoff: **Yes** runs the same 3-second GPS check (≤ 20 m accuracy, ≤ 250 m from the pin) with the coaching note; **No** keeps it a solo call.
+   * Undecided at 9:30 PM IST: the visit is `INVALIDATED` and never joint.
+
 ---
 
 # Handling Linked vs. Independent Chemists: ASM Planning & MR Execution

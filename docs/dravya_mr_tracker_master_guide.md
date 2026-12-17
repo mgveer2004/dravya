@@ -239,6 +239,11 @@ Each row stays locked until that entity's own doorstep dwell completes.
 
 **Main Gate.** Doctors who share the gate pin share one 60-second dwell. Completing it unlocks every doctor on that pin. It does not unlock a linked chemist.
 
+* Submitting one gate doctor never re-locks the others. Each doctor keeps its own form and sends its own visit submission.
+* **Same gate, separate stops.** If the gate's doctors are planned as separate stops, or the MR adds an ad-hoc doctor of that hospital while standing at the gate, finishing the current stop hands the gate to the next stop on the same pin. That stop is armed next (ahead of the route order), marked `ARRIVED` at once, and needs no second dwell. A dwell still counting down carries its elapsed time. The watermark and the mock-GPS flag carry with it.
+* A gate never carries after the MR walked away from it (Red Alert / `LEFT_WITHOUT_SUBMIT`), or once the gate's doctors were finished before the MR moved to another pin of the stop.
+* The server records one visit and one `questionnaire_instances` row per doctor. It never asks for a per-doctor dwell and never flags doctors for sharing the gate's arrival, dwell or watermark.
+
 **Chemist.** The chemist form stays locked until the MR walks to the chemist pin and completes that pin's own 50m / 60-second dwell.
 
 ---
@@ -483,6 +488,13 @@ The hospital clock starts at the latest finish time among those doctors. When th
 The server keeps those finish timestamps. It does not start a fresh 30 minutes when the upload arrives. If time remains, the bell shows the remainder. If the 30 minutes have already passed when the completing sync arrives, the result is `EXPIRED` and no card is shown.
 
 An offline hospital visit and an offline chemist visit sync as two cards. Each card has its own clock and its own pin.
+
+**Ad-hoc stops on a Joint Visit Day (Step 5 rule).** An ad-hoc stop is `UNAPPROVED_DEVIATION` until the ASM decides it, and it often syncs late from an offline phone.
+
+* While a visit is still `UNAPPROVED_DEVIATION`, it does **not** fire its own 30-minute bell card.
+* When the ASM approves it before the **9:30 PM IST (`16:00 UTC`)** `dravya-invalidate-unapproved-adhoc` cutoff, the same approval action asks whether the ASM was present. Yes takes the same 3-second GPS check (≤ 20m accuracy, ≤ 250m from the pin) and the coaching note; No keeps it a solo call. There is no separate 30-minute window for it.
+* Not decided by 9:30 PM IST: the visit is `INVALIDATED` and never joint.
+* Live today (before Step 5): the bell card is still raised for an ad-hoc pin like any other, and the approval endpoint takes only `APPROVED` / `REJECTED`.
 
 ### The bell
 

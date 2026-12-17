@@ -106,26 +106,69 @@ const clearAlertClocks = (pinState: PinState) => {
 /* Stop arming                                                                */
 /* -------------------------------------------------------------------------- */
 
+/** MAIN_GATE pin states handed from a closing stop to the next stop on the same gate, keyed by pinId. */
+type GateCarry = ReadonlyMap<string, PinState>;
+const NO_CARRY: GateCarry = new Map();
+
+const pinsWithOpenWork = (stop: TrackerStop): Set<string> => new Set(unresolvedEntities(stop).map((entity) => entity.pinId));
+
 /**
- * Makes `stop` the only armed stop (or disarms everything for null): every other pin's doorstep, watermark and alert
- * clocks are dropped, and only the stop's pins that still have unresolved work get fresh ones.
+ * The MAIN_GATE doorstep work of an ARRIVED stop that a later stop on the same gate inherits (Master Guide §6: one
+ * dwell unlocks every doctor on the pin, even when the ASM planned them as separate stops or one was added ad-hoc).
+ * Only pins in `livePinIds` qualify: a pin whose doctors were all finished earlier is no longer watched (watermark
+ * expiry and the red clock stop), so its state is stale. A pin the MR walked away from (red clock running, or
+ * LEFT_WITHOUT_SUBMIT) never carries. The yellow / red clocks always start over; mockedSeen is kept.
  */
-function armStop(state: TrackerState, stop: TrackerStop | null, at: TrackerTime, events: TrackerEvent[]): void {
-  state.activeStopId = stop?.stopId ?? null;
-  state.pins = {};
-  if (!stop) return;
+function gateCarry(state: TrackerState, stop: TrackerStop, livePinIds: ReadonlySet<string>): GateCarry {
+  const carry = new Map<string, PinState>();
+  if (stop.status !== "ARRIVED") return carry;
   for (const pin of stop.pins) {
-    if (unresolvedOnPin(stop, pin.pinId).length > 0) state.pins[pin.pinId] = freshPinState();
+    const pinState = state.pins[pin.pinId];
+    if (pin.kind !== "MAIN_GATE" || !livePinIds.has(pin.pinId) || !pinState?.dwellStartedAt || pinState.redStartedAt) continue;
+    if (stop.entities.some((entity) => entity.pinId === pin.pinId && entity.outcome === "LEFT_WITHOUT_SUBMIT")) continue;
+    carry.set(pin.pinId, { ...pinState, yellowStartedAt: null, yellowAlerted: false, redStartedAt: null });
   }
-  events.push({ type: "STOP_ARMED", atMs: at.wallMs, stopId: stop.stopId });
+  return carry;
 }
 
 /**
- * Arms the first stop (route order) that still has an untouched, unresolved entity. MR_DIVERTED stops are never
- * re-armed automatically: only GO reopens them. None left disarms every geofence while the route stays open.
+ * Makes `stop` the only armed stop (or disarms everything for null): every other pin's doorstep, watermark and alert
+ * clocks are dropped, and only the stop's pins that still have unresolved work get fresh ones. A pin found in `carry`
+ * keeps its doorstep state instead, and the stop is ARRIVED at once: the MR is already standing at that gate.
  */
-function armNextStop(state: TrackerState, at: TrackerTime, events: TrackerEvent[]): void {
-  armStop(state, state.stops.find((stop) => unresolvedEntities(stop).length > 0) ?? null, at, events);
+function armStop(state: TrackerState, stop: TrackerStop | null, at: TrackerTime, events: TrackerEvent[], carry: GateCarry = NO_CARRY): void {
+  state.activeStopId = stop?.stopId ?? null;
+  state.pins = {};
+  if (!stop) return;
+  const carried: string[] = [];
+  for (const pin of stop.pins) {
+    if (unresolvedOnPin(stop, pin.pinId).length === 0) continue;
+    const inherited = carry.get(pin.pinId);
+    state.pins[pin.pinId] = inherited ? { ...inherited } : freshPinState();
+    if (inherited) carried.push(pin.pinId);
+  }
+  events.push({ type: "STOP_ARMED", atMs: at.wallMs, stopId: stop.stopId });
+  if (carried.length === 0) return;
+
+  stop.status = "ARRIVED";
+  stop.arrivedAt = at;
+  events.push({ type: "ARRIVED", atMs: at.wallMs, stopId: stop.stopId, pinId: carried[0]! });
+  for (const pinId of carried) {
+    if (!state.pins[pinId]?.dwellUnlocked) continue;
+    const entityIds = unresolvedOnPin(stop, pinId).map((entity) => entity.entityId);
+    events.push({ type: "DWELL_UNLOCKED", atMs: at.wallMs, stopId: stop.stopId, pinId, entityIds });
+  }
+}
+
+/**
+ * Arms the first stop (route order) that still has an untouched, unresolved entity, except that a stop on a gate the
+ * MR is still standing at (`carry`) goes first. MR_DIVERTED stops are never re-armed automatically: only GO reopens
+ * them. None left disarms every geofence while the route stays open.
+ */
+function armNextStop(state: TrackerState, at: TrackerTime, events: TrackerEvent[], carry: GateCarry = NO_CARRY): void {
+  const open = state.stops.filter((stop) => unresolvedEntities(stop).length > 0);
+  const sameGate = carry.size === 0 ? undefined : open.find((stop) => [...pinsWithOpenWork(stop)].some((pinId) => carry.has(pinId)));
+  armStop(state, sameGate ?? open[0] ?? null, at, events, carry);
 }
 
 /** GO on a diverted stop: only its MR_DIVERTED entities become unresolved again; finished ones keep their outcome. */
@@ -150,10 +193,17 @@ function switchTarget(state: TrackerState, stopId: string, invalidCode: "STOP_NO
   return target;
 }
 
-function finishStopIfDone(state: TrackerState, stop: TrackerStop, closedAs: StopStatus, at: TrackerTime, events: TrackerEvent[]): void {
+function finishStopIfDone(
+  state: TrackerState,
+  stop: TrackerStop,
+  closedAs: StopStatus,
+  at: TrackerTime,
+  events: TrackerEvent[],
+  carry: GateCarry = NO_CARRY,
+): void {
   if (unresolvedEntities(stop).length > 0) return;
   stop.status = closedAs;
-  armNextStop(state, at, events);
+  armNextStop(state, at, events, carry);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -393,11 +443,12 @@ export function resolveEntity(state: TrackerState, entityId: string, outcome: Re
   if (!pinState?.dwellUnlocked) throw new TrackerInputError("DWELL_LOCKED", "Walk to the door to unlock this form.");
 
   const at = actionTime(next, nowMs);
+  const carry = gateCarry(next, stop, pinsWithOpenWork(stop));
   entity.outcome = outcome;
   entity.resolvedAtMs = nowMs;
   const events: TrackerEvent[] = [{ type: "ENTITY_RESOLVED", atMs: nowMs, stopId: stop.stopId, entityId, outcome }];
   if (unresolvedOnPin(stop, entity.pinId).length === 0) clearAlertClocks(pinState);
-  finishStopIfDone(next, stop, "COMPLETED", at, events);
+  finishStopIfDone(next, stop, "COMPLETED", at, events, carry);
   return { nextState: next, events };
 }
 
@@ -443,6 +494,7 @@ export function divertActiveStop(state: TrackerState, reason: string, nowMs: num
   const chosen = nextStopId === undefined ? null : switchTarget(next, nextStopId, "INVALID_NEXT_STOP");
 
   const at = actionTime(next, nowMs);
+  const carry = gateCarry(next, stop, pinsWithOpenWork(stop));
   const events: TrackerEvent[] = [];
   for (const entity of unresolvedEntities(stop)) {
     entity.outcome = "MR_DIVERTED";
@@ -455,9 +507,9 @@ export function divertActiveStop(state: TrackerState, reason: string, nowMs: num
   stop.status = "MR_DIVERTED";
   if (chosen) {
     reopenDiverted(chosen, at, events);
-    armStop(next, chosen, at, events);
+    armStop(next, chosen, at, events, carry);
   } else {
-    armNextStop(next, at, events);
+    armNextStop(next, at, events, carry);
   }
   return { nextState: next, events };
 }

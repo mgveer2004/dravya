@@ -598,7 +598,10 @@ export function buildModalHubViewModel(
   };
 }
 
-/** "Dr. One done — heading to Dr. Two" once the stop the hub (or divert) was opened for is no longer the active one. */
+/**
+ * "Dr. One done — heading to Dr. Two" once the stop the hub (or divert) was opened for is no longer the active one;
+ * "… is next at this gate" when the next stop shares the Main Gate the MR is already standing at.
+ */
 export function buildStopAdvanceMessage(state: TrackerState | null, previousStopId: string, plan: RoutePlan | null = null): string | null {
   if (!state || state.status !== "TRACKING" || state.activeStopId === previousStopId) return null;
   const previous = state.stops.find((stop) => stop.stopId === previousStopId);
@@ -606,6 +609,7 @@ export function buildStopAdvanceMessage(state: TrackerState | null, previousStop
   const targets = targetsById(plan);
   const head = `${stopLabel(previous, targets)} ${previous.status === "MR_DIVERTED" ? "diverted" : "done"}`;
   const next = getActiveStop(state);
+  if (next?.status === "ARRIVED") return `${head} — ${stopLabel(next, targets)} is next at this gate`;
   if (next) return `${head} — heading to ${stopLabel(next, targets)}`;
   return allStopsPermanentlyFinished(state) ? `${head} — all visits completed` : `${head} — revisit a skipped stop or End Route`;
 }

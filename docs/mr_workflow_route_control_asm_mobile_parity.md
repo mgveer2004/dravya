@@ -88,6 +88,10 @@ If an MR is out in the field and bumps into a doctor unexpectedly (or inside a h
 
   * **If NOT approved by 9:30 PM IST:** The nightly `pg_cron` job automatically marks the visit and its `questionnaire_instances` record as `INVALIDATED`. It is excluded from KPIs, `total_visit_count` does not increment, and it is excluded from Phase 2 AI history.
 
+* **Ad-Hoc on a Joint Visit Day (Step 5):** While an ad-hoc visit is still `UNAPPROVED_DEVIATION`, it does **not** fire its own 30-minute Joint Visit bell. When the ASM approves it before the 9:30 PM IST `dravya-invalidate-unapproved-adhoc` cutoff, the ASM confirms joint presence (Yes with the GPS check and coaching note, or No) in that same approval action. A visit left undecided at 9:30 PM IST is `INVALIDATED` and is never joint.
+
+* **Territory Changes Mid-Day (Step 5):** Ad-hoc eligibility is checked against the Morning Snapshot of the MR's `micro_area_id` set taken at Start Route. An `01A` / `01B` split approved today takes effect at 00:00 IST tomorrow and never changes today's live route (see the Territory Hierarchy doc, Part 2 §4).
+
 * **The 11:30 PM IST EOD Route Auto-Close:** Separately, the nightly `pg_cron` job auto-closes any route the MR never ended at **11:30 PM IST (`18:00 UTC`)**, two hours after the ad-hoc invalidation cutoff. The API runs the same close once on startup, so a missed night still ends routes from earlier IST dates. Today's route stays open until 11:30 PM IST.
 
 ### 3. Separating Personal Calendars vs. the Route Planner

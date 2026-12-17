@@ -22,7 +22,7 @@
   * If an Area (like Basavanagudi or Koramangala) gets too big, the ASM/Manager can click on that Area to open its list of Micro-Areas (e.g., 1st Block, 2nd Block, ST Bed Layout).
   * They click **Edit**, check the boxes for the Micro-Areas they want to split off, and click **Split Territory**.
   * The system automatically renames the old one to `BLR-KRM-01A` and creates the new one as `BLR-KRM-01B`.
-  * **Data Integrity:** A split request goes to the RBM for approval. Once the RBM approves it, the split goes live, and all existing doctors and facilities in those Micro-Areas automatically move to the new Area without losing any data or history.
+  * **Data Integrity:** A split request goes to the RBM for approval. Once the RBM approves it, the split goes live at 00:00 IST the next calendar day (Part 2 §4), and all existing doctors and facilities in those Micro-Areas automatically move to the new Area without losing any data or history.
 
 ### 3. The UI & Workflow (Matching Your Notebook Drawing)
 
@@ -76,6 +76,10 @@ When an Area (e.g., `BLR-BSG-01` for Basavanagudi) grows too large for a single 
 2. **Auto-Naming:** Clicking **Split Territory** automatically keeps the old Area as `BLR-BSG-01A` and names the newly carved-out Area `BLR-BSG-01B`.
 3. **Approval Gate:** The split request is sent to the RBM for approval.
 4. **Data Integrity:** Once the RBM approves the split, the new Area goes live and the selected Micro-Areas are re-pointed to it; all existing doctors, chemists, and historical records inside them move with them without losing any data or history.
+5. **Mid-Day Safety Rule (Step 5):** An approved split takes effect at **00:00 IST the next calendar day**. It never changes a route that is already in progress: today's stops, Area assignments, ad-hoc eligibility and the MR's map stay exactly as they were at Start Route.
+6. **Morning Snapshot (Step 5):** Start Route copies the MR's eligible `micro_area_id` set onto today's route plan. Every check on that route for the rest of the day (afternoon ad-hoc stops, offline `AD_HOC_STOP_ADDED` replays, ghost-target checks) reads the snapshot, so it stays deterministic even if Area assignments change mid-day. The next morning's Start Route picks up the new `01A` / `01B` layout.
+
+> **Live today (before Step 5):** RBM approval re-points the Micro-Areas immediately, and ad-hoc checks read the MR's live Area assignments. Deferring the split and storing the snapshot both need new columns, so Step 5 ships them with its own migration (never by editing `0001`–`0023`).
 
 ---
 
