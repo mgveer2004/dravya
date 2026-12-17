@@ -1,4 +1,4 @@
-import type { MrHomeState, RouteStatus } from "../../home/mr-home-state";
+import { stopProgressLabel, type MrHomeState, type RouteStatus } from "../../home/mr-home-state";
 import type { PrefetchStatus } from "../../sync/morning-prefetch";
 import { resolveRouteEntry } from "../tracker/route-lifecycle";
 
@@ -62,7 +62,13 @@ export function resolveHeroModel({ home, hydrating, isOnline = null, prefetchSta
   );
   const status: RouteStatus = entry === "SUMMARY" ? "COMPLETED" : entry === "RESUME" ? "IN_PROGRESS" : "PLANNED";
   if (status === "COMPLETED") {
-    return { kind: "ACTIVE", status, title: "View Today's Summary", subtitle: `${home.completedStops} of ${plural(home.totalStops, "stop")} completed`, live: false };
+    return {
+      kind: "ACTIVE",
+      status,
+      title: "View Today's Summary",
+      subtitle: stopProgressLabel(home.completedStops, home.totalStops, home.divertedStops),
+      live: false,
+    };
   }
   const subtitle = `${plural(home.totalStops, "stop")} planned • ${plural(targets, "target")}`;
   if (status === "IN_PROGRESS") return { kind: "ACTIVE", status, title: "Resume Active Route", subtitle, live: true };

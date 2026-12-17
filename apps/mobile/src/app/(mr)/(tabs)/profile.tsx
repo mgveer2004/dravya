@@ -1,29 +1,31 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
-import * as Application from "expo-application";
-import { useRouter } from "expo-router";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import { Button } from "../../../components/button";
 import { PageScreen } from "../../../components/page-screen";
 import { PressableScale } from "../../../components/pressable-scale";
 import { resolveGpsStatus } from "../../../features/home/gps-status";
-import { resolveHeaderSync } from "../../../features/home/header-sync";
-import { useIsOnline } from "../../../home/use-home-data";
+import { SyncStatusSheet } from "../../../features/home/sync-status-sheet";
+import { useHeaderSync } from "../../../features/home/use-header-sync";
+import { useRefreshNow } from "../../../features/home/use-refresh-now";
+import { useGuardedNavigate } from "../../../hooks/use-guarded-navigate";
+import { appVersion } from "../../../platform/app-version";
 import { useSession } from "../../../session/session-context";
 import { useSignOut } from "../../../session/use-sign-out";
 import { colors, fontScale, radii, shadows, sizes, spacing, typography, type StatusTone } from "../../../theme/tokens";
 
 export default function MrProfile() {
-  const router = useRouter();
+  const open = useGuardedNavigate();
   const { state } = useSession();
-  const isOnline = useIsOnline();
+  const sync = useHeaderSync();
+  const { refreshNow, refreshing } = useRefreshNow();
+  const [syncOpen, setSyncOpen] = useState(false);
   const { confirmSignOut, signingOut, signOutDialog } = useSignOut();
 
   const user = state.authUser;
   const areas = state.bootstrap?.territory.areas ?? [];
   const gps = resolveGpsStatus(state.location);
-  const sync = resolveHeaderSync(state.pendingOutboxCount, isOnline, state.failedOutboxCount, state.failedOutboxCode);
-  const version = Application.nativeApplicationVersion ?? "—";
+  const version = appVersion ?? "—";
   const initial = (user?.full_name ?? "?").trim().slice(0, 1).toUpperCase();
 
   return (
@@ -63,15 +65,19 @@ export default function MrProfile() {
         <Row label="GPS Permission">
           <StatusPill label={gps.label} tone={colors.status[gps.tone]} />
         </Row>
-        <Row label="Sync Status">
-          <StatusPill label={sync.label} tone={colors.status[sync.tone]} />
-        </Row>
+        <PressableScale accessibilityLabel={`Sync Status: ${sync.label}. Tap for details`} onPress={() => setSyncOpen(true)} style={styles.row}>
+          <Text style={styles.label}>Sync Status</Text>
+          <View style={styles.rowValue}>
+            <StatusPill label={sync.label} tone={colors.status[sync.tone]} />
+            <Ionicons name="chevron-forward" size={16} color={colors.textMuted} />
+          </View>
+        </PressableScale>
         <Row label="App Version" last>
           <Text style={styles.value}>{version}</Text>
         </Row>
       </View>
 
-      <PressableScale accessibilityLabel="My Planner" onPress={() => router.push("/(mr)/planner")} style={styles.link}>
+      <PressableScale accessibilityLabel="My Planner" onPress={() => open("/(mr)/planner")} style={styles.link}>
         <View style={styles.linkLeft}>
           <View style={styles.iconCircle}>
             <Ionicons name="calendar-outline" size={20} color={colors.goldText} />
@@ -83,7 +89,7 @@ export default function MrProfile() {
         <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
       </PressableScale>
 
-      <PressableScale accessibilityLabel="My Performance" onPress={() => router.push("/(mr)/performance")} style={styles.link}>
+      <PressableScale accessibilityLabel="My Performance" onPress={() => open("/(mr)/performance")} style={styles.link}>
         <View style={styles.linkLeft}>
           <View style={styles.iconCircle}>
             <Ionicons name="trophy-outline" size={20} color={colors.goldText} />
@@ -97,6 +103,13 @@ export default function MrProfile() {
 
       <Button label="Sign Out" variant="secondary" leadingIcon="log-out-outline" onPress={confirmSignOut} loading={signingOut} />
       {signOutDialog}
+      <SyncStatusSheet
+        visible={syncOpen}
+        sync={sync}
+        refreshing={refreshing}
+        onRefreshNow={() => void refreshNow({ isOnline: sync.isOnline, pending: state.pendingOutboxCount })}
+        onClose={() => setSyncOpen(false)}
+      />
     </PageScreen>
   );
 }
@@ -135,6 +148,7 @@ const styles = StyleSheet.create({
   areaPill: { height: 28, paddingHorizontal: spacing.xs, justifyContent: "center", borderRadius: radii.pill, backgroundColor: colors.status.info.bg, borderWidth: 1, borderColor: colors.status.info.border },
   areaPillText: { fontSize: 11, lineHeight: 14, fontWeight: "700", color: colors.status.info.fg },
   row: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: spacing.sm, minHeight: 44, borderBottomWidth: 1, borderBottomColor: colors.border },
+  rowValue: { flexDirection: "row", alignItems: "center", gap: spacing.xxs, flexShrink: 1 },
   rowLast: { borderBottomWidth: 0 },
   pill: { height: 26, paddingHorizontal: spacing.xs, justifyContent: "center", borderRadius: radii.pill, borderWidth: 1, flexShrink: 1 },
   pillText: { fontSize: 12, lineHeight: 16, fontWeight: "700" },

@@ -274,7 +274,11 @@ export async function getPendingOutboxCount(db: SqlDatabase): Promise<number> {
   return row?.n ?? 0;
 }
 
-export type OutboxCounts = { pending: number; failed: number; failedCode: string | null };
+/** Background GPS telemetry. Everything else in the outbox is a business record the MR created (visit, divert, consent…). */
+export const GPS_TELEMETRY_EVENTS: readonly SyncEventType[] = ["LOCATION_PING", "LOCATION_HEARTBEAT"];
+
+/** `pending` counts every unsent row; `pendingGps` is the GPS telemetry share of it. */
+export type OutboxCounts = { pending: number; pendingGps: number; failed: number; failedCode: string | null };
 
 type RouteScope = {
   routePlanId: string;
@@ -384,20 +388,24 @@ function isStaleFailedRow(
  * rejection that is still about the current plan. Failures for a deleted or re-seeded plan are not counted.
  */
 export async function getOutboxCounts(db: SqlDatabase): Promise<OutboxCounts> {
-  const pendingRow = await db.getFirstAsync<{ pending: number | null }>(
-    "SELECT SUM(CASE WHEN sync_status IN ('PENDING', 'IN_FLIGHT') THEN 1 ELSE 0 END) AS pending FROM local_outbox_queue",
-    [],
+  const pendingRow = await db.getFirstAsync<{ pending: number | null; pending_gps: number | null }>(
+    `SELECT SUM(CASE WHEN sync_status IN ('PENDING', 'IN_FLIGHT') THEN 1 ELSE 0 END) AS pending,
+            SUM(CASE WHEN sync_status IN ('PENDING', 'IN_FLIGHT') AND event_type IN (${placeholders(GPS_TELEMETRY_EVENTS.length)})
+                     THEN 1 ELSE 0 END) AS pending_gps
+     FROM local_outbox_queue`,
+    [...GPS_TELEMETRY_EVENTS],
   );
   const pending = Number(pendingRow?.pending ?? 0);
+  const pendingGps = Number(pendingRow?.pending_gps ?? 0);
   const failedRows = await db.getAllAsync<{ event_type: string; payload_json: string; last_error: string | null; created_at: string }>(
     `SELECT event_type, payload_json, last_error, created_at
      FROM local_outbox_queue WHERE sync_status = 'FAILED' ORDER BY created_at DESC`,
     [],
   );
-  if (failedRows.length === 0) return { pending, failed: 0, failedCode: null };
+  if (failedRows.length === 0) return { pending, pendingGps, failed: 0, failedCode: null };
   const scope = await loadRouteScope(db);
   const visible = failedRows.filter((row) => !isStaleFailedRow(row, scope));
-  return { pending, failed: visible.length, failedCode: visible[0]?.last_error ?? null };
+  return { pending, pendingGps, failed: visible.length, failedCode: visible[0]?.last_error ?? null };
 }
 
 /** FAILED rows the server rejected with ROUTE_NOT_STARTED that still belong to today's route. */

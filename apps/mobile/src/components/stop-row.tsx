@@ -49,12 +49,12 @@ export function StopRow({ stop, expanded = false, onToggle }: { stop: StopView; 
   const linked = stop.linkedChemists.length;
   const expandable = linked > 0 && onToggle !== undefined;
   const linkedLabel = linked > 0 ? `+${linked} linked chemist${linked === 1 ? "" : "s"}` : "";
-  const label = `Stop ${stop.sequence}, ${stop.entityName}, ${typeLabel}${stop.customerStatus ? `, ${stop.customerStatus === "NEW" ? "new" : "existing"}` : ""}${stop.microAreaName ? `, ${stop.microAreaName}` : ""}${linkedLabel ? `, ${linkedLabel}` : ""}, ${pill.label}${expandable ? (expanded ? ", expanded" : ", collapsed") : ""}`;
+  const label = `Stop ${stop.number}, ${stop.entityName}, ${typeLabel}${stop.customerStatus ? `, ${stop.customerStatus === "NEW" ? "new" : "existing"}` : ""}${stop.microAreaName ? `, ${stop.microAreaName}` : ""}${linkedLabel ? `, ${linkedLabel}` : ""}, ${pill.label}${expandable ? (expanded ? ", expanded" : ", collapsed") : ""}`;
 
   const body = (
     <>
       <View style={styles.seq}>
-        {stop.status === "VISITED" ? <Ionicons name="checkmark" size={16} color={colors.goldText} /> : <Text style={styles.seqText}>{stop.sequence}</Text>}
+        {stop.status === "VISITED" ? <Ionicons name="checkmark" size={16} color={colors.goldText} /> : <Text style={styles.seqText}>{stop.number}</Text>}
       </View>
       <View style={styles.body}>
         <Text style={styles.name} numberOfLines={1}>

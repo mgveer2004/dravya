@@ -12,7 +12,7 @@ import { useStartNavigation } from "../../features/tracker/use-start-navigation"
 import { useTodayRoutePlan } from "../../features/tracker/use-today-route-plan";
 import { useTrackerView } from "../../features/tracker/use-tracker-snapshot";
 import { routeTrackingStatus } from "../../features/tracker/view-models";
-import { routeStatusLabel, type RouteStatus } from "../../home/mr-home-state";
+import { routeStatusLabel, stopProgressLabel, type RouteStatus } from "../../home/mr-home-state";
 import { useMrHome } from "../../home/use-mr-home";
 import { colors, spacing, touchTarget, typography } from "../../theme/tokens";
 import { formatIstDateLabel, formatIstTime, getCurrentIstDateString } from "../../utils/ist-date";
@@ -48,6 +48,7 @@ export default function RoutePreview() {
     });
   };
   const routeLabel = routeStatusLabel(shownStatus);
+  const progressLabel = home.kind === "ROUTE" ? stopProgressLabel(home.completedStops, home.totalStops, home.divertedStops) : "";
 
   return (
     <SafeAreaView style={styles.safe} edges={["top", "left", "right"]}>
@@ -87,10 +88,8 @@ export default function RoutePreview() {
                   tone={routeLabel === "COMPLETED" ? "success" : routeLabel === "ACTIVE" ? "warning" : "info"}
                 />
               </View>
-              <ProgressBar progress={home.progress} label={`${home.completedStops} of ${home.totalStops} stops completed`} />
-              <Text style={styles.progressText}>
-                {home.completedStops} of {home.totalStops} stops completed
-              </Text>
+              <ProgressBar progress={home.progress} label={progressLabel} />
+              <Text style={styles.progressText}>{progressLabel}</Text>
               <View style={styles.chips}>
                 <Badge label={`Doctors (${home.doctorCount})`} tone="brand" icon="medkit-outline" />
                 <Badge label={`Chemists (${home.chemistCount})`} tone="info" icon="storefront-outline" />

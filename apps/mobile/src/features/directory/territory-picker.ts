@@ -10,10 +10,12 @@ import type { MyTerritoriesResponse } from "../../api/read-models";
 
 export type PickerMicroArea = { id: string; name: string };
 export type PickerArea = { id: string; code: string; name: string; cityId: string; microAreas: PickerMicroArea[] };
+/** A geography city, or (offline) one rebuilt from a cached Area's region, whose State is then unknown. */
+export type PickerCity = Pick<CityOption, "id" | "name"> & { state_id: string | null };
 
 export type TerritoryTree = {
   states: StateOption[];
-  cities: CityOption[];
+  cities: PickerCity[];
   areas: PickerArea[];
 };
 
@@ -38,7 +40,7 @@ export function areasFromTerritories(territories: MyTerritoriesResponse | null):
     }));
 }
 
-export function buildTerritoryTree(states: readonly StateOption[], cities: readonly CityOption[], areas: readonly PickerArea[]): TerritoryTree {
+export function buildTerritoryTree(states: readonly StateOption[], cities: readonly PickerCity[], areas: readonly PickerArea[]): TerritoryTree {
   const cityIdsWithAreas = new Set(areas.map((area) => area.cityId));
   const usableCities = cities.filter((city) => cityIdsWithAreas.has(city.id));
   const stateIdsWithCities = new Set(usableCities.map((city) => city.state_id));
@@ -49,7 +51,22 @@ export function buildTerritoryTree(states: readonly StateOption[], cities: reado
   };
 }
 
-export const citiesInState = (tree: TerritoryTree, stateId: string | null): CityOption[] =>
+/**
+ * Offline fallback when the geography endpoints are unreachable: the MR's Areas and Micro-Areas come from the cached
+ * /api/my-territories snapshot and each Area's region stands in for its City. State is unknown, so the read-only summary
+ * shows the City alone; submitting only needs the Micro-Area, so Add Doctor / Add Chemist still queue offline.
+ */
+export function buildOfflineTerritoryTree(territories: MyTerritoriesResponse | null): TerritoryTree | null {
+  const areas = areasFromTerritories(territories);
+  if (areas.length === 0 || !territories || territories.role !== "MR") return null;
+  const cities = new Map<string, PickerCity>();
+  for (const area of territories.areas) {
+    if (!cities.has(area.region.id)) cities.set(area.region.id, { id: area.region.id, name: area.region.name ?? "", state_id: null });
+  }
+  return { states: [], cities: [...cities.values()], areas };
+}
+
+export const citiesInState = (tree: TerritoryTree, stateId: string | null): PickerCity[] =>
   stateId === null ? [] : tree.cities.filter((city) => city.state_id === stateId);
 
 export const areasInCity = (tree: TerritoryTree, cityId: string | null): PickerArea[] =>

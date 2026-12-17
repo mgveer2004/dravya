@@ -135,6 +135,8 @@ export const TrackerStateSchema = z.strictObject({
   /** Keyed by pinId; only the active stop's pins are present. */
   pins: z.record(z.string(), PinStateSchema),
   lastFix: LastFixSchema.nullable(),
+  /** The last fix queued as a LOCATION_PING breadcrumb (see ./breadcrumbs); null until the first one. */
+  lastBreadcrumb: LastFixSchema.nullable().default(null),
   /** The MR's trimmed End Route note for the ASM; set only by End Route. */
   eodNote: z.string().nullable().default(null),
 });

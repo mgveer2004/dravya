@@ -1,7 +1,7 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
-import { useRouter } from "expo-router";
 import { StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { useGuardedBack } from "../hooks/use-guarded-navigate";
 import { colors, radii, shadows, spacing, typography } from "../theme/tokens";
 import { AmbientGoldCanvas } from "./ambient-gold-canvas";
 import { Button } from "./button";
@@ -18,7 +18,7 @@ export type ComingSoonProps = {
 
 /** Reusable placeholder so a tab or shortcut that belongs to a later step never dead-ends or crashes. */
 export function ComingSoon({ title, step, description, icon = "construct-outline", showBack = false }: ComingSoonProps) {
-  const router = useRouter();
+  const goBack = useGuardedBack("/");
   return (
     <AmbientGoldCanvas>
       <SafeAreaView style={styles.safe} edges={["top", "left", "right"]}>
@@ -38,7 +38,7 @@ export function ComingSoon({ title, step, description, icon = "construct-outline
             <Text style={styles.description}>{description}</Text>
             {showBack ? (
               <View style={styles.back}>
-                <Button label="Go Back" variant="secondary" onPress={() => (router.canGoBack() ? router.back() : router.replace("/"))} />
+                <Button label="Go Back" variant="secondary" onPress={goBack} />
               </View>
             ) : null}
           </View>

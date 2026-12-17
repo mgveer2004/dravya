@@ -2,7 +2,7 @@ import NetInfo from "@react-native-community/netinfo";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 import type { ChemistLinkTier } from "@dravya/shared";
-import { useTerritory, useUserId } from "../../home/use-home-data";
+import { useIsOnline, useTerritory, useUserId } from "../../home/use-home-data";
 import { database, directoryData, directoryEndpoints, session } from "../../services/runtime";
 import { buildConsentRecords, hospitalsFromDirectory, toJoinedHospital, type JoinedHospital } from "./add-entity";
 import { buildLinkRequest } from "./link-requests";
@@ -15,7 +15,7 @@ import { DIRECTORY_PREVIEWS_QUERY_KEY, DIRECTORY_QUERY_KEY } from "./query-keys"
 import { submitEntity, type SubmitOutcome, type SubmitTarget } from "./submit-entity";
 import { useSession } from "../../session/session-context";
 import { canReadStockHistory, toStockRows } from "./profile";
-import { areasFromTerritories, buildTerritoryTree, type TerritoryTree } from "./territory-picker";
+import { areasFromTerritories, buildOfflineTerritoryTree, buildTerritoryTree, type TerritoryTree } from "./territory-picker";
 
 /** Encrypted on-device store for auto-saved "+ Add" drafts. */
 export const draftStore = createDraftStore(() => database.get());
@@ -89,9 +89,13 @@ export function useMainGateHospitals(microAreaId: string | null, doctors: readon
   return { hospitals: query.data ?? (query.isError ? fallback : []), isLoading: query.isLoading && microAreaId !== null };
 }
 
-/** Cascade data: states + cities from the geography endpoints, areas + micro-areas from the MR's assignments. */
+/**
+ * Cascade data: states + cities from the geography endpoints, areas + micro-areas from the MR's assignments (live or the
+ * encrypted TERRITORY snapshot). When geography is unreachable (offline) the tree is rebuilt from the snapshot alone.
+ */
 export function useTerritoryTree(): { tree: TerritoryTree | null; isLoading: boolean; error: unknown; refetch: () => void } {
   const userId = useUserId();
+  const isOnline = useIsOnline();
   const { loaded } = useTerritory();
   const geography = useQuery({
     queryKey: ["directory-geography", userId],
@@ -104,12 +108,20 @@ export function useTerritoryTree(): { tree: TerritoryTree | null; isLoading: boo
     },
   });
 
+  const geographyFailed = geography.isError || (isOnline === false && !geography.data);
   const tree = useMemo(() => {
-    if (!geography.data || !loaded) return null;
-    return buildTerritoryTree(geography.data.states, geography.data.cities, areasFromTerritories(loaded.data));
-  }, [geography.data, loaded]);
+    if (!loaded) return null;
+    if (geography.data) return buildTerritoryTree(geography.data.states, geography.data.cities, areasFromTerritories(loaded.data));
+    return geographyFailed ? buildOfflineTerritoryTree(loaded.data) : null;
+  }, [geography.data, geographyFailed, loaded]);
 
-  return { tree, isLoading: geography.isLoading || (loaded === null && !geography.error), error: geography.error, refetch: () => void geography.refetch() };
+  const noCache = loaded === null && geographyFailed;
+  return {
+    tree,
+    isLoading: tree === null && !geographyFailed && (geography.isLoading || loaded === null),
+    error: noCache ? (geography.error ?? new Error("OFFLINE")) : null,
+    refetch: () => void geography.refetch(),
+  };
 }
 
 /** Shelf-stock history for one profile (newest first). Never requested for roles the API refuses (MR -> 403). */

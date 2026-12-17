@@ -122,17 +122,48 @@ describe("area pills", () => {
 });
 
 describe("header sync pill", () => {
-  it("Synced, Offline · N and Syncing · N", () => {
-    assert.deepEqual([resolveHeaderSync(0, true).label, resolveHeaderSync(0, true).tone], ["Synced", "success"]);
-    assert.equal(resolveHeaderSync(0, null).label, "Synced", "unknown connectivity never flashes Offline");
-    assert.deepEqual([resolveHeaderSync(3, false).label, resolveHeaderSync(3, false).tone], ["Offline · 3", "warning"]);
-    assert.equal(resolveHeaderSync(0, false).label, "Offline");
-    assert.equal(resolveHeaderSync(2, true).label, "Syncing · 2");
-    const failed = resolveHeaderSync(0, true, 1, "VALIDATION_FAILED");
+  const sync = (pending: number, isOnline: boolean | null, extra: Partial<Parameters<typeof resolveHeaderSync>[0]> = {}) =>
+    resolveHeaderSync({ pending, pendingGps: 0, isOnline, ...extra });
+
+  it("Synced, Offline and Offline · N pending", () => {
+    assert.deepEqual([sync(0, true).label, sync(0, true).tone], ["Synced", "success"]);
+    assert.equal(sync(0, null).label, "Synced", "unknown connectivity never flashes Offline");
+    assert.deepEqual([sync(3, false).label, sync(3, false).tone], ["Offline · 3 pending", "warning"]);
+    assert.equal(sync(0, false).label, "Offline");
+  });
+
+  it("says Syncing… only while a request is actually running", () => {
+    assert.equal(sync(2, true).label, "Pending · 2", "idle with records waiting is Pending, not Syncing");
+    assert.equal(sync(2, true, { syncing: true }).label, "Syncing…");
+    assert.equal(sync(2, false, { syncing: true }).label, "Offline · 2 pending", "offline wins over a stale running flag");
+    const failedAttempt = sync(2, true, { lastSyncStop: "NETWORK" });
+    assert.equal(failedAttempt.label, "Pending · 2");
+    assert.match(failedAttempt.detail, /Couldn't reach the Dravya server/);
+  });
+
+  it("device repro: 1,418 rows offline, mostly GPS, never shows Syncing · 1418", () => {
+    const offline = resolveHeaderSync({ pending: 1418, pendingGps: 1406, isOnline: false, lastSyncStop: "NETWORK" });
+    assert.equal(offline.label, "Offline · 12 pending");
+    assert.equal(offline.workPending, 12);
+    assert.equal(offline.gpsPending, 1406);
+    assert.match(offline.detail, /12 work records and 1406 GPS points/);
+    const serverDown = resolveHeaderSync({ pending: 1418, pendingGps: 1406, isOnline: true, lastSyncStop: "SERVER" });
+    assert.equal(serverDown.label, "Pending · 12");
+    assert.doesNotMatch(serverDown.label, /Syncing/);
+  });
+
+  it("GPS points alone read as Pending without a count", () => {
+    const gpsOnly = resolveHeaderSync({ pending: 40, pendingGps: 40, isOnline: true });
+    assert.equal(gpsOnly.label, "Pending");
+    assert.equal(gpsOnly.workPending, 0);
+    assert.equal(resolveHeaderSync({ pending: 40, pendingGps: 40, isOnline: false }).label, "Offline");
+  });
+
+  it("a rejected record never reads as Synced", () => {
+    const failed = sync(0, true, { failed: 1, failedCode: "VALIDATION_FAILED" });
     assert.equal(failed.label, "Sync failed");
     assert.equal(failed.tone, "warning");
     assert.match(failed.detail, /VALIDATION_FAILED/);
-    assert.notEqual(failed.label, "Synced");
   });
 });
 

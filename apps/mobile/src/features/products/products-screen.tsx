@@ -1,23 +1,25 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
-import { useRouter, type Href } from "expo-router";
+import type { Href } from "expo-router";
 import { useMemo, useState } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
-import { PageScreen } from "../../components/page-screen";
-import { colors, radii, shadows, spacing, touchTarget, typography } from "../../theme/tokens";
-import {
-  QUALITY_FOOTER,
-  THERAPY_FILTERS,
-  activeBrandLabel,
-  filterCatalog,
-  therapyCounts,
-  type TherapyFilter,
-} from "./catalog";
+import { FlatList, Pressable, RefreshControl, StyleSheet, Text, useWindowDimensions, View } from "react-native";
+import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
+import { AmbientScreenBackdrop } from "../../components/ambient-screen-backdrop";
+import { useGuardedNavigate } from "../../hooks/use-guarded-navigate";
+import { colors, getScreenPadding, radii, spacing, touchTarget, typography } from "../../theme/tokens";
+import { QUALITY_FOOTER, filterCatalog, therapyCounts, type TherapyFilter } from "./catalog";
 import { ProductCard } from "./product-card";
+import { ProductsHeader } from "./products-header";
 import { useProductCatalog } from "./use-product-catalog";
+
+/** Keeps the last card and the footer clear of the floating tab bar. */
+const BOTTOM_CLEARANCE = 96;
 
 /** Read-only brand catalog for field conversations. No photo capture and no order entry. */
 export function ProductsScreen() {
-  const router = useRouter();
+  const open = useGuardedNavigate();
+  const insets = useSafeAreaInsets();
+  const { width } = useWindowDimensions();
+  const gutter = getScreenPadding(width);
   const { products, loading, refresh } = useProductCatalog();
   const [query, setQuery] = useState("");
   const [therapy, setTherapy] = useState<TherapyFilter>("All");
@@ -40,131 +42,69 @@ export function ProductsScreen() {
   };
 
   return (
-    <PageScreen title="Products" refreshing={refreshing} onRefresh={() => void onRefresh()}>
-      {products.length > 0 ? (
-        <View style={styles.countPill}>
-          <Text style={styles.countText}>{activeBrandLabel(products.length)}</Text>
+    <AmbientScreenBackdrop>
+      <SafeAreaView style={styles.flex} edges={["top", "left", "right"]}>
+        <View style={{ paddingHorizontal: gutter }}>
+          <ProductsHeader
+            productCount={products.length}
+            query={query}
+            onQueryChange={setQuery}
+            therapy={therapy}
+            onTherapyChange={setTherapy}
+            counts={counts}
+          />
         </View>
-      ) : null}
 
-      <View style={styles.search}>
-        <Ionicons name="search" size={18} color={colors.textMuted} />
-        <TextInput
-          value={query}
-          onChangeText={setQuery}
-          placeholder="Search brand, salt, code, or indication"
-          placeholderTextColor={colors.placeholder}
-          style={styles.searchInput}
-          autoCorrect={false}
-          autoCapitalize="none"
-          returnKeyType="search"
-          accessibilityLabel="Search products"
-          clearButtonMode="never"
+        <FlatList
+          style={styles.flex}
+          data={visible}
+          keyExtractor={(product) => product.id}
+          renderItem={({ item }) => <ProductCard product={item} onPress={() => open(`/(mr)/product/${item.id}` as Href)} />}
+          ItemSeparatorComponent={Separator}
+          contentContainerStyle={[styles.listContent, { paddingHorizontal: gutter, paddingBottom: insets.bottom + BOTTOM_CLEARANCE }]}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+          refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => void onRefresh()} colors={[colors.goldText]} tintColor={colors.goldText} />}
+          ListEmptyComponent={
+            products.length === 0 ? (
+              <View style={styles.empty}>
+                <View style={styles.emptyIcon}>
+                  <Ionicons name="medkit-outline" size={20} color={colors.goldText} />
+                </View>
+                <Text style={styles.emptyTitle}>{loading ? "Loading products…" : "No products downloaded yet"}</Text>
+                <Text style={styles.emptyBody}>Products arrive with today&apos;s route bundle. Connect to the internet and refresh to download them.</Text>
+              </View>
+            ) : (
+              <View style={styles.empty}>
+                <Text style={styles.emptyTitle}>No brands match</Text>
+                <Text style={styles.emptyBody}>Try another therapy, salt, or code.</Text>
+                <Pressable accessibilityRole="button" accessibilityLabel="Clear filters" onPress={clearFilters} style={styles.clearFilters}>
+                  <Text style={styles.clearFiltersText}>Clear filters</Text>
+                </Pressable>
+              </View>
+            )
+          }
+          ListFooterComponent={
+            products.length > 0 ? (
+              <View style={styles.footer}>
+                <Ionicons name="shield-checkmark-outline" size={16} color={colors.goldText} />
+                <Text style={styles.footerText}>{QUALITY_FOOTER}</Text>
+              </View>
+            ) : undefined
+          }
         />
-        {query.length > 0 ? (
-          <Pressable accessibilityRole="button" accessibilityLabel="Clear search" onPress={() => setQuery("")} hitSlop={8} style={styles.clear}>
-            <Ionicons name="close" size={18} color={colors.textMuted} />
-          </Pressable>
-        ) : null}
-      </View>
-
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips} keyboardShouldPersistTaps="handled">
-        {THERAPY_FILTERS.map((filter) => {
-          const active = filter === therapy;
-          return (
-            <Pressable
-              key={filter}
-              accessibilityRole="button"
-              accessibilityState={{ selected: active }}
-              accessibilityLabel={`${filter}, ${counts[filter]}`}
-              onPress={() => setTherapy(filter)}
-              style={[styles.chip, active && styles.chipActive]}
-            >
-              <Text style={[styles.chipText, active && styles.chipTextActive]}>
-                {filter} · {counts[filter]}
-              </Text>
-            </Pressable>
-          );
-        })}
-      </ScrollView>
-
-      {products.length === 0 ? (
-        <View style={styles.empty}>
-          <View style={styles.emptyIcon}>
-            <Ionicons name="medkit-outline" size={20} color={colors.goldText} />
-          </View>
-          <Text style={styles.emptyTitle}>{loading ? "Loading products…" : "No products downloaded yet"}</Text>
-          <Text style={styles.emptyBody}>Products arrive with today&apos;s route bundle. Connect to the internet and refresh to download them.</Text>
-        </View>
-      ) : visible.length === 0 ? (
-        <View style={styles.empty}>
-          <Text style={styles.emptyTitle}>No brands match</Text>
-          <Text style={styles.emptyBody}>Try another therapy, salt, or code.</Text>
-          <Pressable accessibilityRole="button" accessibilityLabel="Clear filters" onPress={clearFilters} style={styles.clearFilters}>
-            <Text style={styles.clearFiltersText}>Clear filters</Text>
-          </Pressable>
-        </View>
-      ) : (
-        <View style={styles.list}>
-          {visible.map((product) => (
-            <ProductCard
-              key={product.id}
-              product={product}
-              onPress={() => router.push(`/(mr)/product/${product.id}` as Href)}
-            />
-          ))}
-        </View>
-      )}
-
-      {products.length > 0 ? (
-        <View style={styles.footer}>
-          <Ionicons name="shield-checkmark-outline" size={16} color={colors.goldText} />
-          <Text style={styles.footerText}>{QUALITY_FOOTER}</Text>
-        </View>
-      ) : null}
-    </PageScreen>
+      </SafeAreaView>
+    </AmbientScreenBackdrop>
   );
 }
 
+const Separator = () => <View style={styles.separator} />;
+
 const styles = StyleSheet.create({
-  countPill: {
-    alignSelf: "flex-start",
-    marginTop: -spacing.xs,
-    borderRadius: radii.pill,
-    backgroundColor: colors.goldBadge,
-    borderWidth: 1,
-    borderColor: colors.goldBorder,
-    paddingHorizontal: spacing.sm,
-    paddingVertical: spacing.xxs,
-  },
-  countText: { ...typography.micro, color: colors.goldText },
-  search: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: spacing.xs,
-    minHeight: touchTarget.comfortable,
-    paddingHorizontal: spacing.sm,
-    borderRadius: radii.lg,
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.borderWarm,
-    ...shadows.card,
-  },
-  searchInput: { flex: 1, minWidth: 0, ...typography.body, color: colors.text, paddingVertical: spacing.xs },
-  clear: { width: touchTarget.min, height: touchTarget.min, alignItems: "center", justifyContent: "center" },
-  chips: { gap: spacing.xs, paddingRight: spacing.sm },
-  chip: {
-    borderRadius: radii.pill,
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.borderWarm,
-    paddingHorizontal: spacing.sm,
-    paddingVertical: spacing.xs,
-  },
-  chipActive: { backgroundColor: colors.charcoal, borderColor: colors.charcoal },
-  chipText: { ...typography.label, color: colors.textSecondary },
-  chipTextActive: { color: colors.goldHighlight },
-  list: { gap: spacing.sm },
+  flex: { flex: 1 },
+  listContent: { paddingTop: spacing.xs, flexGrow: 1 },
+  separator: { height: spacing.sm },
   empty: {
     alignItems: "center",
     gap: spacing.xs,
@@ -198,6 +138,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: spacing.xs,
+    marginTop: spacing.md,
     padding: spacing.sm,
     borderRadius: radii.lg,
     backgroundColor: colors.surfaceTint,

@@ -1,5 +1,4 @@
 import { QueryClient } from "@tanstack/react-query";
-import * as Application from "expo-application";
 import * as Crypto from "expo-crypto";
 import { Platform } from "react-native";
 import { createApiClient } from "../api/client";
@@ -7,11 +6,12 @@ import { createDirectoryEndpoints } from "../api/directory-endpoints";
 import { createEndpoints } from "../api/endpoints";
 import { resolveApiBaseUrl } from "../config/env";
 import { checkAlwaysOnLocationStatus } from "../permissions/location-guard";
+import { appVersion } from "../platform/app-version";
 import { stopAllBackgroundTasks } from "../platform/background-tasks";
 import { expoSecureStore, secureRandomBytes } from "../platform/secure-store";
 import { expoSqliteDriver } from "../platform/sqlite-driver";
 import { createSessionController } from "../session/session-controller";
-import { createSessionStore, SIGNED_OUT_STATE } from "../session/session-store";
+import { createSessionStore, outboxCountsPatch, SIGNED_OUT_STATE } from "../session/session-store";
 import { createSignOutPreservingData, createWipeDeviceSession } from "../session/wipe";
 import { buildConsentRecords } from "../features/directory/add-entity";
 import { DIRECTORY_PREVIEWS_QUERY_KEY, DIRECTORY_QUERY_KEY } from "../features/directory/query-keys";
@@ -102,11 +102,11 @@ export const flusher = new OutboxFlusher({
     ),
   onOutboxCountsChanged: (counts) => {
     if (sessionStore.getState().phase !== "authenticated") return;
-    sessionStore.patch({
-      pendingOutboxCount: counts.pending,
-      failedOutboxCount: counts.failed,
-      failedOutboxCode: counts.failedCode,
-    });
+    sessionStore.patch(outboxCountsPatch(counts));
+  },
+  onSyncActivityChanged: (activity) => {
+    if (sessionStore.getState().phase !== "authenticated") return;
+    sessionStore.patch(activity.running ? { syncRunning: true } : { syncRunning: false, lastSyncStop: activity.stopReason });
   },
 });
 
@@ -156,5 +156,5 @@ export const session = createSessionController({
     return { foreground: status.foregroundGranted, background: status.backgroundGranted };
   },
   newUuid: () => Crypto.randomUUID(),
-  appVersion: Application.nativeApplicationVersion,
+  appVersion,
 });

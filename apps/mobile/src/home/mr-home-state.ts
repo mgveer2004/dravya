@@ -2,8 +2,6 @@ import type { CustomerStatus, RouteDayType } from "@dravya/shared";
 import type { MorningPrefetchPayload, MrKpiSnapshot, RoutePlan, RouteStop } from "../api/read-models";
 import type { PrefetchResult } from "../sync/morning-prefetch";
 import { formatIstTime } from "../utils/ist-date";
-import { computeMetRate } from "./kpi";
-
 export const NEXT_UP_COUNT = 3;
 
 export type RouteStatus = "PLANNED" | "IN_PROGRESS" | "COMPLETED";
@@ -38,11 +36,25 @@ export function visitPill(targetStatus: string, stopStatus: string): VisitPill {
   return "PLANNED";
 }
 
-/** A resolved visit (met, did not meet, or left without submitting). Diverted and end-of-day closes are not "completed". */
+/**
+ * A worked visit: met (Visited) or Did Not Meet. A formal divert, an auto-divert after leaving the doorstep
+ * (LEFT_WITHOUT_SUBMIT) and an end-of-day close were never visited, so they are not "completed".
+ */
 export function visitCountsComplete(targetStatus: string, stopStatus: string): boolean {
-  if (targetStatus === "LEFT_WITHOUT_SUBMIT") return true;
+  if (targetStatus === "LEFT_WITHOUT_SUBMIT") return false;
   const pill = visitPill(targetStatus, stopStatus);
   return pill === "VISITED" || pill === "DID_NOT_MEET";
+}
+
+/** Skipped by the MR (formal divert) or auto-diverted after leaving the doorstep without submitting. */
+export function visitCountsDiverted(targetStatus: string, stopStatus: string): boolean {
+  return targetStatus === "LEFT_WITHOUT_SUBMIT" || visitPill(targetStatus, stopStatus) === "MR_DIVERTED";
+}
+
+/** `0 of 7 stops completed · 1 diverted` (Home hero and Today's Summary); the diverted part only when there is one. */
+export function stopProgressLabel(completed: number, total: number, diverted = 0): string {
+  const base = `${completed} of ${total} stop${total === 1 ? "" : "s"} completed`;
+  return diverted > 0 ? `${base} · ${diverted} diverted` : base;
 }
 
 export type LinkedChemistView = {
@@ -60,7 +72,10 @@ export type StopView = {
   rowId: string;
   stopId: string;
   targetId: string;
+  /** route_plan_stops.sequence. Shared by every row of one stop (two doctors on a gate), so never shown as a number. */
   sequence: number;
+  /** 1-based position in the rendered list: always unique and gap-free (1, 2, 3 …), ad-hoc rows included. */
+  number: number;
   entityName: string;
   entityType: "DOCTOR" | "CHEMIST";
   /** NEW / EXISTING lifecycle badge; chemists only. */
@@ -86,7 +101,10 @@ export type MrHomeState =
       istDate: string;
       areaLabel: string | null;
       totalStops: number;
+      /** Visited or Did Not Meet. Diverted and end-of-day closes never count. */
       completedStops: number;
+      /** Formally diverted or auto-diverted (left the doorstep without submitting). */
+      divertedStops: number;
       /** completedStops / totalStops, 0..1. */
       progress: number;
       doctorCount: number;
@@ -113,7 +131,7 @@ function toVisitRow(
   target: RouteStop["targets"][number],
   details: MorningPrefetchPayload["entity_details"],
   linkedChemists: LinkedChemistView[],
-): StopView {
+): Omit<StopView, "number"> {
   const subjectId = target.doctor_id ?? target.chemist_id;
   const detail = subjectId ? details[subjectId] : undefined;
   const isChemist = target.target_type === "CHEMIST";
@@ -135,10 +153,21 @@ function toVisitRow(
   };
 }
 
-function targetCompleted(plan: RoutePlan, stopId: string, targetId: string): boolean {
+function targetMatches(plan: RoutePlan, stopId: string, targetId: string, test: (targetStatus: string, stopStatus: string) => boolean): boolean {
   const stop = plan.stops.find((candidate) => candidate.id === stopId);
   const target = stop?.targets.find((candidate) => candidate.id === targetId);
-  return Boolean(target && stop && visitCountsComplete(target.status, stop.status));
+  return Boolean(target && stop && test(target.status, stop.status));
+}
+
+/** Counted rows (and their linked chemists) whose target satisfies `test`. */
+function countTargets(plan: RoutePlan, rows: readonly StopView[], test: (targetStatus: string, stopStatus: string) => boolean): number {
+  return rows.reduce(
+    (sum, row) =>
+      sum +
+      (targetMatches(plan, row.stopId, row.targetId, test) ? 1 : 0) +
+      row.linkedChemists.filter((chemist) => targetMatches(plan, row.stopId, chemist.targetId, test)).length,
+    0,
+  );
 }
 
 /**
@@ -148,7 +177,7 @@ function targetCompleted(plan: RoutePlan, stopId: string, targetId: string): boo
  * each has its own GPS pin and audit form. Doctors (N) stays the doctor-row count.
  */
 export function projectRoute(plan: RoutePlan, details: MorningPrefetchPayload["entity_details"]) {
-  const rows: StopView[] = [];
+  const built: Omit<StopView, "number">[] = [];
   let doctorsMet = 0;
   let chemistsMet = 0;
   for (const stop of [...plan.stops].sort((a, b) => a.sequence - b.sequence)) {
@@ -159,10 +188,10 @@ export function projectRoute(plan: RoutePlan, details: MorningPrefetchPayload["e
     const anchors = doctors.length > 0 ? doctors : standalone;
     const extras = doctors.length > 0 ? standalone : [];
     if (anchors.length === 0) {
-      for (const target of linked) rows.push(toVisitRow(stop, target, details, []));
+      for (const target of linked) built.push(toVisitRow(stop, target, details, []));
     } else {
-      anchors.forEach((target, index) => rows.push(toVisitRow(stop, target, details, index === 0 ? linkedViews : [])));
-      for (const target of extras) rows.push(toVisitRow(stop, target, details, []));
+      anchors.forEach((target, index) => built.push(toVisitRow(stop, target, details, index === 0 ? linkedViews : [])));
+      for (const target of extras) built.push(toVisitRow(stop, target, details, []));
     }
     if (stop.origin === "MR_AD_HOC") continue;
     for (const target of stop.targets) {
@@ -172,17 +201,14 @@ export function projectRoute(plan: RoutePlan, details: MorningPrefetchPayload["e
     }
   }
 
+  const rows: StopView[] = built.map((row, index) => ({ ...row, number: index + 1 }));
   const counted = rows.filter((row) => !row.adHoc);
   const linkedChemistCount = counted.reduce((sum, row) => sum + row.linkedChemists.length, 0);
-  const completedRows = counted.filter((row) => targetCompleted(plan, row.stopId, row.targetId)).length;
-  const completedLinked = counted.reduce(
-    (sum, row) => sum + row.linkedChemists.filter((chemist) => targetCompleted(plan, row.stopId, chemist.targetId)).length,
-    0,
-  );
   return {
     rows,
     totalStops: counted.length + linkedChemistCount,
-    completedStops: completedRows + completedLinked,
+    completedStops: countTargets(plan, counted, visitCountsComplete),
+    divertedStops: countTargets(plan, counted, visitCountsDiverted),
     doctorsMet,
     chemistsMet,
     doctorCount: counted.filter((row) => row.entityType === "DOCTOR").length,
@@ -240,6 +266,7 @@ export function resolveMrHomeState({ isBenched, payload, todayIst }: ResolveMrHo
     areaLabel: resolveAreaLabel(payload),
     totalStops: projected.totalStops,
     completedStops: projected.completedStops,
+    divertedStops: projected.divertedStops,
     progress: projected.totalStops === 0 ? 0 : projected.completedStops / projected.totalStops,
     doctorCount: projected.doctorCount,
     chemistCount: projected.chemistCount,
@@ -277,24 +304,19 @@ export function resolvePrefetchStrip(result: PrefetchResult | null, isOnline: bo
 
 export type MrKpiView = {
   todayDone: number | null;
-  todayPlanned: number | null;
   mtdVisits: number | null;
-  /** Whole percent, null when there are no closed visits yet. */
-  metRate: number | null;
   /** True when the numbers come from an older day / month than today. */
   stale: boolean;
 };
 
 /** A cached KPI snapshot from another IST day must not show yesterday's "Today" or last month's MTD as current. */
 export function resolveMrKpi(snapshot: MrKpiSnapshot | null, todayIst: string): MrKpiView {
-  if (!snapshot) return { todayDone: null, todayPlanned: null, mtdVisits: null, metRate: null, stale: false };
+  if (!snapshot) return { todayDone: null, mtdVisits: null, stale: false };
   const sameDay = snapshot.ist_date === todayIst;
   const sameMonth = snapshot.ist_date.slice(0, 7) === todayIst.slice(0, 7);
   return {
-    todayDone: sameDay ? snapshot.today_completed : null,
-    todayPlanned: sameDay ? snapshot.today_planned : null,
-    mtdVisits: sameMonth ? snapshot.mtd_visits : null,
-    metRate: sameMonth ? computeMetRate(snapshot.mtd_visits, snapshot.mtd_did_not_meet) : null,
+    todayDone: sameDay ? snapshot.today_met_visits : null,
+    mtdVisits: sameMonth ? snapshot.month_met_visits : null,
     stale: !sameDay,
   };
 }

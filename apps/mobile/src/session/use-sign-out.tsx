@@ -8,7 +8,7 @@ export function useSignOut() {
   const { state, actions } = useSession();
   const [open, setOpen] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
-  const copy = signOutConfirmCopy(state.pendingOutboxCount);
+  const copy = signOutConfirmCopy(state.pendingOutboxCount, state.pendingGpsCount);
 
   const signOut = async () => {
     setSigningOut(true);

@@ -75,12 +75,11 @@ export function applyTrackerResolutions<T extends MorningPrefetchPayload>(payloa
   return { ...payload, route_plans: routePlans };
 }
 
-/** Met visits recorded on this phone for today's plan, excluding unapproved ad-hoc stops. Matches the KPI `completed` set. */
+/** Met visits recorded on this phone for today's plan, ad-hoc stops included, matching the KPI's MET visit-log count. */
 export function countLocalMetVisits(tracker: TrackerResolutionSource | null, planId: string | null): number {
   if (!tracker || !planId || tracker.routePlanId !== planId) return 0;
   let met = 0;
   for (const stop of tracker.stops) {
-    if (stop.isAdHoc) continue;
     for (const entity of stop.entities) {
       if (entity.outcome && MET.has(entity.outcome)) met += 1;
     }

@@ -281,7 +281,7 @@ describe("serialized execution queue", () => {
     await h.runtime.startRoute(twoStopRoute().routePlan);
     h.clock.advance(30);
     h.location.lowPowerFix = h.clock.fix(north(-2000), { accuracyM: 40 });
-    const pings = [2500, 2400, 2300, 2200, 2100].map((meters) => h.clock.fix(north(-meters)));
+    const pings = [2500, 2300, 2100, 1900, 1700].map((meters) => h.clock.fix(north(-meters)));
 
     await Promise.all([
       h.runtime.handleLocationPing(pings[0]!),
@@ -376,6 +376,24 @@ describe("reboot / relaunch recovery", () => {
     assert.equal(await loadTrackerState(db, USER_ID), null);
     assert.equal(after.location.continuous, null);
     assert.deepEqual(after.location.armHistory, []);
+  });
+});
+
+describe("stationary breadcrumbs on the runtime (offline)", () => {
+  it("10 minutes of 2 s indoor jitter from the 20m task commits one LOCATION_PING row, not 300", async () => {
+    const { routePlan } = twoStopRoute();
+    const h = await createRuntimeHarness({ online: false });
+    await h.runtime.startRoute(routePlan);
+    const desk = north(-1500);
+    const before = countOf(await outboxTypes(h.db), "LOCATION_PING");
+    for (let i = 0; i < 300; i += 1) {
+      h.clock.advance(2);
+      const drift = (i % 5) * 9 - 18;
+      await h.runtime.handleLocationPings([h.clock.fix(north(drift, desk), { accuracyM: 30 + (i % 3) * 10 })]);
+    }
+    await drain();
+    assert.equal(countOf(await outboxTypes(h.db), "LOCATION_PING") - before, 1);
+    assert.equal((await h.runtime.readTracking()).state?.lastFix?.timestampMs, h.clock.fix(desk).timestampMs, "the engine still saw every fix");
   });
 });
 

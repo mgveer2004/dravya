@@ -151,6 +151,12 @@ describe("tracker overlay", () => {
     assert.equal(countLocalMetVisits(live, route.id), 2);
     assert.equal(countLocalMetVisits(live, "00000000-0000-4000-8000-000000000099"), 0);
   });
+
+  it("counts a met ad-hoc visit, because My Performance and the Home KPI both count every MET visit log", () => {
+    const live = tracker([{ entityId: doctor.id, outcome: "ON_SITE" }]);
+    const withAdHoc = { ...live, stops: [...live.stops, { isAdHoc: true, entities: [{ entityId: "ad-hoc-doctor", outcome: "SUBMITTED_VIA_WATERMARK" }] }] };
+    assert.equal(countLocalMetVisits(withAdHoc, route.id), 2);
+  });
 });
 
 describe("mergeMonthVisits", () => {

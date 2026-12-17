@@ -47,11 +47,11 @@ describe("SQLCipher migration v2 (cached_morning_prefetch, cached_home_snapshots
     const db = await temp.driver.open("idempotent.db");
 
     assert.equal(await runMigrations(db), MIGRATIONS.length);
-    await saveSnapshot(db, USER_ID, "MR_KPI", { ist_date: TODAY, today_planned: 5, today_completed: 2, mtd_visits: 40, mtd_did_not_meet: 4 });
+    await saveSnapshot(db, USER_ID, "MR_KPI", { ist_date: TODAY, today_met_visits: 2, month_met_visits: 40 });
 
     assert.equal(await runMigrations(db), MIGRATIONS.length);
     assert.equal(await runMigrations(db), MIGRATIONS.length);
-    assert.equal((await loadSnapshot(db, USER_ID, "MR_KPI"))?.data.mtd_visits, 40);
+    assert.equal((await loadSnapshot(db, USER_ID, "MR_KPI"))?.data.month_met_visits, 40);
   });
 
   it("refuses to open a database written by a newer app", async () => {
@@ -114,6 +114,16 @@ describe("SQLCipher migration v2 (cached_morning_prefetch, cached_home_snapshots
     assert.equal(await loadSnapshot(db, USER_ID, "MR_KPI"), null);
   });
 
+  it("discards an MR_KPI snapshot cached from route-target counts, so a stale Month Visits never resurfaces", async () => {
+    const temp = createTempSqliteDriver();
+    cleanups.push(temp.cleanup);
+    const db = await temp.driver.open("legacy-kpi.db");
+    await runMigrations(db);
+    const legacy = JSON.stringify({ ist_date: TODAY, today_planned: 5, today_completed: 0, mtd_visits: 0, mtd_did_not_meet: 0 });
+    await db.runAsync("INSERT INTO cached_home_snapshots (user_id, snapshot_type, fetched_at, payload_json) VALUES (?, 'MR_KPI', ?, ?)", [USER_ID, "t", legacy]);
+    assert.equal(await loadSnapshot(db, USER_ID, "MR_KPI"), null);
+  });
+
   it("destroying the database removes the cache with the file (nothing survives a wipe)", async () => {
     const temp = createTempSqliteDriver();
     cleanups.push(temp.cleanup);
@@ -122,7 +132,7 @@ describe("SQLCipher migration v2 (cached_morning_prefetch, cached_home_snapshots
 
     const db = await database.get();
     assert.equal(await getUserVersion(db), MIGRATIONS.length);
-    await saveSnapshot(db, USER_ID, "MR_KPI", { ist_date: TODAY, today_planned: 1, today_completed: 1, mtd_visits: 1, mtd_did_not_meet: 0 });
+    await saveSnapshot(db, USER_ID, "MR_KPI", { ist_date: TODAY, today_met_visits: 1, month_met_visits: 1 });
     assert.ok(temp.fileExists(DATABASE_NAME));
 
     await database.destroy();

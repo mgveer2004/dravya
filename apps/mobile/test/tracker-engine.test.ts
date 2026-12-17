@@ -279,9 +279,9 @@ describe("coarse cell-tower guard", () => {
     sim.ping(north(90), { accuracyM: 15 });
     assert.equal(sim.state.stops[0]?.status, "ARRIVED");
 
-    assert.deepEqual(typesOf(sim.ping(north(5), { accuracyM: 350 })), ["LOCATION_PING"]);
+    assert.deepEqual(typesOf(sim.ping(north(5), { accuracyM: 350 })), [], "a coarse re-read of the same spot is not a new breadcrumb");
     assert.equal(sim.state.pins[sim.pinIdOf(doctor.id)]?.dwellStartedAt, null);
-    assert.deepEqual(typesOf(sim.ping(north(5), { accuracyM: 100 })), ["LOCATION_PING", "DWELL_STARTED"], "exactly 100m still counts");
+    assert.deepEqual(typesOf(sim.ping(north(5), { accuracyM: 100 })), ["DWELL_STARTED"], "exactly 100m still counts");
   });
 });
 

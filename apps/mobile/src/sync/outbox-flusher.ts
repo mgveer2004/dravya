@@ -13,6 +13,7 @@ import {
   routePlansAwaitingStart,
   toSyncItem,
   type OutboxClock,
+  type OutboxCounts,
 } from "../storage/outbox";
 import type { EntityFlushResult } from "./entity-flusher";
 import { ensureRouteStartQueued, prepareRouteStartFlush, readActiveRouteStart } from "./route-start-recovery";
@@ -36,8 +37,12 @@ export type OutboxFlusherDeps = {
   newUuid?: () => string;
   onPendingCountChanged?: (pending: number) => void;
   /** Pending and rejected counts together, so a VALIDATION_FAILED row can leave the "Synced" pill. */
-  onOutboxCountsChanged?: (counts: { pending: number; failed: number; failedCode: string | null }) => void;
+  onOutboxCountsChanged?: (counts: OutboxCounts) => void;
+  /** `running` is true only while a flush is in progress; `stopReason` is how the finished one ended. */
+  onSyncActivityChanged?: (activity: SyncActivity) => void;
 };
+
+export type SyncActivity = { running: true } | { running: false; stopReason: FlushStopReason };
 
 /**
  * Drains local_outbox_queue to POST /api/sync/batch in priority order (1 → 4, oldest first), at most
@@ -54,9 +59,21 @@ export class OutboxFlusher {
   }
 
   flushNow(): Promise<FlushResult> {
-    this.running ??= this.flush().finally(() => {
-      this.running = null;
-    });
+    if (!this.running) {
+      this.deps.onSyncActivityChanged?.({ running: true });
+      this.running = this.flush().then(
+        (result) => {
+          this.running = null;
+          this.deps.onSyncActivityChanged?.({ running: false, stopReason: result.stopReason });
+          return result;
+        },
+        (err: unknown) => {
+          this.running = null;
+          this.deps.onSyncActivityChanged?.({ running: false, stopReason: "SERVER" });
+          throw err;
+        },
+      );
+    }
     return this.running;
   }
 

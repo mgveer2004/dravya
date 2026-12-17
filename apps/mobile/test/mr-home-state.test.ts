@@ -183,16 +183,15 @@ describe("resolvePrefetchStrip", () => {
 });
 
 describe("resolveMrKpi", () => {
-  const snapshot = { ist_date: TODAY, today_planned: 8, today_completed: 3, mtd_visits: 90, mtd_did_not_meet: 10 };
+  const snapshot = { ist_date: TODAY, today_met_visits: 3, month_met_visits: 90 };
 
-  it("shows today's numbers and the MTD met rate", () => {
-    assert.deepEqual(resolveMrKpi(snapshot, TODAY), { todayDone: 3, todayPlanned: 8, mtdVisits: 90, metRate: 90, stale: false });
+  it("shows today's and this month's met visits", () => {
+    assert.deepEqual(resolveMrKpi(snapshot, TODAY), { todayDone: 3, mtdVisits: 90, stale: false });
   });
 
   it("never shows yesterday's 'Today' as current, but keeps this month's MTD", () => {
     const view = resolveMrKpi({ ...snapshot, ist_date: "2026-12-06" }, TODAY);
     assert.equal(view.todayDone, null);
-    assert.equal(view.todayPlanned, null);
     assert.equal(view.mtdVisits, 90);
     assert.equal(view.stale, true);
   });
@@ -200,12 +199,7 @@ describe("resolveMrKpi", () => {
   it("drops last month's MTD and handles no snapshot", () => {
     const view = resolveMrKpi({ ...snapshot, ist_date: "2026-11-30" }, TODAY);
     assert.equal(view.mtdVisits, null);
-    assert.equal(view.metRate, null);
-    assert.deepEqual(resolveMrKpi(null, TODAY), { todayDone: null, todayPlanned: null, mtdVisits: null, metRate: null, stale: false });
-  });
-
-  it("a met rate needs closed visits", () => {
-    assert.equal(resolveMrKpi({ ...snapshot, mtd_visits: 0, mtd_did_not_meet: 0 }, TODAY).metRate, null);
+    assert.deepEqual(resolveMrKpi(null, TODAY), { todayDone: null, mtdVisits: null, stale: false });
   });
 });
 

@@ -213,13 +213,15 @@ export const MorningPrefetchPayloadSchema = z.object({
 });
 export type MorningPrefetchPayload = z.output<typeof MorningPrefetchPayloadSchema>;
 
-/** MR_KPI snapshot: already reduced to what the three KPI cards show. */
+/**
+ * MR_KPI snapshot: MET doctor + chemist visit logs from GET /api/me/performance, so Home's Month Visits is the same
+ * number My Performance shows. Snapshots cached under the older route-target field names fail this schema and are
+ * discarded instead of resurfacing a stale count.
+ */
 export const MrKpiSnapshotSchema = z.object({
   ist_date: z.iso.date(),
-  today_planned: z.number().int().nonnegative(),
-  today_completed: z.number().int().nonnegative(),
-  mtd_visits: z.number().int().nonnegative(),
-  mtd_did_not_meet: z.number().int().nonnegative(),
+  today_met_visits: z.number().int().nonnegative(),
+  month_met_visits: z.number().int().nonnegative(),
 });
 export type MrKpiSnapshot = z.output<typeof MrKpiSnapshotSchema>;
 

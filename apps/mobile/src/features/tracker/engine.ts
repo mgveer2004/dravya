@@ -1,6 +1,7 @@
 import { EOD_NOTE_MAX_LENGTH, EOD_NOTE_MIN_LENGTH, type DevicePlatform } from "@dravya/shared";
 import type { RoutePlan } from "../../api/read-models";
 import { advanceTrackerClock, createTrackerClock, elapsedBetween, isValidTick } from "./clock";
+import { shouldRecordBreadcrumb } from "./breadcrumbs";
 import { arrivalRadiusM, MAX_COARSE_ACCURACY_M, watermarkExpiryM, type TrackerConfig } from "./config";
 import { distanceToPinM, isValidFix } from "./geo";
 import { buildAdHocStop, buildTrackerStops } from "./route-stops";
@@ -325,6 +326,7 @@ export function startRoute(routePlan: RoutePlan, nowMs: number, monotonicMs: num
     activeStopId: null,
     pins: {},
     lastFix: null,
+    lastBreadcrumb: null,
     eodNote: null,
   };
   const events: TrackerEvent[] = [];
@@ -335,7 +337,8 @@ export function startRoute(routePlan: RoutePlan, nowMs: number, monotonicMs: num
 /**
  * One GPS fix. A mocked or malformed fix never unlocks, watermarks, or moves alert clocks. A mocked-but-valid fix only
  * sets `mockedSeen` on active pins so VISIT_SUBMISSION can flag gpsMocked silently. Timers run first against the last
- * known position (that is where the MR was while the time passed), then the new fix is applied.
+ * known position (that is where the MR was while the time passed), then the new fix is applied. Every fix drives the
+ * engine, but LOCATION_PING is emitted only when shouldRecordBreadcrumb accepts it.
  */
 export function processLocationPing(state: TrackerState, ping: LocationPing, config: TrackerConfig): TrackerStep {
   if (state.status !== "TRACKING" || !isValidFix(ping)) return unchanged(state);
@@ -352,15 +355,17 @@ export function processLocationPing(state: TrackerState, ping: LocationPing, con
   }
   const next = clone(state);
   const now = advanceTrackerClock(next.clock, ping);
-  const events: TrackerEvent[] = [
-    {
+  const events: TrackerEvent[] = [];
+  if (shouldRecordBreadcrumb(next.lastBreadcrumb, ping)) {
+    next.lastBreadcrumb = { lat: ping.lat, lng: ping.lng, accuracyM: ping.accuracyM, timestampMs: ping.timestampMs };
+    events.push({
       type: "LOCATION_PING",
       atMs: ping.timestampMs,
       routePlanId: next.routePlanId,
       platform: next.platform,
       fix: { lat: ping.lat, lng: ping.lng, accuracyM: ping.accuracyM },
-    },
-  ];
+    });
+  }
   runTimers(next, now, config, events);
   applyFix(next, ping, now, config, events);
   return { nextState: next, events };

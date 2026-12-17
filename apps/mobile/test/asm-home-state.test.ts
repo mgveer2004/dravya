@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { BellCard } from "../src/api/read-models";
 import { buildAsmHome, JOINT_VISIT_WINDOW_MINUTES, resolveBellCards } from "../src/home/asm-home-state";
-import { buildMrKpiSnapshot, toBellCard } from "../src/sync/home-data";
-import { asmSource, TODAY, uuid } from "./support/home-fixtures";
+import { toBellCard } from "../src/sync/home-data";
+import { asmSource, uuid } from "./support/home-fixtures";
 
 const NOW = new Date("2026-12-07T05:00:00.000Z"); // 10:30 AM IST
 
@@ -169,29 +169,6 @@ describe("buildAsmHome: team KPIs", () => {
 });
 
 describe("home-data builders", () => {
-  it("buildMrKpiSnapshot reduces the shared summary to the three KPI cards", () => {
-    const snapshot = buildMrKpiSnapshot(
-      {
-        from: "2026-12-01",
-        to: TODAY,
-        mr: null,
-        mr_count: 1,
-        totals: { planned: 40, completed: 31, did_not_meet: 4 },
-        days: [
-          { date: "2026-12-06", planned: 5, completed: 5, did_not_meet: 0 },
-          { date: TODAY, planned: 8, completed: 3, did_not_meet: 1 },
-        ],
-      } as never,
-      TODAY,
-    );
-    assert.deepEqual(snapshot, { ist_date: TODAY, today_planned: 8, today_completed: 3, mtd_visits: 31, mtd_did_not_meet: 4 });
-  });
-
-  it("buildMrKpiSnapshot reports 0 / 0 for today when the API returns no row for today", () => {
-    const snapshot = buildMrKpiSnapshot({ totals: { planned: 0, completed: 0, did_not_meet: 0 }, days: [] } as never, TODAY);
-    assert.equal(snapshot.today_planned, 0);
-    assert.equal(snapshot.today_completed, 0);
-  });
   it("toBellCard drops the ASM's GPS proof and coaching notes before anything is cached", () => {
     const projected = toBellCard(
       {

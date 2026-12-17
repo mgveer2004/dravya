@@ -4,6 +4,7 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { CatalogView } from "../src/features/products/catalog";
 import {
+  PRODUCTS_TITLE,
   QUALITY_FOOTER,
   activeBrandLabel,
   catalogProductName,
@@ -215,5 +216,19 @@ describe("products catalog search and therapy filters", () => {
     assert.equal(detail.includes("specialtyPitches"), true);
     assert.equal(visual.includes('resizeMode="contain"'), true);
     assert.equal(route.includes("ProductDetailScreen"), true);
+  });
+
+  it("pins the Products title beside the active brand count, above the scrolling list", () => {
+    const header = readFileSync(`${root}/features/products/products-header.tsx`, "utf8");
+    const list = readFileSync(`${root}/features/products/products-screen.tsx`, "utf8");
+    assert.equal(PRODUCTS_TITLE, "Products");
+    const titleRow = header.slice(header.indexOf("styles.titleRow"), header.indexOf("styles.search}"));
+    assert.equal(titleRow.includes("{PRODUCTS_TITLE}"), true);
+    assert.equal(titleRow.includes('accessibilityRole="header"'), true);
+    assert.equal(titleRow.includes("activeBrandLabel(productCount)"), true);
+    // The header renders before (outside) the FlatList, so scrolling or focusing search never moves it off-screen.
+    assert.ok(list.indexOf("<ProductsHeader") >= 0 && list.indexOf("<ProductsHeader") < list.indexOf("<FlatList"));
+    assert.equal(list.includes("PageScreen"), false);
+    assert.equal(list.includes('edges={["top", "left", "right"]}'), true);
   });
 });

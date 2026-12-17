@@ -3,6 +3,7 @@ import { useMemo, useState } from "react";
 import { Alert, Linking, RefreshControl, ScrollView, StyleSheet, useWindowDimensions, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { GoldenHeaderBand } from "../../../components/golden-header-band";
+import { StatusBarScrim } from "../../../components/status-bar-scrim";
 import { useToast } from "../../../components/toast";
 import { resolveAreaPills } from "../../../features/home/area-pills";
 import { GreetingRow } from "../../../features/home/greeting-row";
@@ -21,11 +22,13 @@ import { useStartNavigation } from "../../../features/tracker/use-start-navigati
 import { useTrackerView } from "../../../features/tracker/use-tracker-snapshot";
 import { routeTrackingStatus } from "../../../features/tracker/view-models";
 import { UpcomingButton } from "../../../features/home/upcoming-button";
+import { useHeaderSync } from "../../../features/home/use-header-sync";
 import { useRefreshNow } from "../../../features/home/use-refresh-now";
+import { useGuardedNavigate } from "../../../hooks/use-guarded-navigate";
 import { firstName } from "../../../home/territory-label";
 import { mergeMonthVisits } from "../../../home/live-progress";
 import { resolveMrKpi, type RouteStatus } from "../../../home/mr-home-state";
-import { useIsOnline, useMrKpi, useUnreadCount } from "../../../home/use-home-data";
+import { useMrKpi, useUnreadCount } from "../../../home/use-home-data";
 import { useMrHome } from "../../../home/use-mr-home";
 import { ensureAlwaysOnLocation, getAlwaysOnLocationBlocker, type AlwaysOnLocationBlocker } from "../../../permissions/location-guard";
 import { useSession } from "../../../session/session-context";
@@ -42,12 +45,14 @@ const BLOCKER_COPY: Record<AlwaysOnLocationBlocker, string> = {
 
 export default function MrHome() {
   const router = useRouter();
+  const open = useGuardedNavigate();
   const toast = useToast();
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const { state } = useSession();
   const { home, prefetch, routePayload, localMetToday } = useMrHome();
-  const isOnline = useIsOnline();
+  const sync = useHeaderSync();
+  const isOnline = sync.isOnline;
   const kpi = useMrKpi();
   const unread = useUnreadCount();
   const { refreshNow, refreshing } = useRefreshNow();
@@ -152,21 +157,21 @@ export default function MrHome() {
         style={styles.safe}
         contentContainerStyle={styles.content}
         showsVerticalScrollIndicator={false}
-        refreshControl={<RefreshControl refreshing={pullRefreshing} onRefresh={() => void onPullRefresh()} colors={[colors.goldText]} tintColor={colors.goldText} />}
+        refreshControl={
+          <RefreshControl
+            refreshing={pullRefreshing}
+            onRefresh={() => void onPullRefresh()}
+            colors={[colors.goldText]}
+            tintColor={colors.goldText}
+            progressViewOffset={insets.top}
+          />
+        }
     >
         <View style={[styles.top, { paddingTop: insets.top + spacing.xxs, paddingHorizontal: gutter }]}>
           {/* Luminous champagne glow: from the top edge down ~72% of the viewport, dissolving into the porcelain canvas. */}
           <GoldenHeaderBand />
 
-          <HomeTopBar
-            pending={pending}
-            failed={state.failedOutboxCount}
-            failedCode={state.failedOutboxCode}
-            isOnline={isOnline}
-            unread={unread}
-            refreshing={refreshing}
-            onRefreshNow={() => void refreshNow({ isOnline, pending })}
-          />
+          <HomeTopBar sync={sync} unread={unread} refreshing={refreshing} onRefreshNow={() => void refreshNow({ isOnline, pending })} />
 
           <GreetingRow greeting={getIstGreeting()} name={firstName(state.authUser?.full_name)} areas={areas} />
 
@@ -180,7 +185,7 @@ export default function MrHome() {
             onPress={() => (hero.kind === "ACTIVE" ? void onHeroPress(hero.status) : undefined)}
             onDownload={() => void download()}
           />
-          {home.kind !== "BENCHED" ? <UpcomingButton onPress={() => router.push("/(mr)/schedule")} /> : null}
+          {home.kind !== "BENCHED" ? <UpcomingButton onPress={() => open("/(mr)/schedule")} /> : null}
         </View>
 
         <MetricCards metrics={metrics} monthVisits={monthVisits} />
@@ -189,12 +194,13 @@ export default function MrHome() {
         <QuickActions
           planner={resolvePlannerSubtitle(todayReminder)}
           eodPending={home.kind === "ROUTE" && home.status !== "COMPLETED"}
-          onActivityLogs={() => router.push("/(mr)/activity-logs")}
-          onPlanner={() => router.push("/(mr)/planner")}
-          onPerformance={() => router.push("/(mr)/performance")}
-          onEodReports={() => router.push("/(mr)/eod-reports")}
+          onActivityLogs={() => open("/(mr)/activity-logs")}
+          onPlanner={() => open("/(mr)/planner")}
+          onPerformance={() => open("/(mr)/performance")}
+          onEodReports={() => open("/(mr)/eod-reports")}
         />
       </ScrollView>
+      <StatusBarScrim />
       <LocationRequiredModal visible={navigation.locationRequired} onCancel={navigation.dismissLocationRequired} />
     </View>
   );

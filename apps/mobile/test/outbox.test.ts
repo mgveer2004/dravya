@@ -140,6 +140,18 @@ describe("outbox priority ordering and batch cap", () => {
     assert.equal((await peekOutboxBatch(db, 100, now)).length, 0, "the retry is not due yet");
   });
 
+  it("counts background GPS rows separately from business records", async () => {
+    const db = await freshDb();
+    const clock = { newUuid, now: tickingClock() };
+    await enqueueOutboxItem(db, outboxFixture(1), clock);
+    await enqueueOutboxItem(db, outboxFixture(2), clock);
+    for (let i = 0; i < 5; i += 1) await enqueueOutboxItem(db, outboxFixture(4), clock);
+    const counts = await getOutboxCounts(db);
+    assert.equal(counts.pending, 7);
+    assert.equal(counts.pendingGps, 5);
+    assert.equal(counts.failed, 0);
+  });
+
   it("recovers rows left IN_FLIGHT by a crash", async () => {
     const db = await freshDb();
     const id = await enqueueOutboxItem(db, outboxFixture(4), { newUuid });
@@ -189,6 +201,67 @@ describe("OutboxFlusher", () => {
     assert.deepEqual(priorities, [...priorities].sort((x, y) => x - y), "global priority order across batches");
     assert.equal(await getPendingOutboxCount(db), 0);
     assert.deepEqual(counts, [0]);
+  });
+
+  it("offline: 50 GPS pings queued before a visit — on reconnect the visit is sent first, pings after in time order", async () => {
+    const db = await freshDb();
+    const clock = { newUuid, now: tickingClock() };
+    const pingTimes: string[] = [];
+    for (let i = 0; i < 50; i += 1) {
+      const at = new Date(Date.parse("2026-12-07T05:00:00.000Z") + i * 60_000).toISOString();
+      pingTimes.push(at);
+      await enqueueOutboxItem(db, outboxFixture(4, at), clock);
+    }
+    const visit = await enqueueOutboxItem(db, outboxFixture(1, "2026-12-07T06:00:00.000Z"), clock);
+
+    let online = false;
+    const batches: SyncItem[][] = [];
+    const flusher = new OutboxFlusher({
+      getDb: async () => db,
+      postBatch: async (items) => {
+        if (!online) throw new NetworkError(false);
+        batches.push(items);
+        return { results: items.map((i) => ({ client_uuid: i.client_uuid, status: "ACCEPTED" as const })) };
+      },
+    });
+    assert.equal((await flusher.flushNow()).stopReason, "NETWORK");
+    online = true;
+    assert.equal((await flusher.flushNow()).stopReason, "DRAINED");
+
+    const sent = batches.flat();
+    assert.equal(sent[0]?.client_uuid, visit, "the visit leads the first POST");
+    assert.equal(sent[0]?.event_type, "VISIT_SUBMISSION");
+    assert.deepEqual(sent.slice(1).map((i) => i.event_type), Array(50).fill("LOCATION_PING"));
+    assert.deepEqual(sent.slice(1).map((i) => i.occurred_at), pingTimes);
+  });
+
+  it("business records fill whole batches ahead of a GPS backlog, oldest first within each group", async () => {
+    const db = await freshDb();
+    const clock = { newUuid, now: tickingClock() };
+    const business: string[] = [];
+    for (let i = 0; i < 260; i += 1) {
+      await enqueueOutboxItem(db, outboxFixture(4), clock);
+      if (i % 2 === 0) business.push(await enqueueOutboxItem(db, outboxFixture(i % 4 === 0 ? 1 : 2), clock));
+    }
+    const batches: SyncItem[][] = [];
+    const flusher = new OutboxFlusher({
+      getDb: async () => db,
+      postBatch: async (items) => {
+        batches.push(items);
+        return { results: items.map((i) => ({ client_uuid: i.client_uuid, status: "ACCEPTED" as const })) };
+      },
+    });
+    assert.equal((await flusher.flushNow()).stopReason, "DRAINED");
+
+    const sent = batches.flat();
+    const firstGps = sent.findIndex((i) => i.event_type === "LOCATION_PING");
+    assert.equal(firstGps, business.length, "every business record goes before the first GPS ping");
+    assert.ok(batches[0]!.every((i) => i.event_type !== "LOCATION_PING"), "the first batch is business only");
+    const visits = sent.filter((i) => i.event_type === "VISIT_SUBMISSION").map((i) => i.client_uuid);
+    const diverts = sent.filter((i) => i.event_type === "MR_DIVERTED").map((i) => i.client_uuid);
+    assert.deepEqual(visits, business.filter((_, n) => n % 2 === 0), "visits keep their queue order");
+    assert.deepEqual(diverts, business.filter((_, n) => n % 2 === 1), "diverts keep their queue order");
+    assert.equal(sent.length, 260 + business.length);
   });
 
   it("leaves rows PENDING on a network failure and shares one flush between concurrent callers", async () => {

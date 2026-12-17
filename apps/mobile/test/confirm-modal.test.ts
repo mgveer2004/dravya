@@ -31,6 +31,18 @@ describe("Dravya confirmation modal", () => {
     assert.equal(signOutConfirmCopy(0).message, "All Dravya data on this phone will be removed.");
   });
 
+  it("names GPS points separately so route breadcrumbs never read as unsynced visits", () => {
+    assert.equal(
+      signOutConfirmCopy(1418, 1406).message,
+      "12 records have not synced yet. 1406 GPS points are also waiting. Dravya will try to send them first; anything still unsent will be permanently deleted from this phone.",
+    );
+    assert.equal(
+      signOutConfirmCopy(3, 3).message,
+      "3 GPS points have not synced yet. Dravya will try to send them first; anything still unsent will be permanently deleted from this phone.",
+    );
+    assert.match(signOutConfirmCopy(2, 1).message, /^1 record has not synced yet\. 1 GPS point is also waiting\./);
+  });
+
   it("uses the themed modal for delete reminder and sign out", () => {
     const modal = readFileSync(join(src, "components", "confirm-modal.tsx"), "utf8");
     const planner = readFileSync(join(src, "features", "planner", "planner-screen.tsx"), "utf8");

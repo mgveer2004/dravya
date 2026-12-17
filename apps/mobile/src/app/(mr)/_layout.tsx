@@ -15,7 +15,9 @@ export default function MrLayout() {
   useMorningPrefetchAutoRun(true);
 
   return (
-    <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.background } }}>
+    // Android's default transition cross-fades both screens (alpha 0 -> 1), so the outgoing page shows through the
+    // incoming one. A slide keeps every frame fully opaque.
+    <Stack screenOptions={{ headerShown: false, animation: "slide_from_right", contentStyle: { backgroundColor: colors.background } }}>
       {/* An edge swipe would fight map panning; the top-bar Back (or Android back) leaves while tracking keeps running. */}
       <Stack.Screen name="live-route" options={{ gestureEnabled: false }} />
     </Stack>

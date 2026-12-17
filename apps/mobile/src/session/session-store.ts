@@ -1,4 +1,6 @@
 import type { MeBootstrapResponse, SafeUser } from "@dravya/shared";
+import type { OutboxCounts } from "../storage/outbox";
+import type { FlushStopReason } from "../sync/outbox-flusher";
 import type { GateState, LocationGrant } from "./onboarding-gate";
 
 /** Message shown on the login screen after the app signed the user out on its own. */
@@ -15,11 +17,18 @@ export type SessionState = {
   location: LocationGrant | null;
   blockedWebRole: boolean;
   banner: LoginBanner | null;
+  /** Every unsent outbox row, GPS telemetry included. */
   pendingOutboxCount: number;
+  /** The LOCATION_PING / LOCATION_HEARTBEAT share of pendingOutboxCount. */
+  pendingGpsCount: number;
   /** Rows the server rejected for good (VALIDATION_FAILED and other non-retryable codes). These are not "pending". */
   failedOutboxCount: number;
   /** `last_error` of the newest failed row, so the sync pill can name VALIDATION_FAILED instead of saying Synced. */
   failedOutboxCode: string | null;
+  /** A sync request is in flight right now. */
+  syncRunning: boolean;
+  /** How the most recent finished sync attempt ended; null before the first one. */
+  lastSyncStop: FlushStopReason | null;
 };
 
 export const INITIAL_SESSION_STATE: SessionState = {
@@ -33,11 +42,24 @@ export const INITIAL_SESSION_STATE: SessionState = {
   blockedWebRole: false,
   banner: null,
   pendingOutboxCount: 0,
+  pendingGpsCount: 0,
   failedOutboxCount: 0,
   failedOutboxCode: null,
+  syncRunning: false,
+  lastSyncStop: null,
 };
 
 export const SIGNED_OUT_STATE: SessionState = { ...INITIAL_SESSION_STATE, phase: "unauthenticated" };
+
+/** The session fields that mirror local_outbox_queue. */
+export function outboxCountsPatch(counts: OutboxCounts): Pick<SessionState, "pendingOutboxCount" | "pendingGpsCount" | "failedOutboxCount" | "failedOutboxCode"> {
+  return {
+    pendingOutboxCount: counts.pending,
+    pendingGpsCount: counts.pendingGps,
+    failedOutboxCount: counts.failed,
+    failedOutboxCode: counts.failedCode,
+  };
+}
 
 type Listener = () => void;
 

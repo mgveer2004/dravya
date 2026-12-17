@@ -8,7 +8,7 @@ import type { SecureVault } from "../storage/secure-vault";
 import type { OutboxFlusher } from "../sync/outbox-flusher";
 import { DPDP_EMPLOYEE_NOTICE_VERSION, isDpdpNoticeAccepted } from "./dpdp-notice";
 import { WEB_ONLY_ROLES, type LocationGrant } from "./onboarding-gate";
-import { SIGNED_OUT_STATE, type LoginBanner, type SessionStore } from "./session-store";
+import { outboxCountsPatch, SIGNED_OUT_STATE, type LoginBanner, type SessionStore } from "./session-store";
 import type { WipeDeviceSession } from "./wipe";
 
 export type SessionControllerDeps = {
@@ -61,9 +61,7 @@ export function createSessionController(deps: SessionControllerDeps) {
     return {
       dpdpAccepted: isDpdpNoticeAccepted(dpdp, userId),
       batteryGuideCompleted: battery === true,
-      pendingOutboxCount: outbox.pending,
-      failedOutboxCount: outbox.failed,
-      failedOutboxCode: outbox.failedCode,
+      ...outboxCountsPatch(outbox),
     };
   };
 
@@ -242,8 +240,7 @@ export function createSessionController(deps: SessionControllerDeps) {
     async refreshPendingCount(): Promise<void> {
       if (store.getState().phase !== "authenticated") return;
       try {
-        const outbox = await getOutboxCounts(await database.get());
-        store.patch({ pendingOutboxCount: outbox.pending, failedOutboxCount: outbox.failed, failedOutboxCode: outbox.failedCode });
+        store.patch(outboxCountsPatch(await getOutboxCounts(await database.get())));
       } catch {
         // Database unavailable (wiped); the next hydrate resets the count.
       }
@@ -266,8 +263,7 @@ export function createSessionController(deps: SessionControllerDeps) {
         },
         { newUuid: deps.newUuid, now },
       );
-      const outbox = await getOutboxCounts(db);
-      store.patch({ pendingOutboxCount: outbox.pending, failedOutboxCount: outbox.failed, failedOutboxCode: outbox.failedCode });
+      store.patch(outboxCountsPatch(await getOutboxCounts(db)));
       void deps.flusher.flushNow().catch(() => undefined);
       return true;
     },
@@ -282,8 +278,7 @@ export function createSessionController(deps: SessionControllerDeps) {
       for (const payload of records) {
         await enqueueOutboxItem(db, { event_type: "CONSENT_RECORD", occurred_at: now().toISOString(), payload }, { newUuid: deps.newUuid, now });
       }
-      const outbox = await getOutboxCounts(db);
-      store.patch({ pendingOutboxCount: outbox.pending, failedOutboxCount: outbox.failed, failedOutboxCode: outbox.failedCode });
+      store.patch(outboxCountsPatch(await getOutboxCounts(db)));
       void deps.flusher.flushNow().catch(() => undefined);
       return true;
     },

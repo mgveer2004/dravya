@@ -23,6 +23,8 @@ export type CatalogView = {
 export const THERAPY_FILTERS = ["All", "Respiratory", "Pediatrics", "Gynaecology", "Gastro"] as const;
 export type TherapyFilter = (typeof THERAPY_FILTERS)[number];
 
+export const PRODUCTS_TITLE = "Products";
+
 export const QUALITY_FOOTER = "Manufactured by ISO 9001:2015 & government-approved quality facilities";
 
 export type DosageKind = "respules" | "tablets" | "syrup" | "drops" | "vials" | "suspension" | "other";

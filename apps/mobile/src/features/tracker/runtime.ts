@@ -517,9 +517,13 @@ export class TrackerRuntime {
   }
 
   private async afterTransition(ctx: Context, events: readonly TrackerEvent[], forceGeofences: boolean): Promise<void> {
-    await this.syncGeofences(ctx.state, ctx.config, forceGeofences);
-    if (ctx.state?.status === "TRACKING") this.ensureHeartbeatTimer(ctx.config);
-    else this.stopHeartbeatTimer();
+    if (ctx.state?.status === "TRACKING") {
+      await this.syncGeofences(ctx.state, ctx.config, forceGeofences);
+      this.ensureHeartbeatTimer(ctx.config);
+    } else {
+      // Every breadcrumb writer (20m location task, geofences, both heartbeats) stops the moment the route closes.
+      await this.stopHardware();
+    }
     this.publish(ctx.state, ctx.config, events);
     if (events.some((event) => FLUSH_ON.has(event.type))) void this.flushIfOnline();
   }

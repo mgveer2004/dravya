@@ -1,4 +1,4 @@
-import type { JointVisitCard, MrSummaryResponse, TeamSummaryResponse } from "@dravya/shared";
+import type { JointVisitCard, MrPerformanceResponse, TeamSummaryResponse } from "@dravya/shared";
 import type { Endpoints } from "../api/endpoints";
 import { AccountSuspendedError, SessionExpiredError } from "../api/errors";
 import type {
@@ -30,7 +30,7 @@ export type Loaded<T> = {
 
 type HomeDataEndpoints = Pick<
   Endpoints,
-  | "getMrSummary"
+  | "getMyPerformance"
   | "getTeamSummary"
   | "getRoutes"
   | "getApprovals"
@@ -51,15 +51,17 @@ export type HomeDataDeps = {
 /* Pure builders (unit-tested): server responses -> encrypted snapshot payloads */
 /* -------------------------------------------------------------------------- */
 
-export function buildMrKpiSnapshot(summary: MrSummaryResponse, istDate: string): MrKpiSnapshot {
-  const today = summary.days.find((day) => day.date === istDate);
-  return {
-    ist_date: istDate,
-    today_planned: today?.planned ?? 0,
-    today_completed: today?.completed ?? 0,
-    mtd_visits: summary.totals.completed,
-    mtd_did_not_meet: summary.totals.did_not_meet,
-  };
+/** Doctors Met + Chemists Met: every MET visit log in the period, planned or ad-hoc. */
+export function metVisitCount(performance: MrPerformanceResponse): number {
+  return performance.metrics.doctorsMet + performance.metrics.chemistsMet;
+}
+
+/**
+ * Same source as My Performance. Route-target counts (GET /api/reports/mr-summary) skip ad-hoc visits and lose any
+ * visit whose route target no longer exists, so Home could read 0 while Performance showed 5.
+ */
+export function buildMrKpiSnapshot(month: MrPerformanceResponse, today: MrPerformanceResponse, istDate: string): MrKpiSnapshot {
+  return { ist_date: istDate, today_met_visits: metVisitCount(today), month_met_visits: metVisitCount(month) };
 }
 
 /** Drops the ASM GPS proof, pins and private coaching note: only what the bell card UI needs is ever persisted. */
@@ -188,8 +190,12 @@ export function createHomeData(deps: HomeDataDeps) {
     loadMrKpi: (userId: string) =>
       loadWithCache(userId, "MR_KPI", async () => {
         const today = getCurrentIstDateString(now());
-        const summary = await deps.endpoints.getMrSummary({ from: getIstMonthStartString(now()), to: today });
-        return buildMrKpiSnapshot(summary, today);
+        const month = today.slice(0, 7);
+        const [monthly, daily] = await Promise.all([
+          deps.endpoints.getMyPerformance({ period: "month", month }),
+          deps.endpoints.getMyPerformance({ period: "today", month }),
+        ]);
+        return buildMrKpiSnapshot(monthly, daily, today);
       }),
 
     loadTerritory: (userId: string) =>
