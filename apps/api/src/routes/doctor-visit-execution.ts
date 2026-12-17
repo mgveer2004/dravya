@@ -22,7 +22,7 @@ import {
   roundQ,
   SPEED_TAP_Q,
 } from "./execution-gates.ts";
-import { assertActiveProducts, insertShelfStocks, isJointVisitDay, type ExecutionCtx, type ExecutionVisit } from "./execution-store.ts";
+import { assertRouteDayProducts, insertShelfStocks, isJointVisitDay, type ExecutionCtx, type ExecutionVisit } from "./execution-store.ts";
 import { FieldReject } from "./field-common.ts";
 
 type DoctorFacts = { is_dispensing: boolean; completed_visit_stage: number; has_whatsapp: boolean };
@@ -43,8 +43,11 @@ const targetDoctorId = (visit: ExecutionVisit): string => {
   return visit.target.doctor_id;
 };
 
-/** V3_Q1 `PRESET:<brand>` answers must name a competitor preset of an active catalog product (case-insensitive). */
-async function assertCompetitorPresets(client: DbClient, form: DoctorVisitExecution): Promise<void> {
+/**
+ * V3_Q1 `PRESET:<brand>` answers must name a competitor preset of a catalog product usable on the route day
+ * (case-insensitive); same product rule as assertRouteDayProducts.
+ */
+async function assertCompetitorPresets(client: DbClient, form: DoctorVisitExecution, planDate: string): Promise<void> {
   const brands = [
     ...new Set(
       form.answers
@@ -57,8 +60,9 @@ async function assertCompetitorPresets(client: DbClient, form: DoctorVisitExecut
     `SELECT count(DISTINCT lower(btrim(c.brand)))::int AS n
      FROM public.products AS p
      CROSS JOIN LATERAL jsonb_array_elements_text(p.default_competitors) AS c(brand)
-     WHERE p.is_active AND lower(btrim(c.brand)) = ANY($1::text[])`,
-    [brands],
+     WHERE (p.is_active OR p.updated_at >= ($2::date)::timestamp AT TIME ZONE 'Asia/Kolkata')
+       AND lower(btrim(c.brand)) = ANY($1::text[])`,
+    [brands, planDate],
   );
   if (rows[0]?.n !== brands.length) throw new FieldReject("VALIDATION_FAILED");
 }
@@ -146,12 +150,12 @@ export async function recordDoctorVisit(ctx: ExecutionCtx, visit: ExecutionVisit
   if (!facts.is_dispensing && (form.dispensingPobAmountInr !== undefined || clinicStock.length > 0)) {
     throw new FieldReject("VALIDATION_FAILED");
   }
-  await assertActiveProducts(client, [
-    ...form.productsDetailedIds,
-    ...form.samplesGiven.map((s) => s.productId),
-    ...clinicStock.map((s) => s.productId),
-  ]);
-  await assertCompetitorPresets(client, form);
+  await assertRouteDayProducts(
+    client,
+    [...form.productsDetailedIds, ...form.samplesGiven.map((s) => s.productId), ...clinicStock.map((s) => s.productId)],
+    visit.target.plan_date,
+  );
+  await assertCompetitorPresets(client, form, visit.target.plan_date);
 
   const whatsappAnswer = form.answers.find((a) => a.questionCode === "V8_Q1" && a.optionCode === "WHATSAPP");
   let hasWhatsapp = facts.has_whatsapp;

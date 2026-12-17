@@ -124,7 +124,8 @@ export async function refreshStops(client: DbClient, stopIds: readonly string[],
               count(*) FILTER (WHERE t.status = 'PLANNED')::int AS open_count,
               count(*) FILTER (WHERE t.status IN ('ON_SITE', 'SUBMITTED_VIA_WATERMARK', 'DID_NOT_MEET', 'LEFT_WITHOUT_SUBMIT'))::int AS worked_count,
               count(*) FILTER (WHERE t.status = 'MR_DIVERTED')::int AS diverted_count,
-              max(t.finished_at) AS last_finished,
+              -- An auto-closed sibling's finished_at is the 23:30 IST sweep, not when the MR finished the stop.
+              coalesce(max(t.finished_at) FILTER (WHERE t.status <> 'EOD_AUTO_DIVERT'), max(t.finished_at)) AS last_finished,
               max(v.divert_reason) AS reason
        FROM public.route_stop_targets AS t
        LEFT JOIN public.visits AS v ON v.route_stop_target_id = t.id

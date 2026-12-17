@@ -11,13 +11,20 @@ export type ExecutionCtx = { client: DbClient; userId: string; jointVisitWindowM
 /** `gpsMocked`: the device reported a mock-location fix for this visit (VISIT_SUBMISSION.gpsMocked). */
 export type ExecutionVisit = { clientUuid: string; occurredAt: string; target: TargetRow; gpsMocked: boolean };
 
-/** Every referenced product must exist in the active catalog. */
-export async function assertActiveProducts(client: DbClient, ids: readonly string[]): Promise<void> {
+/**
+ * Every referenced product must exist and be one the phone's catalog could offer on route day `planDate`: active, or
+ * retired on or after IST midnight of that day, so an offline visit queued before the retirement is never dropped.
+ * products has no deactivation column; every retirement path (PATCH /api/products, the catalog seed) stamps
+ * updated_at, so it stands in for the retirement time. assertCompetitorPresets uses the same predicate.
+ */
+export async function assertRouteDayProducts(client: DbClient, ids: readonly string[], planDate: string): Promise<void> {
   const distinct = [...new Set(ids)];
   if (distinct.length === 0) return;
   const { rows } = await client.query<{ n: number }>(
-    "SELECT count(*)::int AS n FROM public.products WHERE id = ANY($1::uuid[]) AND is_active",
-    [distinct],
+    `SELECT count(*)::int AS n FROM public.products AS p
+     WHERE p.id = ANY($1::uuid[])
+       AND (p.is_active OR p.updated_at >= ($2::date)::timestamp AT TIME ZONE 'Asia/Kolkata')`,
+    [distinct, planDate],
   );
   if (rows[0]?.n !== distinct.length) throw new FieldReject("VALIDATION_FAILED");
 }

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { routeAutoCloseMs, VISIT_SUBMISSION_STATUSES } from "@dravya/shared";
 import type { DbClient } from "../db/types.ts";
 import { newEffects, type FieldEffects } from "../realtime/types.ts";
 import { createJointCardsForStop, refreshStops } from "./field-common.ts";
@@ -24,6 +25,10 @@ export type TargetRow = {
   pin_latitude: number | null;
   pin_longitude: number | null;
   linked_chemists: number;
+  /** The route's IST date, `YYYY-MM-DD`. */
+  plan_date: string;
+  /** A closing visit row already exists. The 23:30 IST auto-close never writes one; End Route does. */
+  has_visit: boolean;
 };
 
 /** The caller's own target, locked for the rest of the item. Anything else is "not found" (no oracle). */
@@ -34,7 +39,9 @@ export async function loadTarget(client: DbClient, targetId: string, mrUserId: s
             COALESCE(d.latitude, c.latitude) AS pin_latitude, COALESCE(d.longitude, c.longitude) AS pin_longitude,
             (SELECT count(*)::int FROM public.doctor_chemist_links AS lnk
               JOIN public.chemists AS lc ON lc.id = lnk.chemist_id
-              WHERE lnk.doctor_id = t.doctor_id AND lnk.status <> 'REJECTED' AND lc.status::text <> 'REJECTED') AS linked_chemists
+              WHERE lnk.doctor_id = t.doctor_id AND lnk.status <> 'REJECTED' AND lc.status::text <> 'REJECTED') AS linked_chemists,
+            to_char(p.plan_date, 'YYYY-MM-DD') AS plan_date,
+            EXISTS (SELECT 1 FROM public.visits AS v WHERE v.route_stop_target_id = t.id) AS has_visit
      FROM public.route_stop_targets AS t
      JOIN public.route_plan_stops AS s ON s.id = t.route_plan_stop_id
      JOIN public.route_plans AS p ON p.id = s.route_plan_id
@@ -55,9 +62,31 @@ export async function visitExists(client: DbClient, clientUuid: string): Promise
 /** Outcomes that may replace an MR_DIVERTED closing record when the MR goes back to the stop (migration 0017). */
 const REVISIT_STATUSES: ReadonlySet<string> = new Set(["ON_SITE", "SUBMITTED_VIA_WATERMARK", "DID_NOT_MEET", "LEFT_WITHOUT_SUBMIT"]);
 
-/** True when `status` may close this target: a fresh PLANNED target, or a revisit of an MR_DIVERTED one. */
-export const canClose = (target: Pick<TargetRow, "status">, status: string) =>
-  target.status === "PLANNED" || (target.status === "MR_DIVERTED" && REVISIT_STATUSES.has(status));
+const LATE_VISIT_STATUSES: ReadonlySet<string> = new Set(VISIT_SUBMISSION_STATUSES);
+
+/**
+ * A VISIT_SUBMISSION that happened on the route day, from IST midnight up to 23:30 IST, for a target the 23:30 IST
+ * auto-close later marked EOD_AUTO_DIVERT. That job writes no visit row, so the target is still unworked. An
+ * EOD_AUTO_DIVERT target that already has a visit row (End Route, or a worked target the job overwrote) stays closed.
+ */
+export function isLateAutoClosedVisit(
+  target: Pick<TargetRow, "status" | "plan_date" | "has_visit">,
+  status: string,
+  occurredAt: string,
+): boolean {
+  if (target.status !== "EOD_AUTO_DIVERT" || target.has_visit || !LATE_VISIT_STATUSES.has(status)) return false;
+  const at = Date.parse(occurredAt);
+  return at >= Date.parse(`${target.plan_date}T00:00:00+05:30`) && at <= routeAutoCloseMs(target.plan_date);
+}
+
+/**
+ * True when `status` may close this target: a fresh PLANNED target, a revisit of an MR_DIVERTED one, or the late sync
+ * of an offline visit to a target the 23:30 IST auto-close closed (see isLateAutoClosedVisit).
+ */
+export const canClose = (target: Pick<TargetRow, "status" | "plan_date" | "has_visit">, status: string, occurredAt: string) =>
+  target.status === "PLANNED" ||
+  (target.status === "MR_DIVERTED" && REVISIT_STATUSES.has(status)) ||
+  isLateAutoClosedVisit(target, status, occurredAt);
 
 export type VisitFields = {
   status: "ON_SITE" | "SUBMITTED_VIA_WATERMARK" | "DID_NOT_MEET" | "MR_DIVERTED" | "LEFT_WITHOUT_SUBMIT" | "EOD_AUTO_DIVERT";
@@ -137,9 +166,9 @@ async function reviseDivertedVisit(ctx: ClosingCtx, target: TargetRow, clientUui
 
 /**
  * Records the target's single closing visit (idempotent on client_uuid), finishes the target, rolls the stop
- * status up and, on a Joint Visit Day, lets the stop's completed pins raise their bell card. A PLANNED target gets
- * a new visit; an MR_DIVERTED one is revisited in place. Returns the visit id, or null when nothing was written
- * (a replay): then nothing else is touched.
+ * status up and, on a Joint Visit Day, lets the stop's completed pins raise their bell card. A PLANNED target (or an
+ * auto-closed one with no visit row) gets a new visit; an MR_DIVERTED one is revisited in place. Returns the visit id,
+ * or null when nothing was written (a replay): then nothing else is touched.
  */
 export async function closeTarget(
   ctx: ClosingCtx,
@@ -159,7 +188,7 @@ export async function closeTarget(
     `UPDATE public.route_stop_targets
      SET status = $2::public.visit_status, finished_at = $3::timestamptz, updated_at = now()
      WHERE id = $1 AND status = $4::public.visit_status`,
-    [target.id, fields.status, occurredAt, revisit ? "MR_DIVERTED" : "PLANNED"],
+    [target.id, fields.status, occurredAt, target.status],
   );
   await refreshStops(client, [target.route_plan_stop_id], fields.arrivedAt);
   ctx.effects.liveTouched = true; // a stop may have become ARRIVED / COMPLETED, which moves the AT_STOP tag

@@ -107,8 +107,10 @@ async function readMrSignals(db: DbClient, mrId: string): Promise<MrReliabilityS
        (SELECT count(*) FROM logs WHERE asm_verified_status = 'ASM_DISPUTED')::int AS joint_disputed,
        ((SELECT count(*) FROM logs WHERE quarantine_reasons ? 'MOCK_GPS_DETECTED')
          + (SELECT count(*) FROM audits WHERE quarantine_reasons ? 'MOCK_GPS_DETECTED'))::int AS mock_gps,
-       (SELECT count(*) FROM logs
-        WHERE quarantine_reasons ? 'CLOCK_SKEW_FUTURE' OR quarantine_reasons ? 'CLOCK_NEGATIVE_DURATION')::int AS clock_tamper`,
+       ((SELECT count(*) FROM logs
+         WHERE quarantine_reasons ? 'CLOCK_SKEW_FUTURE' OR quarantine_reasons ? 'CLOCK_NEGATIVE_DURATION')
+         + (SELECT count(*) FROM audits
+            WHERE quarantine_reasons ? 'CLOCK_SKEW_FUTURE' OR quarantine_reasons ? 'CLOCK_NEGATIVE_DURATION'))::int AS clock_tamper`,
     [mrId, MR_RELIABILITY_WINDOW_DAYS, CORROBORATION_DAYS],
   );
   const row = rows[0];

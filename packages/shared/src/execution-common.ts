@@ -41,12 +41,3 @@ export const ShelfStockListSchema = z
 /** Upper bound for a Point of Business amount in rupees (guards against typos such as an extra zero run). */
 export const POB_AMOUNT_INR_MAX = 100_000_000;
 export const PobAmountInrSchema = z.number().positive().max(POB_AMOUNT_INR_MAX);
-
-/** `formSubmittedAt` must not be earlier than `formOpenedAt`. */
-export const isFormTimeOrdered = (form: { formOpenedAt: string; formSubmittedAt: string }) =>
-  Date.parse(form.formSubmittedAt) >= Date.parse(form.formOpenedAt);
-
-export const FORM_TIME_ORDER_ISSUE = {
-  path: ["formSubmittedAt"],
-  message: "formSubmittedAt must not be earlier than formOpenedAt",
-};

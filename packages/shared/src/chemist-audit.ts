@@ -1,12 +1,5 @@
 import { z } from "zod";
-import {
-  FORM_TIME_ORDER_ISSUE,
-  FormTimestampSchema,
-  PobAmountInrSchema,
-  PrivateNoteSchema,
-  ShelfStockListSchema,
-  isFormTimeOrdered,
-} from "./execution-common.ts";
+import { FormTimestampSchema, PobAmountInrSchema, PrivateNoteSchema, ShelfStockListSchema } from "./execution-common.ts";
 
 /**
  * Step 4.5 chemist visit execution: the Core Audit plus the conditional Launch Survey. Strict objects only.
@@ -58,6 +51,10 @@ export const LaunchSurveyResponseSchema = z.strictObject({
 });
 export type LaunchSurveyResponse = z.output<typeof LaunchSurveyResponseSchema>;
 
+/**
+ * `formSubmittedAt` earlier than `formOpenedAt` is accepted, as on the doctor form: the server stores a zero duration
+ * and flags the audit (CLOCK_NEGATIVE_DURATION) instead of trapping it on the phone.
+ */
 export const ChemistAuditExecutionSchema = z
   .strictObject({
     /** Empty only for an independent chemist (no linked doctors); the server enforces that. */
@@ -87,6 +84,5 @@ export const ChemistAuditExecutionSchema = z
   .refine((a) => a.pobAttributedDoctorIds === undefined || a.pobAmountInr !== undefined, {
     path: ["pobAttributedDoctorIds"],
     message: "Doctors can be credited only when a Point of Business amount is entered",
-  })
-  .refine(isFormTimeOrdered, FORM_TIME_ORDER_ISSUE);
+  });
 export type ChemistAuditExecution = z.output<typeof ChemistAuditExecutionSchema>;

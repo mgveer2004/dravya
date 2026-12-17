@@ -116,7 +116,7 @@ export interface MrReliabilitySignals {
   jointDisputedCount: number;
   /** Visits submitted with a mock-location GPS fix (MOCK_GPS_DETECTED; always quarantined). */
   mockGpsCount: number;
-  /** Doctor forms stamped in the future or submitted before they were opened (CLOCK_SKEW_FUTURE / CLOCK_NEGATIVE_DURATION). */
+  /** Doctor forms and chemist audits stamped in the future or submitted before they were opened (CLOCK_SKEW_FUTURE / CLOCK_NEGATIVE_DURATION). */
   clockTamperCount: number;
 }
 

@@ -93,8 +93,9 @@ async function handleVisitSubmission(ctx: Ctx, item: SyncItemOf<"VISIT_SUBMISSIO
 
   const target = await loadTarget(client, p.route_stop_target_id, ctx.userId);
   if (!target) throw new FieldReject("NOT_FOUND");
-  // A PLANNED target, or the revisit of one the MR diverted earlier; every other outcome is final.
-  if (!canClose(target, p.status)) throw new FieldReject("TARGET_ALREADY_CLOSED");
+  // A PLANNED target, the revisit of one the MR diverted earlier, or an offline visit from before the 23:30 IST
+  // auto-close of its route day; every other outcome is final.
+  if (!canClose(target, p.status, item.occurred_at)) throw new FieldReject("TARGET_ALREADY_CLOSED");
   if (!executionFits(target.target_type, p.met, execution)) throw new FieldReject("VALIDATION_FAILED");
 
   // Sniper Ping: the server recomputes the distance from the pin; a sharp fix far from the pin always blocks.
@@ -209,7 +210,7 @@ async function handleClosing(
   const target = await loadTarget(client, targetId, ctx.userId);
   if (!target) throw new FieldReject("NOT_FOUND");
   // A revisited MR_DIVERTED target may still end LEFT_WITHOUT_SUBMIT; a second divert of it is refused.
-  if (!canClose(target, item.event_type)) {
+  if (!canClose(target, item.event_type, item.occurred_at)) {
     // An end-of-day sweep over a target the MR already worked (or diverted) is simply a no-op.
     if (item.event_type === "EOD_AUTO_DIVERT") return ACCEPTED;
     throw new FieldReject("TARGET_ALREADY_CLOSED");
@@ -377,7 +378,8 @@ async function handleYellowAlert(ctx: Ctx, item: SyncItemOf<"YELLOW_ALERT">): Pr
   const { rows } = await ctx.client.query<TargetRow>(
     `SELECT t.id, t.route_plan_stop_id, s.route_plan_id, t.target_type::text AS target_type, t.doctor_id, t.chemist_id,
             t.status::text AS status, s.origin::text AS origin, NULL::double precision AS pin_latitude,
-            NULL::double precision AS pin_longitude, 0 AS linked_chemists
+            NULL::double precision AS pin_longitude, 0 AS linked_chemists,
+            to_char(p.plan_date, 'YYYY-MM-DD') AS plan_date, false AS has_visit
      FROM public.route_stop_targets AS t
      JOIN public.route_plan_stops AS s ON s.id = t.route_plan_stop_id
      JOIN public.route_plans AS p ON p.id = s.route_plan_id

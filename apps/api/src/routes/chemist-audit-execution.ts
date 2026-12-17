@@ -1,7 +1,14 @@
 import type { ChemistAuditExecution, DidNotMeetDetails, LaunchSurveyResponse } from "@dravya/shared";
 import type { DbClient } from "../db/types.ts";
-import { CHEMIST_SPEED_TAP_SECONDS, formDurationSec, QUALITY_REASONS, SPEED_TAP_Q } from "./execution-gates.ts";
-import { assertActiveProducts, insertShelfStocks, type ExecutionCtx, type ExecutionVisit } from "./execution-store.ts";
+import {
+  checkFormClock,
+  CHEMIST_SPEED_TAP_SECONDS,
+  CLOCK_TAMPER_Q,
+  formDurationSec,
+  QUALITY_REASONS,
+  SPEED_TAP_Q,
+} from "./execution-gates.ts";
+import { assertRouteDayProducts, insertShelfStocks, type ExecutionCtx, type ExecutionVisit } from "./execution-store.ts";
 import { FieldReject } from "./field-common.ts";
 
 /** Shelf states that mean "no Dravya on this shelf" for the CV-2 cross-check. */
@@ -79,12 +86,21 @@ export async function recordChemistAudit(ctx: ExecutionCtx, visit: ExecutionVisi
   // An empty prescription check is only for an independent chemist; every doctor named must be linked to this shop.
   if (rcpaDoctorIds.length === 0 && linked.size > 0) throw new FieldReject("VALIDATION_FAILED");
   if ([...rcpaDoctorIds, ...attributed].some((id) => !linked.has(id))) throw new FieldReject("VALIDATION_FAILED");
-  await assertActiveProducts(client, form.shelfStocks.map((s) => s.productId));
+  await assertRouteDayProducts(client, form.shelfStocks.map((s) => s.productId), visit.target.plan_date);
 
   const durationSec = formDurationSec(form);
-  const speedTap = durationSec < CHEMIST_SPEED_TAP_SECONDS;
-  const reasons = [...(speedTap ? [QUALITY_REASONS.SPEED_ENTRY] : []), ...(visit.gpsMocked ? [QUALITY_REASONS.MOCK_GPS] : [])];
-  let auditQ = speedTap ? SPEED_TAP_Q : 1;
+  const clock = checkFormClock(form, Date.now());
+  // Same clock guard as the doctor form: a negative duration is stored as 0 and replaces AQ-3 (its real length is unknown).
+  const speedTap = !clock.negativeDuration && durationSec < CHEMIST_SPEED_TAP_SECONDS;
+  const reasons = [
+    ...(clock.futureDated ? [QUALITY_REASONS.CLOCK_SKEW_FUTURE] : []),
+    ...(clock.negativeDuration ? [QUALITY_REASONS.CLOCK_NEGATIVE_DURATION] : []),
+    ...(speedTap ? [QUALITY_REASONS.SPEED_ENTRY] : []),
+    ...(visit.gpsMocked ? [QUALITY_REASONS.MOCK_GPS] : []),
+  ];
+  let auditQ = 1;
+  if (clock.futureDated || clock.negativeDuration) auditQ = Math.min(auditQ, CLOCK_TAMPER_Q);
+  if (speedTap) auditQ = Math.min(auditQ, SPEED_TAP_Q);
   // A mock-location audit is quarantined silently: it earns no RCPA / POB evidence for anyone.
   if (visit.gpsMocked) auditQ = 0;
 
