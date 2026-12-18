@@ -325,8 +325,16 @@ describe("answer quality fairness: CX soft nudges, same-MR CX conflicts, trusted
       assert.equal(hard!.n, 2);
       assert.equal((await reliabilityOf()).contradiction_count, 2, "the seven soft notes add nothing to R");
 
-      for (const who of ["RBM1", "SM", "CEO"]) assert.deepEqual((await report(who, mr1Day())).coaching_notes, notes, who);
+      for (const who of ["RBM1", "SM"]) assert.deepEqual((await report(who, mr1Day())).coaching_notes, notes, who);
+      assert.match(notes.find((n) => n.code === "CX_CORE_TIME")!.message, /^MR spent under one minute/, "3rd-person manager wording");
+      assert.ok(notes.every((n) => !/\b(you|your)\b/i.test(n.message)), "no 2nd-person wording reaches a manager");
       h.fails(await h.call("ASM2", "GET", `/api/reports/mr-summary?${mr1Day()}`), 404, "MR_NOT_FOUND");
+    });
+
+    it("the CEO never receives coaching notes, even for one MR's single day", async () => {
+      const ceo = h.ok(await h.call("CEO", "GET", `/api/reports/mr-summary?${mr1Day()}`));
+      MrSummaryResponseSchema.parse(ceo);
+      assert.equal("coaching_notes" in ceo, false);
     });
 
     it("an MR never receives coaching notes, not even about their own day; nor does a subtree or multi-day manager view", async () => {

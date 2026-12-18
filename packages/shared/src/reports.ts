@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { CONTRADICTION_CODES, contradictionRuleOf } from "./contradictions.ts";
+import { EodDetailSchema } from "./eod-report.ts";
 import { CursorPaginationQuerySchema } from "./pagination.ts";
 
 /**
@@ -121,10 +122,12 @@ export const MrSummaryResponseSchema = z.strictObject({
   totals: KpiCountsSchema,
   days: z.array(KpiCountsSchema.extend({ date: reportDateSchema })),
   /**
-   * Manager-only EOD coaching notes, oldest first. Present only when an ASM / RBM / SENIOR_MANAGER / CEO asks about one
-   * MR (`?mrId=`) for one route day (`from` = `to`); never present when the caller is an MR.
+   * Manager-only EOD coaching notes, oldest first. Present only when an ASM / RBM / SENIOR_MANAGER asks about one MR
+   * (`?mrId=`) for one route day (`from` = `to`); never present when the caller is an MR or the CEO.
    */
   coaching_notes: z.array(CoachingNoteSchema).optional(),
+  /** Single-day, single-MR EOD detail (see `eod-report.ts`); omitted on multi-day and whole-team reports. */
+  eod_detail: EodDetailSchema.optional(),
 });
 export type MrSummaryResponse = z.infer<typeof MrSummaryResponseSchema>;
 

@@ -43,7 +43,7 @@ export interface DoctorContradictionInput {
   coreBlock: {
     timeSpent: string;
     evidenceLadder: number;
-    /** True when the doctor has any earlier Point of Business or samples on record. */
+    /** True when the doctor has any earlier POB or samples on record. */
     hasPobOrSamplesHistory: boolean;
   };
   hasDoctorWhatsappNumber: boolean;
@@ -63,8 +63,7 @@ const RULES: readonly Rule[] = [
     code: "CX_1",
     questionCodes: ["V2_Q1", "V4_Q3"],
     severity: "SOFT_NUDGE",
-    message:
-      "This doctor sees more than 100 patients a day but gave you five minutes or more. Please double-check both answers.",
+    message: "Doctor sees more than 100 patients a day, though MR reported getting five minutes or more with the doctor.",
     applies: (answer) => answer("V2_Q1") === "VERY_HIGH_100_PLUS" && answer("V4_Q3") === "FIVE_PLUS_MIN",
   },
   {
@@ -72,7 +71,7 @@ const RULES: readonly Rule[] = [
     questionCodes: ["V1_Q5", "V5_Q5"],
     severity: "SOFT_NUDGE",
     message:
-      "The doctor was completely dismissive at Visit 1 but now seems very interested, with no samples or Point of Business on record. Please confirm this change.",
+      "Doctor was completely dismissive at Visit 1, but MR now reports the doctor as very interested, with no samples or POB on record.",
     applies: (answer, input) =>
       answer("V1_Q5") === "COMPLETELY_DISMISSIVE" &&
       answer("V5_Q5") === "VERY_INTERESTED" &&
@@ -82,8 +81,7 @@ const RULES: readonly Rule[] = [
     code: "CX_3",
     questionCodes: ["V3_Q5", "V6_Q1"],
     severity: "SOFT_NUDGE",
-    message:
-      "The doctor writes Dravya regularly, but no samples were given and there is no Point of Business on record. Please check both answers.",
+    message: "MR reported the doctor writes Dravya regularly, but no samples were given and there is no POB on record.",
     applies: (answer, input) =>
       answer("V3_Q5") === "YES_REGULARLY" && answer("V6_Q1") === "NO_SAMPLES_GIVEN" && !input.coreBlock.hasPobOrSamplesHistory,
   },
@@ -98,8 +96,7 @@ const RULES: readonly Rule[] = [
     code: "CX_5",
     questionCodes: ["V5_Q1", "V3_Q2"],
     severity: "SOFT_NUDGE",
-    message:
-      "Patients are not price-sensitive, yet the doctor mostly writes low-cost or salt-name medicines. Please check both answers.",
+    message: "MR reported patients are not price-sensitive, yet also that the doctor mostly writes low-cost or salt-name medicines.",
     applies: (answer) =>
       answer("V5_Q1") === "LOW" && (answer("V3_Q2") === "MOSTLY_GENERICS" || answer("V3_Q2") === "SALT_NAME_ONLY"),
   },
@@ -107,7 +104,7 @@ const RULES: readonly Rule[] = [
     code: "CX_6",
     questionCodes: ["V8_Q4", "V8_Q5"],
     severity: "SOFT_NUDGE",
-    message: "The doctor is clearly warming up to you, but the conversation is tense or difficult. Please check both answers.",
+    message: "MR noted the doctor is clearly warming up, yet marked the conversation as tense or difficult.",
     applies: (answer) => answer("V8_Q4") === "CLEARLY_WARMING_UP" && answer("V8_Q5") === "TENSE_DIFFICULT",
   },
   {
@@ -122,7 +119,7 @@ const RULES: readonly Rule[] = [
     code: "CX_8",
     questionCodes: ["V8_Q1"],
     severity: "SOFT_NUDGE",
-    message: "You chose WhatsApp, but there is no WhatsApp number on file for this doctor. Please capture the number.",
+    message: "MR chose WhatsApp, but there is no WhatsApp number on file for this doctor.",
     applies: (answer, input) => answer("V8_Q1") === "WHATSAPP" && !input.hasDoctorWhatsappNumber,
   },
   {
@@ -130,8 +127,7 @@ const RULES: readonly Rule[] = [
     code: "CX_CORE_TIME",
     questionCodes: ["V4_Q3"],
     severity: "SOFT_NUDGE",
-    message:
-      "You spent under one minute with the doctor today, but the doctor usually gives five minutes or more. Please check the time spent.",
+    message: "MR spent under one minute with the doctor today, though the doctor usually gives five minutes or more.",
     applies: (_answer, input) => input.coreBlock.timeSpent === "UNDER_1_MIN" && input.currentAnswers.V4_Q3 === "FIVE_PLUS_MIN",
   },
 ];

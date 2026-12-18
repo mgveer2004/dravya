@@ -169,6 +169,13 @@
       "when": 1797325722717,
       "tag": "0023_dravya_product_catalog",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1797412122717,
+      "tag": "0024_territory_visit_recaps",
+      "breakpoints": true
     }
   ]
 }

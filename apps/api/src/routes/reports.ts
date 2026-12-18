@@ -18,14 +18,15 @@ import type { DbClient } from "../db/types.ts";
 import { HttpError, parseInput } from "../http/errors.ts";
 import { ALL_ROLES, type RouteSpec } from "../http/routes.ts";
 import { authOf } from "../middleware/require-auth.ts";
+import { eodDetailOf } from "./eod-detail.ts";
 import { personOf, uuidCursor, type PersonDto } from "./territory-common.ts";
 
 export type ReportDeps = { sessions: Sessions };
 
 const REPORT_READERS: readonly Role[] = ["SENIOR_MANAGER", "CEO"];
 const TEAM_REPORT_READERS: readonly Role[] = ["ASM", "RBM", "SENIOR_MANAGER", "CEO"];
-/** SOFT_NUDGE coaching notes are for managers only; an MR never receives them, not even about their own visits. */
-const COACHING_NOTE_READERS: readonly Role[] = ["ASM", "RBM", "SENIOR_MANAGER", "CEO"];
+/** SOFT_NUDGE coaching notes are for line managers only: never an MR (not even about their own visits), never the CEO. */
+const COACHING_NOTE_READERS: readonly Role[] = ["ASM", "RBM", "SENIOR_MANAGER"];
 
 /** Per-ASM rollup rows are naturally bounded by the number of ASMs; the cap only guards a runaway scope. */
 const MAX_ASM_ROWS = 200;
@@ -280,7 +281,8 @@ export function reportRoutes(deps: ReportDeps): RouteSpec[] {
   /**
    * Planned vs. completed KPIs for one MR, or for every MR in the caller's subtree, per route day and in total.
    * `?mrId=` names a single MR: an id outside the caller's subtree is indistinguishable from a missing one (404).
-   * A manager asking about one MR for one route day (the EOD report) also gets `coaching_notes`; an MR never does.
+   * One MR on one route day (an MR's own day, or a manager's `?mrId=`) also gets `eod_detail`; an ASM / RBM / Senior
+   * Manager asking about one MR for one route day also gets `coaching_notes` (never an MR or the CEO).
    */
   const mrSummary: RequestHandler = async (req, res) => {
     const { userId, role } = authOf(req);
@@ -318,9 +320,18 @@ export function reportRoutes(deps: ReportDeps): RouteSpec[] {
       const count = await client.query<{ n: number }>(`WITH ${scope} SELECT count(*)::int AS n FROM mrs`, [query.mrId ?? null]);
 
       const days = rows.map((row) => ({ date: row.date, ...kpiOf(row) }));
+      const singleDay = range.from === range.to;
       const coachingNotes =
-        mr !== null && range.from === range.to && COACHING_NOTE_READERS.includes(role)
-          ? await coachingNotesOf(client, mr.id, range.from)
+        mr !== null && singleDay && COACHING_NOTE_READERS.includes(role) ? await coachingNotesOf(client, mr.id, range.from) : undefined;
+      // An MR's own scope is exactly themselves, with or without `?mrId=`; a manager must name one MR.
+      const eodMrId = role === "MR" ? userId : mr?.id;
+      const eodDetail =
+        singleDay && eodMrId !== undefined
+          ? await eodDetailOf(client, {
+              mrId: eodMrId,
+              planDate: range.from,
+              viewer: role === "MR" ? { kind: "MR" } : { kind: "MANAGER", mrName: mr?.full_name ?? "The MR" },
+            })
           : undefined;
       return {
         from: range.from,
@@ -330,6 +341,7 @@ export function reportRoutes(deps: ReportDeps): RouteSpec[] {
         totals: days.reduce<KpiCounts>((sum, day) => addKpi(sum, kpiOf(day)), zeroKpi()),
         days,
         ...(coachingNotes === undefined ? {} : { coaching_notes: coachingNotes }),
+        ...(eodDetail === undefined ? {} : { eod_detail: eodDetail }),
       };
     });
     res.status(200).json(body);

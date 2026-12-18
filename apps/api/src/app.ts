@@ -41,6 +41,7 @@ import { syncRoutes } from "./routes/sync.ts";
 import { territorySplitRoutes } from "./routes/territory-splits.ts";
 import { trackingSettingsRoutes } from "./routes/tracking-settings.ts";
 import { userRoutes } from "./routes/users.ts";
+import { visitRecapRoutes } from "./routes/visit-recaps.ts";
 import { visitRoutes } from "./routes/visits.ts";
 import { zoneRoutes } from "./routes/zones.ts";
 import type { EmailService } from "./services/email.ts";
@@ -119,6 +120,7 @@ export function createApp(deps: AppDeps): Express {
       ...myPlannerRoutes({ sessions: deps.sessions }),
       ...syncRoutes({ sessions: deps.sessions, publisher: hub, batchLimit: rateLimits.syncBatchPerUser, jointVisit }),
       ...visitRoutes({ sessions: deps.sessions }),
+      ...visitRecapRoutes({ sessions: deps.sessions }),
       ...jointVisitRoutes({ sessions: deps.sessions }),
       ...productRoutes({ sessions: deps.sessions }),
       ...morningBundleRoutes({ sessions: deps.sessions }),

@@ -436,7 +436,9 @@ Every dot shows **last seen X min ago**. The tag is chosen in this order:
 | Formal divert | Rahul skipped Dr. Iyer. Reason recorded (`MR_DIVERTED`). |
 | End of day | Unfinished visits labeled "Unfinished visit because the workday ended" (`EOD_AUTO_DIVERT`). |
 | Daily summary | 12 planned, 9 submitted, 1 Did Not Meet, 1 formal divert, 1 left without submit. |
-| Coaching notes | In one MR's EOD report: "Dr. Sharma, Visit 4: You spent under one minute with the doctor today, but the doctor usually gives five minutes or more." No penalty; the MR never sees it (Section 19). |
+| Coaching notes | In one MR's EOD report: "Dr. Sharma, Visit 4: MR spent under one minute with the doctor today, though the doctor usually gives five minutes or more." No penalty; the MR and the CEO never see it (Section 19). |
+| EOD detail | One MR's single day: route header, bag (samples by product, POB rupees), each visit in plain English ("Rahul spent 1–3 min with Dr. Sharma (engaged, committed to a trial)…"), the MR's private note, and a profiling recap of the visit's V1–V9 answers (Section 19). |
+| Visit recaps | On a doctor or chemist profile: the last 8 visits by any MR, so a new MR inherits the history after an Area handover (Section 19). |
 | Pending Approvals | New doctors and chemists waiting for Approve or Reject. |
 | Unanswered badge | A visit where the MR picked "Did not get answer" on 3 or 4 of the 5 questions shows a **3/5 Unanswered** or **4/5 Unanswered** warning badge. |
 | Shelf Stock Checked Today | A marker on any chemist or Dispensing Doctor where the MR completed the optional Shelf Stock Check (Section B) that day, on a met or Did Not Meet visit. |
@@ -445,7 +447,7 @@ Every dot shows **last seen X min ago**. The tag is chosen in this order:
 | Bell | "Rahul finished Dr. Sharma and Dr. Iyer. Joint visit?" 18 minutes left. |
 | Joint stamp | Yes. GPS 12m, 40m from the Main Gate pin. The coaching note is locked. |
 
-RBM, Senior Manager, and CEO see the same visit facts and the same alerts for the MRs in their subtree. They do not edit pins. Joint-visit stamps, the ASM's GPS proof, and coaching notes are visible to the ASM, the RBM, and the Senior Manager. The CEO sees the MR's visit result only.
+RBM, Senior Manager, and CEO see the same visit facts and the same alerts for the MRs in their subtree. They do not edit pins. Joint-visit stamps, the ASM's GPS proof, and coaching notes are visible to the ASM, the RBM, and the Senior Manager. The CEO sees the MR's visit result and the EOD detail (including the profiling recap), never coaching notes.
 
 ---
 
@@ -599,7 +601,7 @@ An offline visit done earlier that syncs after a later visit is never compared w
 
 **`CX_4` / `CX_7` consequence.** Q × **0.5** on the current form's answers to the rule's questions, and the code is added to their `conflict_codes`. The form itself keeps its Q, is not quarantined, gets no `quarantine_reasons` entry, and its stage still advances. Each form carrying `CX_4` or `CX_7` counts once toward the R contradiction penalty (weight **0.25**). R counts only these two codes, so a `SOFT_NUDGE` code on `conflict_codes` never costs R.
 
-**`SOFT_NUDGE` coaching notes (manager EOD report).** `GET /api/reports/mr-summary?mrId=<MR>&from=<day>&to=<day>` returns `coaching_notes` when the caller is an ASM, RBM, Senior Manager or CEO whose subtree holds that MR, for one route day (`from` = `to`). It lists one note per visit and soft code, oldest first:
+**`SOFT_NUDGE` coaching notes (manager EOD report).** `GET /api/reports/mr-summary?mrId=<MR>&from=<day>&to=<day>` returns `coaching_notes` when the caller is an ASM, RBM or Senior Manager whose subtree holds that MR, for one route day (`from` = `to`). The CEO never receives them. Messages are neutral 3rd-person manager wording ("MR chose WhatsApp, but there is no WhatsApp number on file for this doctor."), with POB abbreviated. It lists one note per visit and soft code, oldest first:
 
 | Field | Meaning |
 | :--- | :--- |
@@ -609,7 +611,26 @@ An offline visit done earlier that syncs after a later visit is never compared w
 | `code`, `message` | One of the 7 `SOFT_NUDGE` codes and its plain-English rule message from `contradictions.ts`. |
 | `occurred_at` | The visit's real time. |
 
-`coaching_notes` holds only the 7 `SOFT_NUDGE` codes. `CX_4`, `CX_7`, AQ-1, AQ-3 and CV-2 never appear in it. The key is omitted entirely when an MR calls the endpoint (even with their own `mrId`), when a manager asks for the whole subtree (no `mrId`), and when the range spans more than one day.
+`coaching_notes` holds only the 7 `SOFT_NUDGE` codes. `CX_4`, `CX_7`, AQ-1, AQ-3 and CV-2 never appear in it. The key is omitted entirely when an MR or the CEO calls the endpoint (even with the MR's own `mrId`), when a manager asks for the whole subtree (no `mrId`), and when the range spans more than one day.
+
+**Single-day EOD detail (`eod_detail`).** The same endpoint adds `eod_detail` when the report is one MR's one route day: an MR's own day (`from` = `to`, with or without their own `mrId`), or any manager's `?mrId=` for one day. It is omitted on multi-day and whole-subtree reports; every existing field is unchanged.
+
+| Field | Meaning |
+| :--- | :--- |
+| `day_header` | `date`, `area_names`, `route_plan_id` (null without a published route), `route_status` (`NOT_STARTED`, `IN_PROGRESS`, `COMPLETED`, `AUTO_CLOSED` when the 11:30 PM IST job ended it, `NO_ROUTE`), `started_at`, `ended_at`, `eod_note`. |
+| `day_kpis` | `doctors_met`, `doctors_did_not_meet`, `chemists_audited`, `chemists_did_not_meet`. |
+| `bag_rollup` | `samples`: `{ product_id, product_name, total_units }` summed over the day's met doctor forms, by product name. `pob`: `{ doctor_total_inr, chemist_total_inr }`. The form records POB as a rupee amount (Dispensing Doctors / chemists), never per-product units. |
+| `doctor_visits` | Oldest first: `visit_id`, `visit_log_id`, `doctor_id`, `doctor_name`, `micro_area_name`, `outcome` (`MET` / `DID_NOT_MEET`), `visit_status`, `occurred_at`, `core_summary`, `private_note`, and for managers only `profiling_summary`. |
+| `chemist_audits` | Oldest first: `visit_id`, `audit_id`, `chemist_id`, `chemist_name`, `micro_area_name`, `outcome`, `visit_status`, `occurred_at`, `audit_summary`. |
+
+`core_summary` and `audit_summary` come from `packages/shared/src/visit-summaries.ts`: 2nd person for the MR ("Dr. Sharma spent 1–3 min with you, engaged well…"), 3rd person for a manager ("Rahul spent 1–3 min with Dr. Sharma (engaged, committed to a trial)…"). `profiling_summary` is the visit's answered V1–V9 questions as question / answer text; it is empty for Did Not Meet and Visit 10+. **An MR never receives `profiling_summary`**: their request never reads `doctor_visit_answers`. ASM, RBM, Senior Manager and CEO receive it.
+
+**Territory handover recaps (migration `0024`).** `GET /api/doctors/:id/visit-recaps` and `GET /api/chemists/:id/visit-recaps` (`?limit=1..8`, default 8, every role) return the latest visits to that doctor or chemist by **any** MR, newest first:
+
+* Doctor: `{ doctor_id, doctor_name, micro_area_name, total_returned, recaps: [{ visit_id, occurred_at, outcome, core_summary, private_note }] }`. The MR's private note stays with the doctor, so the next MR inherits it.
+* Chemist: `{ chemist_id, chemist_name, micro_area_name, total_returned, recaps: [{ visit_id, occurred_at, outcome, audit_summary }] }`.
+
+Your own visits read in 2nd person; another MR's read as "Another MR …" for an MR and under the visiting MR's name for a manager. The read scope is exactly `GET /api/doctors/:id` / `GET /api/chemists/:id`: anything outside it is a `404`, so a benched MR or an MR in another Area sees nothing. The raw RLS on `visits`, `doctor_visit_logs`, `doctor_visit_answers` and `chemist_visit_audits` is unchanged; the history is read only through two read-only `SECURITY DEFINER` functions, `app.get_doctor_visit_recaps(doctor_id, limit)` and `app.get_chemist_visit_recaps(chemist_id, limit)`. They re-check the caller's territory themselves, clamp the limit to 1..8, return only Core Block / Did Not Meet / shelf stock / prescription-check columns (never V1–V9 answers, conflict codes, quarantine reasons, Q, GPS or deviation internals), and skip invalidated ad-hoc visits, mock-GPS forms and quarantined met forms.
 
 ### CV-2 Chemist Contradiction (`CV_2_CHEMIST_CONTRADICTION`)
 
