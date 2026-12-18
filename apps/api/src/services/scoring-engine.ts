@@ -55,7 +55,7 @@ type SignalRow = {
  * Rolling 60-day evidence for one MR; see MrReliabilitySignals for what each count means. Bonuses (RCPA, POB, joint
  * VERIFIED) never count a quarantined visit; only ASM_DISPUTED is a joint penalty (ASM_AWAY_CONFIRMED,
  * SOLO_FALLBACK and EXPIRED_SOLO are neutral solo visits). Contradictions count CROSS_VISIT_CONFLICT codes only, so a
- * SOFT_NUDGE code left on an older row never costs R.
+ * SOFT_NUDGE coaching code stored on conflict_codes never costs R.
  */
 async function readMrSignals(db: DbClient, mrId: string): Promise<MrReliabilitySignals> {
   const { rows } = await db.query<SignalRow>(

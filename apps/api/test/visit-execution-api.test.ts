@@ -244,26 +244,29 @@ describe("visit execution: migration 0018, sync ingestion, quality gates, mornin
       assert.equal(await stageOf("Gdnmns"), 0);
     });
 
-    it("CX: captures the WhatsApp number; CX_6 is a phone-only SOFT_NUDGE that never lowers Q or stores a code", async () => {
+    it("CX: captures the WhatsApp number; CX_6 is a silent SOFT_NUDGE coaching code that never lowers Q", async () => {
       const answers = stageAnswers(8, 0, {
         V8_Q1: { questionCode: "V8_Q1", optionCode: "WHATSAPP", sourceTag: "DOCTOR_SAID", capturedWhatsappNumber: "+919876543210" },
         V8_Q4: { questionCode: "V8_Q4", optionCode: "CLEARLY_WARMING_UP", sourceTag: "MY_IMPRESSION" },
         V8_Q5: { questionCode: "V8_Q5", optionCode: "TENSE_DIFFICULT", sourceTag: "MY_IMPRESSION" },
       });
       const item = await doctorVisit("Qz3", doctorForm(8, answers));
-      accepted((await sync("MR1", [item]))[0]!);
+      assert.deepEqual((await sync("MR1", [item]))[0], { client_uuid: item.client_uuid, status: "ACCEPTED" });
 
       const [doctor] = await owner<{ whatsapp_number: string }>("SELECT whatsapp_number FROM public.doctors WHERE id = $1", [h.ent.Qz3]);
       assert.equal(doctor!.whatsapp_number, "+919876543210");
 
       const log = await logOf(item.client_uuid);
       assert.equal(Number(log.quality_multiplier_q), 1);
+      assert.equal(log.is_quarantined, false);
       assert.deepEqual(log.quarantine_reasons, []);
       const byCode = Object.fromEntries((await answersOf(log.id)).map((a) => [a.question_code, a]));
       for (const code of ["V8_Q4", "V8_Q5"]) assert.equal(Number(byCode[code]!.source_weight_s), 0.4, code);
       for (const code of ["V8_Q1", "V8_Q2", "V8_Q3", "V8_Q4", "V8_Q5"]) {
-        assert.deepEqual(byCode[code]!.conflict_codes, [], code);
+        // The number was captured on this form, so CX_8 does not fire; CX_6 is recorded on both of its answers.
+        assert.deepEqual(byCode[code]!.conflict_codes, code === "V8_Q4" || code === "V8_Q5" ? ["CX_6"] : [], code);
         assert.equal(Number(byCode[code]!.quality_multiplier_q), 1, code);
+        assert.equal(byCode[code]!.is_quarantined, false, code);
       }
       assert.equal(await stageOf("Qz3"), 8);
     });

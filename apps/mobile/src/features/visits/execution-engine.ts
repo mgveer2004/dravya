@@ -1,6 +1,5 @@
 import {
   ChemistAuditExecutionSchema,
-  detectDoctorContradictions,
   DidNotMeetDetailsSchema,
   DoctorVisitExecutionSchema,
   formatOptionDisplay,
@@ -11,8 +10,6 @@ import {
   VISIT_STAGE_TITLES,
   type ChemistAuditExecution,
   type DidNotMeetDetails,
-  type DoctorContradiction,
-  type DoctorContradictionInput,
   type DoctorVisitExecution,
   type Question,
   type QuestionOption,
@@ -22,15 +19,13 @@ import type { z } from "zod";
 
 /**
  * Pure Step 4.5 visit-form engine. No React Native imports: node:test runs this file directly.
- * Soft nudges never block a submit; the payload builders are what accept or reject a form.
+ * The payload builders are what accept or reject a form. Answer contradictions are never evaluated on the phone:
+ * the server records them silently (manager coaching notes, or a Q penalty for CX_4 / CX_7).
  */
 
 export type VisitFormError = { path: string; message: string };
 
 export type ValidationResult<T> = { ok: true; payload: T } | { ok: false; errors: VisitFormError[] };
-
-/** A contradiction warning. `blocksSubmit` is always false: the MR can still commit the visit. */
-export type DoctorSoftNudge = DoctorContradiction & { readonly blocksSubmit: false };
 
 export type DoctorAnswerDraft = {
   questionCode: string;
@@ -109,11 +104,6 @@ export function getApplicableLaunchSurvey<T extends { areaIds: readonly string[]
   chemistAreaId: string,
 ): T | null {
   return surveys.find((survey) => survey.areaIds.includes(chemistAreaId) && !survey.completedChemistIds.includes(chemistId)) ?? null;
-}
-
-/** User-facing yellow warnings (CX_CORE_TIME, CX_6, CX_8, and the rest). None of them block the submit. */
-export function evaluateDoctorSoftNudges(input: DoctorContradictionInput): DoctorSoftNudge[] {
-  return detectDoctorContradictions(input).map((warning) => ({ ...warning, blocksSubmit: false }));
 }
 
 /**

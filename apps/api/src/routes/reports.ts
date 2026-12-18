@@ -1,9 +1,12 @@
 import {
+  contradictionRuleOf,
   KPI_COUNT_KEYS,
   MonthlyEntityAdditionsQuerySchema,
   MrSummaryQuerySchema,
+  SOFT_NUDGE_CODES,
   TeamSummaryQuerySchema,
   type ChemistLifecycleCounts,
+  type CoachingNote,
   type KpiCounts,
   type MrSummaryResponse,
   type Role,
@@ -11,6 +14,7 @@ import {
 } from "@dravya/shared";
 import type { RequestHandler } from "express";
 import type { Sessions } from "../db/session.ts";
+import type { DbClient } from "../db/types.ts";
 import { HttpError, parseInput } from "../http/errors.ts";
 import { ALL_ROLES, type RouteSpec } from "../http/routes.ts";
 import { authOf } from "../middleware/require-auth.ts";
@@ -20,6 +24,8 @@ export type ReportDeps = { sessions: Sessions };
 
 const REPORT_READERS: readonly Role[] = ["SENIOR_MANAGER", "CEO"];
 const TEAM_REPORT_READERS: readonly Role[] = ["ASM", "RBM", "SENIOR_MANAGER", "CEO"];
+/** SOFT_NUDGE coaching notes are for managers only; an MR never receives them, not even about their own visits. */
+const COACHING_NOTE_READERS: readonly Role[] = ["ASM", "RBM", "SENIOR_MANAGER", "CEO"];
 
 /** Per-ASM rollup rows are naturally bounded by the number of ASMs; the cap only guards a runaway scope. */
 const MAX_ASM_ROWS = 200;
@@ -129,6 +135,48 @@ const PER_MR_CTE = `
     LEFT JOIN chem ON chem.mr_id = m.id
   )`;
 
+type CoachingNoteRow = {
+  visit_id: string;
+  visit_log_id: string;
+  doctor_id: string;
+  doctor_name: string | null;
+  mr_id: string;
+  visit_stage: number;
+  code: CoachingNote["code"];
+  occurred_at: Date;
+};
+
+/**
+ * One note per (visit, SOFT_NUDGE code) on the MR's met doctor forms of one route day. A day's forms are naturally
+ * bounded by its route targets, so the list is not paginated. RLS scopes every table to the caller's subtree.
+ */
+async function coachingNotesOf(client: DbClient, mrId: string, planDate: string): Promise<CoachingNote[]> {
+  const { rows } = await client.query<CoachingNoteRow>(
+    `SELECT DISTINCT v.id AS visit_id, l.id AS visit_log_id, l.doctor_id, d.full_name AS doctor_name, l.mr_id, l.visit_stage,
+            c.code, coalesce(v.occurred_at, l.form_submitted_at, l.created_at) AS occurred_at
+     FROM public.doctor_visit_logs AS l
+     JOIN public.route_plans AS p ON p.id = l.route_plan_id
+     JOIN public.visits AS v ON v.route_stop_target_id = l.route_target_id
+     JOIN public.doctor_visit_answers AS x ON x.visit_log_id = l.id
+     CROSS JOIN LATERAL jsonb_array_elements_text(x.conflict_codes) AS c(code)
+     LEFT JOIN public.doctors AS d ON d.id = l.doctor_id
+     WHERE l.mr_id = $1::uuid AND p.plan_date = $2::date AND c.code = ANY($3::text[])
+     ORDER BY occurred_at ASC, visit_log_id ASC, c.code ASC`,
+    [mrId, planDate, SOFT_NUDGE_CODES],
+  );
+  return rows.map((row) => ({
+    visit_id: row.visit_id,
+    visit_log_id: row.visit_log_id,
+    doctor_id: row.doctor_id,
+    doctor_name: row.doctor_name,
+    mr_id: row.mr_id,
+    visit_stage: Number(row.visit_stage),
+    code: row.code,
+    message: contradictionRuleOf(row.code)?.message ?? "",
+    occurred_at: new Date(row.occurred_at).toISOString(),
+  }));
+}
+
 const chemistsOf = (row: ChemistRow): ChemistLifecycleCounts => ({
   new_chemists: Number(row.new_chemists),
   existing_chemists: Number(row.existing_chemists),
@@ -232,6 +280,7 @@ export function reportRoutes(deps: ReportDeps): RouteSpec[] {
   /**
    * Planned vs. completed KPIs for one MR, or for every MR in the caller's subtree, per route day and in total.
    * `?mrId=` names a single MR: an id outside the caller's subtree is indistinguishable from a missing one (404).
+   * A manager asking about one MR for one route day (the EOD report) also gets `coaching_notes`; an MR never does.
    */
   const mrSummary: RequestHandler = async (req, res) => {
     const { userId, role } = authOf(req);
@@ -269,6 +318,10 @@ export function reportRoutes(deps: ReportDeps): RouteSpec[] {
       const count = await client.query<{ n: number }>(`WITH ${scope} SELECT count(*)::int AS n FROM mrs`, [query.mrId ?? null]);
 
       const days = rows.map((row) => ({ date: row.date, ...kpiOf(row) }));
+      const coachingNotes =
+        mr !== null && range.from === range.to && COACHING_NOTE_READERS.includes(role)
+          ? await coachingNotesOf(client, mr.id, range.from)
+          : undefined;
       return {
         from: range.from,
         to: range.to,
@@ -276,6 +329,7 @@ export function reportRoutes(deps: ReportDeps): RouteSpec[] {
         mr_count: count.rows[0]?.n ?? 0,
         totals: days.reduce<KpiCounts>((sum, day) => addKpi(sum, kpiOf(day)), zeroKpi()),
         days,
+        ...(coachingNotes === undefined ? {} : { coaching_notes: coachingNotes }),
       };
     });
     res.status(200).json(body);

@@ -217,8 +217,9 @@ export async function recordDoctorVisit(ctx: ExecutionCtx, visit: ExecutionVisit
   if (visit.gpsMocked) reasons.push(QUALITY_REASONS.MOCK_GPS);
   const quarantined = clonedLogIds.length > 0 || visit.gpsMocked;
 
-  // Gate 3 (CX): only a CROSS_VISIT_CONFLICT against this MR's own recent answer costs Q x 0.5 on the current answers
-  // (and, through conflict_codes, the R contradiction count). SOFT_NUDGE codes are phone-only warnings: never stored.
+  // Gate 3 (CX), against this MR's own recent answers only. Every code found is stored on the current answers it
+  // touches. Only a CROSS_VISIT_CONFLICT costs Q x 0.5 (and, through conflict_codes, the R contradiction count); a
+  // SOFT_NUDGE code is a zero-penalty coaching note for the manager's EOD report.
   const history = await loadDoctorHistory(client, doctorId, visit.occurredAt);
   const observed = Object.fromEntries(form.answers.filter((a) => a.optionCode !== NOT_OBSERVED_OPTION_CODE).map((a) => [a.questionCode, a.optionCode]));
   const contradictions = detectDoctorContradictions({
@@ -226,11 +227,13 @@ export async function recordDoctorVisit(ctx: ExecutionCtx, visit: ExecutionVisit
     historicalAnswers: ownRecentAnswers(history.answers, { mrId: ctx.userId, occurredAtMs: Date.parse(visit.occurredAt) }),
     coreBlock: { timeSpent: form.timeSpent, evidenceLadder: form.evidenceLadder, hasPobOrSamplesHistory: history.hasPobOrSamples },
     hasDoctorWhatsappNumber: hasWhatsapp,
-  }).filter((found) => found.severity === "CROSS_VISIT_CONFLICT");
+  });
   const conflictsByQuestion = new Map<string, string[]>();
+  const halvedQuestions = new Set<string>();
   for (const found of contradictions) {
     for (const code of found.questionCodes.filter((c) => observed[c] !== undefined)) {
       conflictsByQuestion.set(code, [...(conflictsByQuestion.get(code) ?? []), found.code]);
+      if (found.severity === "CROSS_VISIT_CONFLICT") halvedQuestions.add(code);
     }
   }
 
@@ -269,7 +272,7 @@ export async function recordDoctorVisit(ctx: ExecutionCtx, visit: ExecutionVisit
 
   if (form.answers.length > 0) {
     const answerQ = (code: string) =>
-      quarantined ? 0 : roundQ(logQ * (conflictsByQuestion.has(code) ? CONTRADICTION_Q_FACTOR : 1));
+      quarantined ? 0 : roundQ(logQ * (halvedQuestions.has(code) ? CONTRADICTION_Q_FACTOR : 1));
     await client.query(
       `INSERT INTO public.doctor_visit_answers
          (visit_log_id, doctor_id, mr_id, visit_stage, question_code, option_code, other_text, source_tag, source_weight_s,

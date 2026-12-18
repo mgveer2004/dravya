@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 import { getQuestionsForStage, NOT_OBSERVED_OPTION_CODE, type Question } from "@dravya/shared";
 import {
   buildValidatedChemistPayload,
   buildValidatedDidNotMeetPayload,
   buildValidatedDoctorPayload,
-  evaluateDoctorSoftNudges,
   getApplicableLaunchSurvey,
   isKnownQuestionCode,
   questionsForStage,
@@ -167,25 +168,19 @@ describe("visit payload builders", () => {
   });
 });
 
-describe("doctor soft nudges", () => {
-  it("returns CX_CORE_TIME, CX_6, and CX_8 as non-blocking warnings", () => {
-    const nudges = evaluateDoctorSoftNudges({
-      currentAnswers: {
-        V4_Q3: "FIVE_PLUS_MIN",
-        V8_Q1: "WHATSAPP",
-        V8_Q4: "CLEARLY_WARMING_UP",
-        V8_Q5: "TENSE_DIFFICULT",
-      },
-      historicalAnswers: {},
-      coreBlock: { timeSpent: "UNDER_1_MIN", evidenceLadder: 2, hasPobOrSamplesHistory: false },
-      hasDoctorWhatsappNumber: false,
-    });
-    assert.deepEqual(
-      nudges.map((nudge) => nudge.code).sort(),
-      ["CX_6", "CX_8", "CX_CORE_TIME"],
-    );
-    assert.ok(nudges.every((nudge) => nudge.blocksSubmit === false && nudge.message.length > 20));
-    assert.match(nudges.find((nudge) => nudge.code === "CX_CORE_TIME")?.message ?? "", /under one minute/i);
-    assert.match(nudges.find((nudge) => nudge.code === "CX_8")?.message ?? "", /WhatsApp/);
+describe("doctor answer contradictions stay off the MR phone", () => {
+  it("the visit engine exposes no soft-nudge evaluator", async () => {
+    const engine = await import("../src/features/visits/execution-engine");
+    assert.equal("evaluateDoctorSoftNudges" in engine, false);
+  });
+
+  it("DoctorVisitForm neither evaluates contradictions nor renders a yellow reminder card", () => {
+    const visits = fileURLToPath(new URL("../src/features/visits", import.meta.url));
+    const form = readFileSync(`${visits}/components/DoctorVisitForm.tsx`, "utf8");
+    const ui = readFileSync(`${visits}/components/visit-form-ui.tsx`, "utf8");
+    for (const banned of ["NudgeCard", "evaluateDoctorSoftNudges", "detectDoctorContradictions", "CX_"]) {
+      assert.equal(form.includes(banned), false, banned);
+    }
+    assert.equal(ui.includes("NudgeCard"), false);
   });
 });

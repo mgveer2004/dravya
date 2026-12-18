@@ -368,23 +368,6 @@ export function YesNo({
   );
 }
 
-export function NudgeCard({ messages }: { messages: readonly string[] }) {
-  if (messages.length === 0) return null;
-  return (
-    <View style={styles.nudge} accessibilityRole="alert" accessibilityLiveRegion="polite">
-      <Ionicons name="alert-circle-outline" size={20} color={colors.status.warning.fg} />
-      <View style={styles.nudgeText}>
-        <Text style={styles.nudgeTitle}>Quick double-check...</Text>
-        {messages.map((message, index) => (
-          <Text key={`${index}-${message.slice(0, 24)}`} style={styles.nudgeBody}>
-            {message}
-          </Text>
-        ))}
-      </View>
-    </View>
-  );
-}
-
 export function PrivateNoteField({ value, onChange, error }: { value: string; onChange: (value: string) => void; error?: string | null }) {
   return (
     <View style={styles.field}>
@@ -617,19 +600,5 @@ const styles = StyleSheet.create({
     borderRadius: 5,
     backgroundColor: colors.field.primary,
   },
-
-  nudge: {
-    flexDirection: "row",
-    alignItems: "flex-start",
-    gap: spacing.sm,
-    padding: 14,
-    borderRadius: 16,
-    backgroundColor: colors.status.warning.bg,
-    borderWidth: 1,
-    borderColor: colors.status.warning.border,
-  },
-  nudgeText: { flex: 1, gap: spacing.xxs },
-  nudgeTitle: { ...typography.bodyStrong, color: colors.status.warning.fg },
-  nudgeBody: { ...typography.body, color: colors.text },
   counter: { ...typography.caption, color: VISIT_MUTED_SLATE, textAlign: "right" },
 });

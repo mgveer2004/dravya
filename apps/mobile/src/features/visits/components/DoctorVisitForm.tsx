@@ -27,7 +27,7 @@ import {
   doctorFormToJson,
   type DoctorFormState,
 } from "../doctor-form-model";
-import { evaluateDoctorSoftNudges, questionsForStage, resolveDoctorNextVisitStage } from "../execution-engine";
+import { resolveDoctorNextVisitStage } from "../execution-engine";
 import { cleanAmount } from "../form-values";
 import { useVisitDraftPersistence } from "../use-visit-draft";
 import { DoctorStageQuestions } from "./DoctorStageQuestions";
@@ -40,7 +40,6 @@ import {
   ChoiceChips,
   EvidenceLadderList,
   FormLoading,
-  NudgeCard,
   PrivateNoteField,
   SectionCard,
   StickyFooter,
@@ -169,21 +168,6 @@ export function DoctorVisitForm({
   useEffect(() => {
     scrollRef.current?.scrollTo({ y: 0, animated: false });
   }, [step]);
-
-  const stageCodes = new Set<string>(questionsForStage(visitStage).map((question) => question.code));
-  const currentAnswers: Record<string, string> = {};
-  for (const [code, answer] of Object.entries(state.answers)) {
-    if (stageCodes.has(code) && answer.optionCode) currentAnswers[code] = answer.optionCode;
-  }
-  const typedWhatsapp = state.answers.V8_Q1?.capturedWhatsappNumber ?? "";
-  const nudges = ready
-    ? evaluateDoctorSoftNudges({
-        currentAnswers,
-        historicalAnswers: {},
-        coreBlock: { timeSpent: state.timeSpent ?? "", evidenceLadder: state.evidenceLadder ?? 0, hasPobOrSamplesHistory: false },
-        hasDoctorWhatsappNumber: meta.hasWhatsappNumber || Boolean(typedWhatsapp.trim()),
-      })
-    : [];
 
   const patch = (partial: Partial<DoctorFormState>) => setState((current) => ({ ...current, ...partial }));
   const finalStep = !profiling || step === 2;
@@ -342,16 +326,13 @@ export function DoctorVisitForm({
             )}
 
             {finalStep ? (
-              <>
-                <SectionCard>
-                  <PrivateNoteField
-                    value={state.privateNote}
-                    onChange={(privateNote) => patch({ privateNote })}
-                    error={errors.privateNote ?? null}
-                  />
-                </SectionCard>
-                <NudgeCard messages={nudges.map((nudge) => nudge.message)} />
-              </>
+              <SectionCard>
+                <PrivateNoteField
+                  value={state.privateNote}
+                  onChange={(privateNote) => patch({ privateNote })}
+                  error={errors.privateNote ?? null}
+                />
+              </SectionCard>
             ) : null}
           </>
         ) : null}

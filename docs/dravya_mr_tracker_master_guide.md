@@ -436,6 +436,7 @@ Every dot shows **last seen X min ago**. The tag is chosen in this order:
 | Formal divert | Rahul skipped Dr. Iyer. Reason recorded (`MR_DIVERTED`). |
 | End of day | Unfinished visits labeled "Unfinished visit because the workday ended" (`EOD_AUTO_DIVERT`). |
 | Daily summary | 12 planned, 9 submitted, 1 Did Not Meet, 1 formal divert, 1 left without submit. |
+| Coaching notes | In one MR's EOD report: "Dr. Sharma, Visit 4: You spent under one minute with the doctor today, but the doctor usually gives five minutes or more." No penalty; the MR never sees it (Section 19). |
 | Pending Approvals | New doctors and chemists waiting for Approve or Reject. |
 | Unanswered badge | A visit where the MR picked "Did not get answer" on 3 or 4 of the 5 questions shows a **3/5 Unanswered** or **4/5 Unanswered** warning badge. |
 | Shelf Stock Checked Today | A marker on any chemist or Dispensing Doctor where the MR completed the optional Shelf Stock Check (Section B) that day, on a met or Did Not Meet visit. |
@@ -572,9 +573,9 @@ Compared: the same MR's met doctor forms at the same visit stage (1–9) whose f
 
 ### CX Answer Contradictions
 
-One shared rule set (`packages/shared/src/contradictions.ts`) runs on the phone and on the server. A rule fires only when the form being filled in answers one of its questions, so an old conflict is never repeated on later visits. Every code has a severity:
+One shared rule set (`packages/shared/src/contradictions.ts`) runs **on the server only**, when a met doctor form syncs. The MR phone never evaluates it and never shows a contradiction reminder: there is no yellow warning on the visit form. A rule fires only when the form being filled in answers one of its questions, so an old conflict is never repeated on later visits. Every code has a severity:
 
-* **`SOFT_NUDGE`**: an unusual but possible combination. The phone shows it as a yellow warning that never blocks Submit. The server ignores it completely: no Q change, no `conflict_codes` entry, no `quarantine_reasons` entry, nothing toward R.
+* **`SOFT_NUDGE`**: an unusual but possible combination. Zero penalty. The server records the code silently on the matching current answers' `conflict_codes`, and nothing else changes: Q stays **1.0**, `is_quarantined` stays `false`, there is no `quarantine_reasons` entry, nothing counts toward R, and the KPIs are untouched. The MR still gets a plain `ACCEPTED`. The code is shown only to managers, as an EOD coaching note (see below).
 * **`CROSS_VISIT_CONFLICT`**: two answers that cannot both be true. The server lowers Q, as described below.
 
 | Code | Questions | Fires when | Severity |
@@ -589,14 +590,26 @@ One shared rule set (`packages/shared/src/contradictions.ts`) runs on the phone 
 | `CX_8` | `V8_Q1` | WhatsApp chosen, but no WhatsApp number on file or captured | `SOFT_NUDGE` |
 | `CX_CORE_TIME` | `V4_Q3` + Core Block | **on the Visit 4 form itself**: `V4_Q3 = FIVE_PLUS_MIN` and time spent `UNDER_1_MIN`. A Visit 5, 6 or 10+ Core Block is never compared with an old Visit 4 answer. | `SOFT_NUDGE` |
 
-The phone checks only the form being filled in, so today it shows `CX_6`, `CX_8` and `CX_CORE_TIME`. `CX_1`, `CX_2`, `CX_3` and `CX_5` need earlier answers, which the phone does not pass yet.
-
-**`CX_4` / `CX_7` on the server.** For each question, the server takes the doctor's latest earlier answer that is not quarantined and not "Not observed", from a visit that happened **strictly before** the current visit's `occurred_at`. Answers are ordered by real visit time: the visit's `occurred_at`, else the form submit time, never the server insert time. Row-level security hides another MR's visit logs, so their answers fall back to the server insert time. That answer counts against the MR only when both are true:
+**Earlier answers.** For each question, the server takes the doctor's latest earlier answer that is not quarantined and not "Not observed", from a visit that happened **strictly before** the current visit's `occurred_at`. Answers are ordered by real visit time: the visit's `occurred_at`, else the form submit time, never the server insert time. Row-level security hides another MR's visit logs, so their answers fall back to the server insert time. That answer is compared with the current form only when both are true:
 
 * it was given by the **same MR**. A different MR's answer (territory split, handover, reliever) is a different reading, not a contradiction. If another MR answered last, the MR's own older answer is not used instead.
 * it is from the last **90 days** before the current visit.
 
-An offline visit done earlier that syncs after a later visit is never compared with that later visit. Consequence: Q × **0.5** on the current form's answers to the rule's questions, and the code is added to their `conflict_codes`. The form itself keeps its Q, is not quarantined, gets no `quarantine_reasons` entry, and its stage still advances. Each form carrying `CX_4` or `CX_7` counts once toward the R contradiction penalty (weight **0.25**). R counts only these two codes, so a soft code left on an older row never costs R.
+An offline visit done earlier that syncs after a later visit is never compared with that later visit. The same rule applies to both severities, so a handover or a reliever never creates a coaching note either.
+
+**`CX_4` / `CX_7` consequence.** Q × **0.5** on the current form's answers to the rule's questions, and the code is added to their `conflict_codes`. The form itself keeps its Q, is not quarantined, gets no `quarantine_reasons` entry, and its stage still advances. Each form carrying `CX_4` or `CX_7` counts once toward the R contradiction penalty (weight **0.25**). R counts only these two codes, so a `SOFT_NUDGE` code on `conflict_codes` never costs R.
+
+**`SOFT_NUDGE` coaching notes (manager EOD report).** `GET /api/reports/mr-summary?mrId=<MR>&from=<day>&to=<day>` returns `coaching_notes` when the caller is an ASM, RBM, Senior Manager or CEO whose subtree holds that MR, for one route day (`from` = `to`). It lists one note per visit and soft code, oldest first:
+
+| Field | Meaning |
+| :--- | :--- |
+| `visit_id`, `visit_log_id` | The visit (`visits.id`) and its doctor form (`doctor_visit_logs.id`). |
+| `doctor_id`, `doctor_name` | The doctor. The name is null only if the doctor is no longer visible to the caller. |
+| `mr_id`, `visit_stage` | The MR and the visit stage (1–9). |
+| `code`, `message` | One of the 7 `SOFT_NUDGE` codes and its plain-English rule message from `contradictions.ts`. |
+| `occurred_at` | The visit's real time. |
+
+`coaching_notes` holds only the 7 `SOFT_NUDGE` codes. `CX_4`, `CX_7`, AQ-1, AQ-3 and CV-2 never appear in it. The key is omitted entirely when an MR calls the endpoint (even with their own `mrId`), when a manager asks for the whole subtree (no `mrId`), and when the range spans more than one day.
 
 ### CV-2 Chemist Contradiction (`CV_2_CHEMIST_CONTRADICTION`)
 

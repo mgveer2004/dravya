@@ -1,6 +1,7 @@
 /**
- * Doctor answer contradiction detector (Step 4.5). Pure and dependency-free so the mobile app can show soft
- * yellow nudges and the API can raise quality flags from the exact same rules.
+ * Doctor answer contradiction detector (Step 4.5). Pure and dependency-free. The API runs it on every met doctor
+ * form: CROSS_VISIT_CONFLICT codes lower Q, SOFT_NUDGE codes become silent manager coaching notes. The MR never sees
+ * either.
  *
  * Rules look at the historical answers merged with the current form (current wins), but a rule only fires when
  * the current form touches one of its questions, so an old conflict is not repeated on every later visit.
@@ -20,9 +21,10 @@ export const CONTRADICTION_CODES = [
 export type ContradictionCode = (typeof CONTRADICTION_CODES)[number];
 
 /**
- * SOFT_NUDGE: a plausible-but-odd combination, shown as a non-blocking yellow warning on the phone only; the server
- * never lowers Q or R for it. CROSS_VISIT_CONFLICT: two answers that cannot both be true; the server halves Q on the
- * current answers and counts it toward R (same MR, recent prior answer only; see recordDoctorVisit).
+ * SOFT_NUDGE: a plausible-but-odd combination. Stored on the answer's conflict_codes with zero penalty (Q, quarantine,
+ * R and KPIs untouched) and shown only to managers as an EOD coaching note. CROSS_VISIT_CONFLICT: two answers that
+ * cannot both be true; the server halves Q on the current answers and counts it toward R (same MR, recent prior
+ * answer only; see recordDoctorVisit).
  */
 export type ContradictionSeverity = "SOFT_NUDGE" | "CROSS_VISIT_CONFLICT";
 
@@ -134,10 +136,23 @@ const RULES: readonly Rule[] = [
   },
 ];
 
-/** The codes the server penalises (Q x 0.5 and the R contradiction count). Every other code is a phone-only nudge. */
+/** The codes the server penalises (Q x 0.5 and the R contradiction count). */
 export const CROSS_VISIT_CONFLICT_CODES: readonly ContradictionCode[] = RULES.filter(
   (rule) => rule.severity === "CROSS_VISIT_CONFLICT",
 ).map((rule) => rule.code);
+
+/** The zero-penalty codes: recorded on conflict_codes and surfaced only as manager coaching notes. */
+export const SOFT_NUDGE_CODES: readonly ContradictionCode[] = RULES.filter((rule) => rule.severity === "SOFT_NUDGE").map(
+  (rule) => rule.code,
+);
+
+/**
+ * The rule behind a stored code, or null for anything else found on conflict_codes (e.g. CV_2_CHEMIST_CONTRADICTION).
+ */
+export const contradictionRuleOf = (code: string): Omit<DoctorContradiction, "questionCodes"> | null => {
+  const rule = RULES.find((candidate) => candidate.code === code);
+  return rule ? { code: rule.code, message: rule.message, severity: rule.severity } : null;
+};
 
 export const detectDoctorContradictions = (input: DoctorContradictionInput): DoctorContradiction[] => {
   const merged: Record<string, string> = { ...input.historicalAnswers, ...input.currentAnswers };

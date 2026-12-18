@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { CONTRADICTION_CODES, contradictionRuleOf } from "./contradictions.ts";
 import { CursorPaginationQuerySchema } from "./pagination.ts";
 
 /**
@@ -91,6 +92,26 @@ const PersonSchema = z.strictObject({
   employee_code: z.string().nullable(),
 });
 
+/**
+ * One SOFT_NUDGE code recorded on a met doctor form, for the manager's EOD coaching. Zero penalty: the form keeps
+ * Q = 1, is not quarantined and costs nothing toward R or the KPIs. One note per (visit, code).
+ */
+export const CoachingNoteSchema = z.strictObject({
+  visit_id: z.uuid(),
+  visit_log_id: z.uuid(),
+  doctor_id: z.uuid(),
+  /** Null only when the doctor is no longer visible to the caller (e.g. the Area moved out of their territory). */
+  doctor_name: z.string().nullable(),
+  mr_id: z.uuid(),
+  visit_stage: z.number().int().min(1).max(9),
+  code: z.enum(CONTRADICTION_CODES).refine((code) => contradictionRuleOf(code)?.severity === "SOFT_NUDGE", {
+    message: "Only SOFT_NUDGE codes are coaching notes",
+  }),
+  message: z.string().min(1),
+  occurred_at: z.iso.datetime(),
+});
+export type CoachingNote = z.infer<typeof CoachingNoteSchema>;
+
 export const MrSummaryResponseSchema = z.strictObject({
   from: reportDateSchema,
   to: reportDateSchema,
@@ -99,6 +120,11 @@ export const MrSummaryResponseSchema = z.strictObject({
   mr_count: z.number().int().nonnegative(),
   totals: KpiCountsSchema,
   days: z.array(KpiCountsSchema.extend({ date: reportDateSchema })),
+  /**
+   * Manager-only EOD coaching notes, oldest first. Present only when an ASM / RBM / SENIOR_MANAGER / CEO asks about one
+   * MR (`?mrId=`) for one route day (`from` = `to`); never present when the caller is an MR.
+   */
+  coaching_notes: z.array(CoachingNoteSchema).optional(),
 });
 export type MrSummaryResponse = z.infer<typeof MrSummaryResponseSchema>;
 

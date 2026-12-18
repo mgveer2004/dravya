@@ -3,11 +3,14 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { after, before, describe, it } from "node:test";
 import {
+  contradictionRuleOf,
   CROSS_VISIT_CONFLICT_CODES,
   detectDoctorContradictions,
   getQuestionsForStage,
+  MrSummaryResponseSchema,
   NOT_OBSERVED_OPTION_CODE,
   QUESTION_BANK_VERSION,
+  SOFT_NUDGE_CODES,
   type DoctorContradictionInput,
   type Question,
 } from "@dravya/shared";
@@ -99,9 +102,10 @@ describe("answer quality fairness: CX soft nudges, same-MR CX conflicts, trusted
     formSubmittedAt: iso(-100),
     ...over,
   });
+  /** The MR always gets a plain ACCEPTED: no Q, quarantine or coaching code ever reaches the device. */
   const syncDoctor = async (key: string, form: Json, itemOver: Json = {}) => {
     const item = visitItem(await h.targetOf("MR1_TODAY", key), { doctorVisitExecution: form }, itemOver);
-    accepted((await h.sync("MR1", [item]))[0]!);
+    assert.deepEqual((await h.sync("MR1", [item]))[0], { client_uuid: item.client_uuid, status: "ACCEPTED" });
     return item.client_uuid as string;
   };
 
@@ -162,8 +166,11 @@ describe("answer quality fairness: CX soft nudges, same-MR CX conflicts, trusted
   const reliabilityOf = async () =>
     (await owner<Json>("SELECT contradiction_count, cv2_mismatch_count FROM public.mr_reliability_scores WHERE mr_id = $1", [h.uid("MR1")]))[0]!;
 
-  /** The visit is untouched by Gate 3: log Q 1 with no reasons, every answer at Q 1 with no conflict code. */
-  const assertUnpenalised = async (clientUuid: string) => {
+  /**
+   * The visit carries no Gate 3 penalty: log Q 1 with no reasons, every answer at Q 1 and not quarantined. The only
+   * conflict codes are the zero-penalty SOFT_NUDGE coaching codes in `softCodes` (question -> codes); none by default.
+   */
+  const assertUnpenalised = async (clientUuid: string, softCodes: Record<string, string[]> = {}) => {
     const log = await logOf(clientUuid);
     assert.equal(log.is_quarantined, false, clientUuid);
     assert.equal(Number(log.quality_multiplier_q), 1, clientUuid);
@@ -172,7 +179,8 @@ describe("answer quality fairness: CX soft nudges, same-MR CX conflicts, trusted
     assert.ok(answers.length > 0 || log.visit_stage === 10);
     for (const a of answers) {
       assert.equal(a.q, 1, a.question_code);
-      assert.deepEqual(a.conflict_codes, [], a.question_code);
+      assert.equal(a.is_quarantined, false, a.question_code);
+      assert.deepEqual(a.conflict_codes, softCodes[a.question_code as string] ?? [], a.question_code);
     }
   };
 
@@ -184,11 +192,12 @@ describe("answer quality fairness: CX soft nudges, same-MR CX conflicts, trusted
     await h.close();
   });
 
-  describe("SOFT_NUDGE codes never cost Q or R on the server", () => {
+  describe("SOFT_NUDGE codes are recorded silently and never cost Q or R on the server", () => {
     it("Visit 4: CX_CORE_TIME on the form itself and CX_1 against the MR's own Visit 2 answer", async () => {
       await seedAnswer({ doctor: "Gon20", mr: "MR1", questionCode: "V2_Q1", optionCode: "VERY_HIGH_100_PLUS", secondsAgo: 10 * DAY_S });
       const visit = await syncDoctor("Gon20", doctorForm(4, stageAnswers(4, 0, { V4_Q3: "FIVE_PLUS_MIN" }), { timeSpent: "UNDER_1_MIN" }));
-      await assertUnpenalised(visit);
+      await assertUnpenalised(visit, { V4_Q3: ["CX_1", "CX_CORE_TIME"] });
+      assert.equal((await reliabilityOf()).contradiction_count, 0);
     });
 
     it("Visit 5 / Visit 10 with under one minute are never nagged by an old Visit 4 answer; CX_2 and CX_5 stay soft", async () => {
@@ -199,7 +208,7 @@ describe("answer quality fairness: CX soft nudges, same-MR CX conflicts, trusted
         "Gon50",
         doctorForm(5, stageAnswers(5, 0, { V5_Q1: "LOW", V5_Q5: "VERY_INTERESTED" }), { timeSpent: "UNDER_1_MIN" }),
       );
-      await assertUnpenalised(visit5);
+      await assertUnpenalised(visit5, { V5_Q1: ["CX_5"], V5_Q5: ["CX_2"] });
 
       await seedAnswer({ doctor: "Gwm45", mr: "MR1", questionCode: "V4_Q3", optionCode: "FIVE_PLUS_MIN", secondsAgo: 20 * DAY_S });
       const visit10 = await syncDoctor("Gwm45", doctorForm(10, [], { timeSpent: "UNDER_1_MIN" }));
@@ -208,13 +217,15 @@ describe("answer quality fairness: CX soft nudges, same-MR CX conflicts, trusted
 
     it("Visit 6 CX_3 and Visit 8 CX_6 + CX_8 (WhatsApp with no number) stay soft; R counts no contradiction", async () => {
       await seedAnswer({ doctor: "Gwmns", mr: "MR1", questionCode: "V3_Q5", optionCode: "YES_REGULARLY", secondsAgo: 15 * DAY_S });
-      await assertUnpenalised(await syncDoctor("Gwmns", doctorForm(6, stageAnswers(6, 0, { V6_Q1: "NO_SAMPLES_GIVEN" }))));
+      await assertUnpenalised(await syncDoctor("Gwmns", doctorForm(6, stageAnswers(6, 0, { V6_Q1: "NO_SAMPLES_GIVEN" }))), {
+        V6_Q1: ["CX_3"],
+      });
 
       const visit8 = await syncDoctor(
         "Gdnm45",
         doctorForm(8, stageAnswers(8, 0, { V8_Q1: "WHATSAPP", V8_Q4: "CLEARLY_WARMING_UP", V8_Q5: "TENSE_DIFFICULT" })),
       );
-      await assertUnpenalised(visit8);
+      await assertUnpenalised(visit8, { V8_Q1: ["CX_8"], V8_Q4: ["CX_6"], V8_Q5: ["CX_6"] });
       assert.equal((await reliabilityOf()).contradiction_count, 0);
     });
   });
@@ -269,6 +280,65 @@ describe("answer quality fairness: CX soft nudges, same-MR CX conflicts, trusted
       );
       await assertUnpenalised(offline);
       assert.equal((await reliabilityOf()).contradiction_count, 2, "none of the fair cases added to R");
+    });
+  });
+
+  describe("EOD coaching notes on GET /api/reports/mr-summary: managers only, SOFT_NUDGE codes only", () => {
+    const report = async (who: string, query: string) =>
+      MrSummaryResponseSchema.parse(h.ok(await h.call(who, "GET", `/api/reports/mr-summary?${query}`)));
+    const mr1Day = () => `mrId=${h.uid("MR1")}&from=${h.today}&to=${h.today}`;
+
+    it("the ASM gets each soft code of MR1's day once per visit with doctor info and the rule's message; CX_4 / CX_7 never leak", async () => {
+      const notes = (await report("ASM1", mr1Day())).coaching_notes ?? assert.fail("coaching_notes missing for the ASM");
+      const keyOf = Object.fromEntries(Object.entries(h.ent).map(([key, id]) => [id, key]));
+      assert.deepEqual(notes.map((n) => `${keyOf[n.doctor_id]}:${n.code}`).sort(), [
+        "Gdnm45:CX_6", "Gdnm45:CX_8", "Gon20:CX_1", "Gon20:CX_CORE_TIME", "Gon50:CX_2", "Gon50:CX_5", "Gwmns:CX_3",
+      ]);
+      assert.ok(notes.every((n) => SOFT_NUDGE_CODES.includes(n.code) && !CROSS_VISIT_CONFLICT_CODES.includes(n.code)));
+
+      const [gon20] = await owner<Json>(
+        `SELECT v.id AS visit_id, l.id AS visit_log_id, d.full_name, v.occurred_at
+         FROM public.visits AS v
+         JOIN public.doctor_visit_logs AS l ON l.route_target_id = v.route_stop_target_id
+         JOIN public.doctors AS d ON d.id = l.doctor_id
+         WHERE v.route_stop_target_id = $1`,
+        [await h.targetOf("MR1_TODAY", "Gon20")],
+      );
+      assert.deepEqual(notes.find((n) => n.code === "CX_CORE_TIME"), {
+        visit_id: gon20!.visit_id,
+        visit_log_id: gon20!.visit_log_id,
+        doctor_id: h.ent.Gon20,
+        doctor_name: gon20!.full_name,
+        mr_id: h.uid("MR1"),
+        visit_stage: 4,
+        code: "CX_CORE_TIME",
+        message: contradictionRuleOf("CX_CORE_TIME")!.message,
+        occurred_at: new Date(gon20!.occurred_at).toISOString(),
+      });
+      assert.match(notes.find((n) => n.code === "CX_8")!.message, /WhatsApp/);
+
+      // The penalised codes are on record (Q x 0.5, counted in R) yet stay out of the coaching notes.
+      const [hard] = await owner<{ n: number }>(
+        "SELECT count(*)::int AS n FROM public.doctor_visit_answers WHERE mr_id = $1 AND conflict_codes ?| $2::text[] AND quality_multiplier_q = 0.5",
+        [h.uid("MR1"), CROSS_VISIT_CONFLICT_CODES],
+      );
+      assert.equal(hard!.n, 2);
+      assert.equal((await reliabilityOf()).contradiction_count, 2, "the seven soft notes add nothing to R");
+
+      for (const who of ["RBM1", "SM", "CEO"]) assert.deepEqual((await report(who, mr1Day())).coaching_notes, notes, who);
+      h.fails(await h.call("ASM2", "GET", `/api/reports/mr-summary?${mr1Day()}`), 404, "MR_NOT_FOUND");
+    });
+
+    it("an MR never receives coaching notes, not even about their own day; nor does a subtree or multi-day manager view", async () => {
+      for (const query of [`from=${h.today}&to=${h.today}`, mr1Day()]) {
+        const own = h.ok(await h.call("MR1", "GET", `/api/reports/mr-summary?${query}`));
+        MrSummaryResponseSchema.parse(own);
+        assert.equal("coaching_notes" in own, false, query);
+        assert.equal(JSON.stringify(own).includes("CX_"), false, query);
+      }
+      const yesterday = new Date(Date.parse(`${h.today}T00:00:00Z`) - DAY_MS).toISOString().slice(0, 10);
+      assert.equal("coaching_notes" in (await report("ASM1", `from=${h.today}&to=${h.today}`)), false, "subtree aggregate");
+      assert.equal("coaching_notes" in (await report("ASM1", `mrId=${h.uid("MR1")}&from=${yesterday}&to=${h.today}`)), false, "range");
     });
   });
 
