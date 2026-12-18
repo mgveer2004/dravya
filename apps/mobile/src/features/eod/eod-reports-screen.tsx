@@ -7,6 +7,7 @@ import { getCurrentIstDateString } from "../../utils/ist-date";
 import { EodBagCard } from "./components/eod-bag-card";
 import { EodDateBar } from "./components/eod-date-bar";
 import { EodDatePickerSheet } from "./components/eod-date-picker-sheet";
+import { EodDivertedList } from "./components/eod-diverted-list";
 import { EodHeaderCard } from "./components/eod-header-card";
 import { EodKpiGrid } from "./components/eod-kpi-grid";
 import { EodPendingBanner } from "./components/eod-pending-banner";
@@ -77,6 +78,7 @@ function EodReportBody({ view, onRetry }: { view: EodView; onRetry: () => void }
       <EodBagCard bag={view.bag} />
       <EodVisitList title="Doctors Visited" icon="medkit-outline" visits={view.doctorVisits} empty={view.doctorsEmpty} />
       <EodVisitList title="Chemist Audits" icon="storefront-outline" visits={view.chemistAudits} empty={view.chemistsEmpty} />
+      {view.divertedStops.length > 0 ? <EodDivertedList stops={view.divertedStops} /> : null}
     </>
   );
 }

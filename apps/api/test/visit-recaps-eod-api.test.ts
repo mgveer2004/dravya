@@ -13,7 +13,7 @@ import {
   routeWeekStart,
   type Question,
 } from "@dravya/shared";
-import { createFieldHarness, iso, visitItem, type Harness, type Json } from "./support/field-harness.ts";
+import { closingItem, createFieldHarness, iso, visitItem, type Harness, type Json } from "./support/field-harness.ts";
 
 const DAY_MS = 86_400_000;
 
@@ -32,6 +32,10 @@ const profilingOf = (stage: number, answers: Json[]) =>
 
 /** Response fields that must never reach a recap: profiling, flags, Q / R, GPS and who-visited internals. */
 const FORBIDDEN = /conflict|quarantin|quality|reliab|latitude|longitude|sniper|watermark|profiling|answers|option_code|question|visit_stage|deviation|mr_name|mr_user_id|CX_|V[1-9]_Q[1-5]/i;
+
+const DIVERTED_STOP_KEYS = [
+  "entity_id", "entity_name", "entity_type", "micro_area_name", "occurred_at", "reason", "reason_code", "status", "target_id", "visit_id",
+];
 
 /**
  * Pre-Gate 3 over real Express HTTP against PGlite with forced RLS. MR1 works today's route in BLR Area 1 (Areas:
@@ -132,13 +136,21 @@ describe("Pre-Gate 3: single-day EOD detail and territory-safe visit recaps (HTT
             { productId: h.ids.P2, status: "OUT_OF_STOCK" },
           ],
           dravyaCounterIssue: "NONE",
-          pobAmountInr: 800,
+          pobAmountInr: 5000,
           formOpenedAt: iso(-700),
           formSubmittedAt: iso(-600),
         },
       },
       -600,
     );
+    // Two manual diverts (synced newest first) and two end-of-day closes of still-planned targets.
+    const closings = [
+      { ...closingItem("MR_DIVERTED", await h.targetOf("MR1_TODAY", "Sdiv"), { divert_reason: "Road / Access Issue" }), occurred_at: iso(-400) },
+      { ...closingItem("MR_DIVERTED", await h.targetOf("MR1_TODAY", "Yel1"), { divert_reason: "Clinic Closed: shutter down" }), occurred_at: iso(-900) },
+      { ...closingItem("EOD_AUTO_DIVERT", await h.targetOf("MR1_TODAY", "Eod2")), occurred_at: iso(-100) },
+      { ...closingItem("EOD_AUTO_DIVERT", await h.targetOf("MR1_TODAY", "Eod1")), occurred_at: iso(-90) },
+    ];
+    for (const result of await h.sync("MR1", closings)) assert.equal(result.status, "ACCEPTED");
   });
   after(async () => {
     await h.close();
@@ -163,7 +175,7 @@ describe("Pre-Gate 3: single-day EOD detail and territory-safe visit recaps (HTT
             { product_id: h.ids.P2, product_name: "Cough Syrup", total_units: 2 },
             { product_id: h.ids.P1, product_name: "Paracetamol 650", total_units: 8 },
           ],
-          pob: { doctor_total_inr: 1500, chemist_total_inr: 800 },
+          pob: { doctor_total_inr: 1500, chemist_total_inr: 5000 },
         });
 
         assert.deepEqual(
@@ -205,11 +217,110 @@ describe("Pre-Gate 3: single-day EOD detail and territory-safe visit recaps (HTT
               visit_status: "ON_SITE",
               audit_summary:
                 "You checked shelf stock for 2 products at Pharmacy Clnk. In stock: Paracetamol 650 (10 units). Out of stock: Cough Syrup. " +
-                "Chemist sees Dravya prescriptions regularly from Dr. Field Dlinked.",
+                "Chemist sees Dravya prescriptions regularly from Dr. Field Dlinked. POB recorded: ₹5,000.",
             },
           ],
         );
+        // Every chemist rupee in the bag is traceable to the audit card that recorded it.
+        assert.equal(eod.bag_rollup.pob.chemist_total_inr, 5000);
+        assert.ok(audits.every((a) => a.audit_summary.endsWith("POB recorded: ₹5,000.")));
       }
+    });
+
+    it("diverted_stops: manual diverts oldest first with the MR's reason, then end-of-day closes in stop order; reconciles with the KPIs", async () => {
+      const expected = [
+        ["Yel1", "MR_DIVERTED", null, "Clinic Closed: shutter down"],
+        ["Sdiv", "MR_DIVERTED", null, "Road / Access Issue"],
+        ["Eod1", "EOD_AUTO_DIVERT", "ROUTE_ENDED", null],
+        ["Eod2", "EOD_AUTO_DIVERT", "ROUTE_ENDED", null],
+      ].map(([key, status, code, reason]) => ({ entity_id: h.ent[key!], entity_name: `Dr. Field ${key}`, status, reason_code: code, reason }));
+      let mrStops: Json[] | null = null;
+      for (const who of ["MR1", "ASM1", "RBM1", "SM", "CEO"]) {
+        const body = await report(who, who === "MR1" ? `from=${h.today}&to=${h.today}` : mr1Day());
+        const stops = body.eod_detail.diverted_stops as Json[];
+        assert.deepEqual(
+          stops.map((s) => ({ entity_id: s.entity_id, entity_name: s.entity_name, status: s.status, reason_code: s.reason_code, reason: s.reason })),
+          expected,
+          who,
+        );
+        assert.equal(stops.length, body.totals.mr_diverted + body.totals.eod_auto_divert, `${who}: reconciles with the KPI counts`);
+        assert.deepEqual([body.totals.mr_diverted, body.totals.eod_auto_divert], [2, 2], who);
+        for (const s of stops) {
+          assert.deepEqual(Object.keys(s).sort(), DIVERTED_STOP_KEYS, who);
+          assert.equal(s.entity_type, "DOCTOR");
+          assert.equal(s.micro_area_name, "Block 1");
+          assert.ok(s.visit_id && s.target_id && s.occurred_at, `${who}: a synced closing has its visit row and time`);
+        }
+        assert.equal(stops[0]!.target_id, await h.targetOf("MR1_TODAY", "Yel1"));
+        assert.doesNotMatch(JSON.stringify(stops), /latitude|longitude|sniper|watermark|accuracy|quality|profiling|conflict|CX_|deviation/i);
+        if (mrStops === null) mrStops = stops;
+        else assert.deepEqual(stops, mrStops, `${who}: same rows as the MR's own view`);
+      }
+    });
+
+    it("diverted_stops after the 11:30 PM IST auto-close: no visit row, the target's close time, ROUTE_AUTO_CLOSED", async () => {
+      const date = dayOf(12);
+      const [plan] = await owner<{ id: string }>(
+        `INSERT INTO public.route_plans
+           (mr_user_id, planned_by, plan_date, week_start_date, day_type, status, published_at, route_started_at, route_ended_at)
+         VALUES ($1, $2, $3::date, $4::date, 'WORKDAY', 'PUBLISHED', now(),
+                 ($3::date + time '09:00') AT TIME ZONE 'Asia/Kolkata', ($3::date + time '23:30') AT TIME ZONE 'Asia/Kolkata')
+         RETURNING id`,
+        [h.uid("MR1"), h.uid("ASM1"), date, routeWeekStart(date)],
+      );
+      const at = async (time: string) =>
+        new Date(
+          Number((await owner<{ ms: string }>("SELECT (extract(epoch FROM ($1::date + $2::time) AT TIME ZONE 'Asia/Kolkata') * 1000)::bigint::text AS ms", [date, time]))[0]!.ms),
+        ).toISOString();
+      const stopOf = async (sequence: number, status: string, divertReason: string | null = null) =>
+        (await owner<{ id: string }>(
+          "INSERT INTO public.route_plan_stops (route_plan_id, sequence, origin, status, added_by, divert_reason) VALUES ($1, $2, 'ASM_PLANNED', $3, $4, $5) RETURNING id",
+          [plan!.id, sequence, status, h.uid("ASM1"), divertReason],
+        ))[0]!.id;
+      const targetOf = async (stop: string, kind: "DOCTOR" | "CHEMIST", entity: string, status: string, finishedAt: string) =>
+        (await owner<{ id: string }>(
+          "INSERT INTO public.route_stop_targets (route_plan_stop_id, target_type, doctor_id, chemist_id, status, finished_at) VALUES ($1, $2::public.target_type, $3, $4, $5, $6::timestamptz) RETURNING id",
+          [stop, kind, kind === "DOCTOR" ? entity : null, kind === "CHEMIST" ? entity : null, status, finishedAt],
+        ))[0]!.id;
+
+      const closeAt = await at("23:30");
+      const chonTarget = await targetOf(await stopOf(1, "EOD_AUTO_DIVERT"), "CHEMIST", h.ent.Chon!, "EOD_AUTO_DIVERT", closeAt);
+      const sbadTarget = await targetOf(await stopOf(2, "EOD_AUTO_DIVERT"), "DOCTOR", h.ent.Sbad!, "EOD_AUTO_DIVERT", closeAt);
+      const divertStop = await stopOf(3, "MR_DIVERTED", "Doctor Unavailable");
+      const divertAt = await at("11:00");
+      const divertTarget = await targetOf(divertStop, "DOCTOR", h.ent.Dzero!, "MR_DIVERTED", divertAt);
+      const [visit] = await owner<{ id: string }>(
+        `INSERT INTO public.visits (client_uuid, mr_user_id, route_plan_id, route_plan_stop_id, route_stop_target_id, target_type, doctor_id,
+                                    status, divert_reason, occurred_at)
+         VALUES (gen_random_uuid(), $1, $2, $3, $4, 'DOCTOR', $5, 'MR_DIVERTED', 'Doctor Unavailable', $6::timestamptz) RETURNING id`,
+        [h.uid("MR1"), plan!.id, divertStop, divertTarget, h.ent.Dzero, divertAt],
+      );
+
+      for (const [who, query] of [["MR1", `from=${date}&to=${date}`], ["ASM1", mr1Day(date)]] as const) {
+        const body = await report(who, query);
+        const eod = body.eod_detail as Json;
+        assert.equal(eod.day_header.route_status, "AUTO_CLOSED", who);
+        assert.deepEqual(eod.diverted_stops, [
+          {
+            target_id: divertTarget, visit_id: visit!.id, entity_type: "DOCTOR", entity_id: h.ent.Dzero, entity_name: "Dr. Field Dzero",
+            micro_area_name: "Block 1", status: "MR_DIVERTED", reason_code: null, reason: "Doctor Unavailable", occurred_at: divertAt,
+          },
+          {
+            target_id: chonTarget, visit_id: null, entity_type: "CHEMIST", entity_id: h.ent.Chon, entity_name: "Pharmacy Chon",
+            micro_area_name: "Block 1", status: "EOD_AUTO_DIVERT", reason_code: "ROUTE_AUTO_CLOSED", reason: null, occurred_at: closeAt,
+          },
+          {
+            target_id: sbadTarget, visit_id: null, entity_type: "DOCTOR", entity_id: h.ent.Sbad, entity_name: "Dr. Field Sbad",
+            micro_area_name: "Block 1", status: "EOD_AUTO_DIVERT", reason_code: "ROUTE_AUTO_CLOSED", reason: null, occurred_at: closeAt,
+          },
+        ], who);
+        assert.deepEqual([body.totals.mr_diverted, body.totals.eod_auto_divert], [1, 2], who);
+        assert.deepEqual([eod.doctor_visits, eod.chemist_audits], [[], []], `${who}: diverts are not visits`);
+      }
+
+      const mr2 = (await report("MR2", `from=${h.today}&to=${h.today}`)).eod_detail;
+      assert.deepEqual(mr2.diverted_stops, [], "a day with nothing diverted has an empty list");
+      h.fails(await h.call("MR2", "GET", `/api/reports/mr-summary?mrId=${h.uid("MR1")}&from=${date}&to=${date}`), 404, "MR_NOT_FOUND");
     });
 
     it("ASM / RBM / Senior Manager: 3rd-person summaries, profiling_summary on V1–V9 visits, 3rd-person coaching notes", async () => {
@@ -223,6 +334,7 @@ describe("Pre-Gate 3: single-day EOD detail and territory-safe visit recaps (HTT
         assert.deepEqual(visits[h.ent.Gon50!]!.profiling_summary, profilingOf(4, gon50Answers()), who);
         assert.deepEqual(visits[h.ent.Gwm45!]!.profiling_summary, [], `${who}: Did Not Meet has no profiling`);
         assert.equal(body.eod_detail.chemist_audits[0].audit_summary.startsWith("MR1 checked shelf stock for 2 products at Pharmacy Clnk."), true, who);
+        assert.equal(body.eod_detail.chemist_audits[0].audit_summary.endsWith("POB recorded: ₹5,000."), true, who);
 
         const notes = body.coaching_notes as Json[];
         const coreTime = notes.find((n) => n.code === "CX_CORE_TIME" && n.doctor_id === h.ent.Gon50);
@@ -377,6 +489,7 @@ describe("Pre-Gate 3: single-day EOD detail and territory-safe visit recaps (HTT
         "Another MR checked shelf stock for 2 products at Pharmacy Clnk. In stock: Paracetamol 650 (10 units). Out of stock: Cough Syrup. " +
           "Chemist sees Dravya prescriptions regularly from Dr. Field Dlinked.",
       );
+      assert.doesNotMatch(clnk.recaps[0]!.audit_summary, /POB/, "recaps carry no chemist POB, so they never claim one was not taken");
 
       const text = JSON.stringify([gon20, qz5, dnm, mocked, clnk]);
       assert.doesNotMatch(text, FORBIDDEN);

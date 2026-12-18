@@ -98,6 +98,33 @@ export const EodChemistAuditSchema = z.strictObject({
 });
 export type EodChemistAudit = z.infer<typeof EodChemistAuditSchema>;
 
+export const EOD_DIVERTED_STOP_STATUSES = ["MR_DIVERTED", "EOD_AUTO_DIVERT"] as const;
+export const EodDivertedStopStatusSchema = z.enum(EOD_DIVERTED_STOP_STATUSES);
+
+/**
+ * Why an EOD_AUTO_DIVERT target closed: the 11:30 PM IST auto-close of the route, or the MR's own End Route.
+ * An MR_DIVERTED stop has no code; its `reason` is the MR's text ("<reason chip>: <note>").
+ */
+export const EOD_AUTO_DIVERT_REASON_CODES = ["ROUTE_AUTO_CLOSED", "ROUTE_ENDED"] as const;
+export type EodAutoDivertReasonCode = (typeof EOD_AUTO_DIVERT_REASON_CODES)[number];
+
+/** A planned (non ad-hoc) target the MR diverted or the end of day closed unworked; reconciles with the KPI counts. */
+export const EodDivertedStopSchema = z.strictObject({
+  target_id: z.uuid(),
+  /** Null when no closing visit row records the diversion (the 11:30 PM auto-close writes none). */
+  visit_id: z.uuid().nullable(),
+  entity_type: z.enum(["DOCTOR", "CHEMIST"]),
+  entity_id: z.uuid(),
+  /** Null only when the doctor / chemist is no longer visible to the caller. */
+  entity_name: z.string().nullable(),
+  micro_area_name: z.string().nullable(),
+  status: EodDivertedStopStatusSchema,
+  reason_code: z.string().nullable(),
+  reason: z.string().nullable(),
+  occurred_at: z.iso.datetime().nullable(),
+});
+export type EodDivertedStop = z.infer<typeof EodDivertedStopSchema>;
+
 export const EodDetailSchema = z.strictObject({
   day_header: EodDayHeaderSchema,
   day_kpis: EodDayKpisSchema,
@@ -106,5 +133,7 @@ export const EodDetailSchema = z.strictObject({
   doctor_visits: z.array(EodDoctorVisitSchema),
   /** Oldest first. */
   chemist_audits: z.array(EodChemistAuditSchema),
+  /** MR_DIVERTED oldest first, then EOD_AUTO_DIVERT in stop order. */
+  diverted_stops: z.array(EodDivertedStopSchema).default([]),
 });
 export type EodDetail = z.infer<typeof EodDetailSchema>;

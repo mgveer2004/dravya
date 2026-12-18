@@ -3,14 +3,17 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { MrSummaryResponseSchema, type EodDetail, type KpiCounts, type MrSummaryResponse } from "@dravya/shared";
+import { MrSummaryResponseSchema, type EodDetail, type EodDivertedStop, type KpiCounts, type MrSummaryResponse } from "@dravya/shared";
 import type { z } from "zod";
 import type { ApiClient } from "../src/api/client";
 import { createEndpoints } from "../src/api/endpoints";
 import { createEodReportLoader, fetchEodReport, type EodReportState } from "../src/features/eod/report-loader";
 import {
   AREA_FALLBACK,
+  AUTO_DIVERT_AT_CLOSE,
+  AUTO_DIVERT_AT_END_ROUTE,
   buildEodView,
+  DIVERT_NO_REASON,
   EOD_LOAD_FAILED,
   EOD_REFRESH_FAILED,
   NO_CHEMIST_AUDITS_MESSAGE,
@@ -97,9 +100,26 @@ function detail(date: string, over: Partial<EodDetail> = {}): EodDetail {
         outcome: "MET",
         visit_status: "ON_SITE",
         occurred_at: `${date}T08:30:00.000Z`,
-        audit_summary: "You audited Sri Sai Medicals: Dravcal D3 in stock.",
+        audit_summary: "You audited Sri Sai Medicals: Dravcal D3 in stock. POB recorded: ₹1,23,750.",
       },
     ],
+    diverted_stops: [],
+    ...over,
+  };
+}
+
+function divertedStop(n: number, over: Partial<EodDivertedStop> = {}): EodDivertedStop {
+  return {
+    target_id: id(80 + n),
+    visit_id: id(90 + n),
+    entity_type: "DOCTOR",
+    entity_id: id(100 + n),
+    entity_name: `Dr. Divert ${n}`,
+    micro_area_name: "4th Block",
+    status: "MR_DIVERTED",
+    reason_code: null,
+    reason: "Clinic Closed: shutter down",
+    occurred_at: `${TODAY}T05:30:00.000Z`,
     ...over,
   };
 }
@@ -290,7 +310,8 @@ describe("EOD report view", () => {
 
     const kpis = Object.fromEntries(view.kpis.map((k) => [k.key, k]));
     assert.equal(kpis.doctors?.value, "6");
-    assert.equal(kpis.doctors?.detail, "8 / 10 planned stops met");
+    assert.equal(kpis.doctors?.label, "Doctors Met");
+    assert.equal(kpis.doctors?.detail, "8 / 10 total stops met (incl. chemists)");
     assert.equal(kpis.dnm?.value, "1");
     assert.equal(kpis.dnm?.detail, "1 doctor · 0 chemists");
     assert.equal(kpis.diverted?.label, "Diverted / Auto-Diverted");
@@ -334,11 +355,86 @@ describe("EOD report view", () => {
       microArea: "9th Block",
       time: "2:00 PM",
       outcome: { label: "Audited", tone: "success" },
-      summary: "You audited Sri Sai Medicals: Dravcal D3 in stock.",
+      summary: "You audited Sri Sai Medicals: Dravcal D3 in stock. POB recorded: ₹1,23,750.",
       note: null,
     });
     assert.equal(view.doctorsEmpty, null);
     assert.equal(view.chemistsEmpty, null);
+    assert.deepEqual(view.divertedStops, [], "a day with nothing diverted renders no section");
+  });
+
+  it("maps diverted stops: the MR's reason, the 11:30 PM auto-close and End Route fallbacks, chemist labels and missing stamps", () => {
+    const stops = [
+      divertedStop(1),
+      divertedStop(2, { reason: "   ", occurred_at: null, micro_area_name: null }),
+      divertedStop(3, { status: "EOD_AUTO_DIVERT", visit_id: null, reason_code: "ROUTE_AUTO_CLOSED", reason: null, occurred_at: `${TODAY}T18:00:00.000Z` }),
+      divertedStop(4, { status: "EOD_AUTO_DIVERT", entity_type: "CHEMIST", entity_name: "Sri Sai Medicals", reason_code: "ROUTE_ENDED", reason: null }),
+      divertedStop(5, { status: "EOD_AUTO_DIVERT", entity_type: "CHEMIST", entity_name: null, reason_code: null, reason: null, occurred_at: null }),
+    ];
+    const view = buildEodView(summary(TODAY, detail(TODAY, { diverted_stops: stops })), TODAY);
+    if (view.kind !== "report") return assert.fail("expected a report");
+    assert.deepEqual(view.divertedStops, [
+      {
+        id: id(81),
+        name: "Dr. Divert 1",
+        kindLabel: "Doctor",
+        microArea: "4th Block",
+        time: "11:00 AM",
+        badge: { label: "Diverted", tone: "warning" },
+        reason: "Clinic Closed: shutter down",
+      },
+      {
+        id: id(82),
+        name: "Dr. Divert 2",
+        kindLabel: "Doctor",
+        microArea: null,
+        time: null,
+        badge: { label: "Diverted", tone: "warning" },
+        reason: DIVERT_NO_REASON,
+      },
+      {
+        id: id(83),
+        name: "Dr. Divert 3",
+        kindLabel: "Doctor",
+        microArea: "4th Block",
+        time: "11:30 PM",
+        badge: { label: "Auto-Diverted · 11:30 PM", tone: "neutral" },
+        reason: AUTO_DIVERT_AT_CLOSE,
+      },
+      {
+        id: id(84),
+        name: "Sri Sai Medicals",
+        kindLabel: "Chemist",
+        microArea: "4th Block",
+        time: "11:00 AM",
+        badge: { label: "Auto-Diverted", tone: "neutral" },
+        reason: AUTO_DIVERT_AT_END_ROUTE,
+      },
+      {
+        id: id(85),
+        name: "Chemist (no longer in your territory)",
+        kindLabel: "Chemist",
+        microArea: "4th Block",
+        time: null,
+        badge: { label: "Auto-Diverted · 11:30 PM", tone: "neutral" },
+        reason: AUTO_DIVERT_AT_CLOSE,
+      },
+    ]);
+    assert.equal(AUTO_DIVERT_AT_CLOSE, "Auto-diverted when route closed at 11:30 PM.");
+    assert.doesNotMatch(JSON.stringify(view), PRIVATE);
+  });
+
+  it("an eod_detail from an older server without diverted_stops still parses, as an empty list", () => {
+    const { diverted_stops: _omitted, ...legacy } = detail(TODAY);
+    const parsed = MrSummaryResponseSchema.parse({ from: TODAY, to: TODAY, mr: null, mr_count: 1, totals: kpi(), days: [{ date: TODAY, ...kpi() }], eod_detail: legacy });
+    assert.deepEqual(parsed.eod_detail?.diverted_stops, []);
+    const view = buildEodView(parsed, TODAY);
+    assert.deepEqual(view.kind === "report" && view.divertedStops, []);
+  });
+
+  it("rejects a diverted stop carrying fields outside the contract (GPS, quality flags)", () => {
+    const leaky = { ...divertedStop(1), sniper_latitude: 12.97 };
+    assert.throws(() => summary(TODAY, detail(TODAY, { diverted_stops: [leaky as EodDivertedStop] })));
   });
 
   it("keeps visit order as served (oldest first)", () => {
@@ -374,7 +470,9 @@ describe("EOD report view", () => {
     assert.equal(view.doctorsEmpty, NO_DOCTOR_VISITS_MESSAGE);
     assert.equal(view.chemistsEmpty, NO_CHEMIST_AUDITS_MESSAGE);
     assert.equal(view.kpis.find((k) => k.key === "adhoc")?.detail, null);
-    assert.equal(view.kpis.find((k) => k.key === "doctors")?.detail, "0 / 10 planned stops met");
+    assert.equal(view.kpis.find((k) => k.key === "doctors")?.detail, "0 / 10 total stops met (incl. chemists)");
+    const unplanned = buildEodView(summary(TODAY, quiet, kpi({ planned: 0, completed: 0 })), TODAY);
+    assert.equal(unplanned.kind === "report" && unplanned.kpis.find((k) => k.key === "doctors")?.detail, "No planned stops");
   });
 
   it("collapses a NO_ROUTE day with no visits into the friendly empty state", () => {
@@ -454,6 +552,8 @@ describe("EOD Reports screen wiring", () => {
     assert.match(screen, /onRetry=\{eod\.retry\}/);
     assert.match(screen, /eod\.pendingMessage \? <EodPendingBanner/);
     assert.match(screen, /NO_ROUTE_MESSAGE/);
+    assert.match(screen, /view\.divertedStops\.length > 0 \? <EodDivertedList stops=\{view\.divertedStops\} \/> : null/);
+    assert.ok(screen.indexOf("<EodDivertedList") > screen.indexOf('title="Chemist Audits"'), "Diverted / Skipped Stops follows Chemist Audits");
 
     const bar = read(eodDir, "components", "eod-date-bar.tsx");
     assert.match(bar, /disabled=\{!canGoOlder\}/);

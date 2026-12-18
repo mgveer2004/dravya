@@ -11,6 +11,9 @@ export const NO_POB_MESSAGE = "No POB recorded on this day.";
 export const NO_DOCTOR_VISITS_MESSAGE = "No doctor visits recorded yet.";
 export const NO_CHEMIST_AUDITS_MESSAGE = "No chemist audits recorded on this day.";
 export const AREA_FALLBACK = "Assigned Area";
+export const DIVERT_NO_REASON = "No reason recorded.";
+export const AUTO_DIVERT_AT_CLOSE = "Auto-diverted when route closed at 11:30 PM.";
+export const AUTO_DIVERT_AT_END_ROUTE = "Auto-diverted when you ended the route.";
 
 export type EodHeaderView = {
   dateLabel: string;
@@ -50,6 +53,18 @@ export type EodVisitCard = {
   note: string | null;
 };
 
+export type EodDivertedCard = {
+  id: string;
+  name: string;
+  /** `Doctor` / `Chemist`. */
+  kindLabel: string;
+  microArea: string | null;
+  /** IST time, or null when the server has no stamp. */
+  time: string | null;
+  badge: EodOutcomeBadge;
+  reason: string;
+};
+
 export type EodView =
   | { kind: "unavailable" }
   | { kind: "no-route"; header: EodHeaderView }
@@ -60,6 +75,8 @@ export type EodView =
       bag: EodBagView;
       doctorVisits: EodVisitCard[];
       chemistAudits: EodVisitCard[];
+      /** Empty on a day with nothing diverted; the section is then not rendered. */
+      divertedStops: EodDivertedCard[];
       doctorsEmpty: string | null;
       chemistsEmpty: string | null;
     };
@@ -83,7 +100,7 @@ function headerOf(detail: EodDetail, todayIst: string): EodHeaderView {
   };
 }
 
-/** `planned` / `completed` count every ASM-planned stop (doctors and chemists), so the detail says "stops". */
+/** `planned` / `completed` count every ASM-planned stop (doctors and chemists), so the detail says "total stops". */
 function kpisOf(totals: MrSummaryResponse["totals"], day: EodDetail["day_kpis"]): EodKpi[] {
   const didNotMeet = day.doctors_did_not_meet + day.chemists_did_not_meet;
   const diverted = totals.mr_diverted + totals.eod_auto_divert;
@@ -93,7 +110,7 @@ function kpisOf(totals: MrSummaryResponse["totals"], day: EodDetail["day_kpis"])
       key: "doctors",
       label: "Doctors Met",
       value: String(day.doctors_met),
-      detail: totals.planned > 0 ? `${totals.completed} / ${totals.planned} planned stops met` : "No planned stops",
+      detail: totals.planned > 0 ? `${totals.completed} / ${totals.planned} total stops met (incl. chemists)` : "No planned stops",
     },
     {
       key: "dnm",
@@ -156,6 +173,28 @@ function chemistCardsOf(audits: EodDetail["chemist_audits"]): EodVisitCard[] {
   }));
 }
 
+/** MR_DIVERTED shows the MR's reason; EOD_AUTO_DIVERT says whether the 11:30 PM auto-close or End Route closed it. */
+function divertedCardsOf(stops: EodDetail["diverted_stops"]): EodDivertedCard[] {
+  return stops.map((stop) => {
+    const isDoctor = stop.entity_type === "DOCTOR";
+    const kindLabel = isDoctor ? "Doctor" : "Chemist";
+    const manual = stop.status === "MR_DIVERTED";
+    const atEndRoute = stop.reason_code === "ROUTE_ENDED";
+    const fallback = manual ? DIVERT_NO_REASON : atEndRoute ? AUTO_DIVERT_AT_END_ROUTE : AUTO_DIVERT_AT_CLOSE;
+    return {
+      id: stop.target_id,
+      name: stop.entity_name ?? `${kindLabel} (no longer in your territory)`,
+      kindLabel,
+      microArea: stop.micro_area_name,
+      time: stop.occurred_at ? formatEodTime(stop.occurred_at) : null,
+      badge: manual
+        ? { label: "Diverted", tone: "warning" }
+        : { label: atEndRoute ? "Auto-Diverted" : "Auto-Diverted · 11:30 PM", tone: "neutral" },
+      reason: textOrNull(stop.reason) ?? fallback,
+    };
+  });
+}
+
 /** A no-route day with nothing logged collapses to one friendly card instead of a page of zeros. */
 export function buildEodView(response: MrSummaryResponse, todayIst: string): EodView {
   const detail = response.eod_detail;
@@ -170,6 +209,7 @@ export function buildEodView(response: MrSummaryResponse, todayIst: string): Eod
     bag: bagOf(detail.bag_rollup),
     doctorVisits: doctorCardsOf(detail.doctor_visits),
     chemistAudits: chemistCardsOf(detail.chemist_audits),
+    divertedStops: divertedCardsOf(detail.diverted_stops),
     doctorsEmpty: detail.doctor_visits.length === 0 ? NO_DOCTOR_VISITS_MESSAGE : null,
     chemistsEmpty: detail.chemist_audits.length === 0 ? NO_CHEMIST_AUDITS_MESSAGE : null,
   };

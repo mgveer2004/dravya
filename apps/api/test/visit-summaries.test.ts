@@ -119,6 +119,32 @@ describe("formatChemistAuditSummary", () => {
       "Asha could not meet Pharmacy Om (Owner or pharmacist away).",
     );
   });
+
+  it("ends with the POB rupees when the amount is known, and omits the sentence when the source has none", () => {
+    const base = {
+      outcome: "MET",
+      chemistName: "Pharmacy Om",
+      shelfStocks: [{ productName: "PneumaBud", status: "IN_STOCK", shelfUnits: 12 }],
+      rcpa: [{ doctorName: "Dr. Sharma", writesDravya: "REGULARLY" }],
+    } as const;
+    const prefix = "You checked shelf stock for 1 product at Pharmacy Om. In stock: PneumaBud (12 units). Chemist sees Dravya prescriptions regularly from Dr. Sharma.";
+    const mr = { perspective: "MR" } as const;
+    assert.equal(formatChemistAuditSummary({ ...base, pobAmountInr: 5000 }, mr), `${prefix} POB recorded: ₹5,000.`);
+    assert.equal(formatChemistAuditSummary({ ...base, pobAmountInr: 150000 }, mr), `${prefix} POB recorded: ₹1,50,000.`);
+    assert.equal(formatChemistAuditSummary({ ...base, pobAmountInr: 0 }, mr), `${prefix} No POB recorded.`);
+    assert.equal(formatChemistAuditSummary({ ...base, pobAmountInr: null }, mr), `${prefix} No POB recorded.`);
+    assert.equal(formatChemistAuditSummary({ ...base, pobAmountInr: undefined }, mr), prefix);
+    assert.equal(formatChemistAuditSummary(base, mr), prefix);
+    assert.equal(
+      formatChemistAuditSummary({ outcome: "MET", chemistName: "Pharmacy Om", pobAmountInr: 800 }, { perspective: "MANAGER", mrName: "Asha" }),
+      "Asha audited Pharmacy Om. No shelf stock was recorded. No linked doctors were checked. POB recorded: ₹800.",
+    );
+    assert.equal(
+      formatChemistAuditSummary({ outcome: "DID_NOT_MEET", chemistName: "Pharmacy Om", didNotMeetReasonCode: "SHOP_CLOSED", pobAmountInr: 5000 }, mr),
+      "Could not meet Pharmacy Om (Shop closed).",
+      "a Did Not Meet never mentions POB",
+    );
+  });
 });
 
 describe("formatProfilingSummary (manager-only)", () => {

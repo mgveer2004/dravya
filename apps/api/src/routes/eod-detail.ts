@@ -4,8 +4,10 @@ import {
   formatProfilingSummary,
   type EodBagRollup,
   type EodChemistAudit,
+  type EodAutoDivertReasonCode,
   type EodDayHeader,
   type EodDetail,
+  type EodDivertedStop,
   type EodDoctorVisit,
   type EodRouteStatus,
   type SummaryOptions,
@@ -52,6 +54,17 @@ type DoctorVisitRow = VisitBase &
 type ChemistAuditRow = VisitBase &
   ChemistSummaryRow & { audit_id: string | null; chemist_id: string; chemist_name: string | null; pob_amount_inr: number | null };
 type AnswerRow = { visit_log_id: string; question_code: string; option_code: string; other_text: string | null };
+type DivertedStopRow = {
+  target_id: string;
+  visit_id: string | null;
+  entity_type: EodDivertedStop["entity_type"];
+  entity_id: string;
+  entity_name: string | null;
+  micro_area_name: string | null;
+  status: EodDivertedStop["status"];
+  divert_reason: string | null;
+  occurred_at: Date | string | null;
+};
 
 function routeStatusOf(route: RouteRow | undefined): EodRouteStatus {
   if (!route) return "NO_ROUTE";
@@ -172,6 +185,45 @@ const CHEMIST_AUDITS_SQL = `
     AND v.status::text = ANY($3::text[])
   ORDER BY v.occurred_at ASC, v.id ASC`;
 
+/**
+ * The route day's planned (non ad-hoc) targets closed as MR_DIVERTED or EOD_AUTO_DIVERT: exactly the targets behind the
+ * `mr_diverted` / `eod_auto_divert` KPI counts. The visit row is joined only when it records that same outcome (the
+ * 11:30 PM IST auto-close writes none, so its `finished_at` is the time). No GPS or form columns are read.
+ */
+const DIVERTED_STOPS_SQL = `
+  SELECT t.id AS target_id, v.id AS visit_id, t.target_type::text AS entity_type, coalesce(t.doctor_id, t.chemist_id) AS entity_id,
+         coalesce(d.full_name, c.name) AS entity_name, m.name AS micro_area_name, t.status::text AS status,
+         v.divert_reason, coalesce(v.occurred_at, t.finished_at) AS occurred_at
+  FROM public.route_plans AS p
+  JOIN public.route_plan_stops AS s ON s.route_plan_id = p.id
+  JOIN public.route_stop_targets AS t ON t.route_plan_stop_id = s.id
+  LEFT JOIN public.visits AS v ON v.route_stop_target_id = t.id AND v.status = t.status
+  LEFT JOIN public.doctors AS d ON d.id = t.doctor_id
+  LEFT JOIN public.chemists AS c ON c.id = t.chemist_id
+  LEFT JOIN public.micro_areas AS m ON m.id = coalesce(d.micro_area_id, c.micro_area_id)
+  WHERE p.mr_user_id = $1::uuid AND p.plan_date = $2::date AND p.status = 'PUBLISHED'
+    AND s.origin <> 'MR_AD_HOC' AND t.status::text IN ('MR_DIVERTED', 'EOD_AUTO_DIVERT')
+  ORDER BY (t.status::text = 'EOD_AUTO_DIVERT') ASC,
+           CASE WHEN t.status::text = 'MR_DIVERTED' THEN coalesce(v.occurred_at, t.finished_at) END ASC NULLS LAST,
+           s.sequence ASC, coalesce(d.full_name, c.name) ASC NULLS LAST, t.id ASC`;
+
+async function divertedStopsOf(client: DbClient, mrId: string, planDate: string, routeStatus: EodRouteStatus): Promise<EodDivertedStop[]> {
+  const { rows } = await client.query<DivertedStopRow>(DIVERTED_STOPS_SQL, [mrId, planDate]);
+  const autoCode: EodAutoDivertReasonCode = routeStatus === "AUTO_CLOSED" ? "ROUTE_AUTO_CLOSED" : "ROUTE_ENDED";
+  return rows.map((row) => ({
+    target_id: row.target_id,
+    visit_id: row.visit_id,
+    entity_type: row.entity_type,
+    entity_id: row.entity_id,
+    entity_name: row.entity_name,
+    micro_area_name: row.micro_area_name,
+    status: row.status,
+    reason_code: row.status === "EOD_AUTO_DIVERT" ? autoCode : null,
+    reason: row.status === "MR_DIVERTED" ? row.divert_reason?.trim() || null : null,
+    occurred_at: row.occurred_at === null ? null : isoOf(row.occurred_at),
+  }));
+}
+
 /** Samples summed per product (sorted by name, then id) and the day's POB rupees, over met visits only. */
 function bagRollupOf(doctorRows: readonly DoctorVisitRow[], chemistRows: readonly ChemistAuditRow[]): EodBagRollup {
   const samples = new Map<string, { product_id: string; product_name: string; total_units: number }>();
@@ -268,5 +320,6 @@ export async function eodDetailOf(client: DbClient, input: { mrId: string; planD
     bag_rollup: bagRollupOf(doctorRows, chemistRows),
     doctor_visits: doctorVisits,
     chemist_audits: chemistAudits,
+    diverted_stops: await divertedStopsOf(client, mrId, planDate, dayHeader.route_status),
   };
 }

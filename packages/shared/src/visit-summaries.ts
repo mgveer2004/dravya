@@ -70,6 +70,11 @@ export interface ChemistAuditSummaryInput {
   chemistName?: string | null;
   shelfStocks?: readonly ShelfStockSummaryItem[];
   rcpa?: readonly RcpaSummaryItem[];
+  /**
+   * The audit's POB, in rupees: null / 0 prints "No POB recorded.". Leave it undefined when the source does not
+   * carry the amount (the handover recaps), so the summary never claims a POB was not taken.
+   */
+  pobAmountInr?: number | null;
   didNotMeetReasonCode?: string | null;
   didNotMeetNote?: string | null;
 }
@@ -165,6 +170,9 @@ export function formatChemistAuditSummary(input: ChemistAuditSummaryInput, optio
   for (const answer of RCPA_ORDER) {
     const doctors = rcpa.filter((r) => r.writesDravya === answer).map((r) => nameOr(r.doctorName, "a linked doctor"));
     if (doctors.length > 0) sentences.push(`Chemist ${WRITES_DRAVYA_PHRASES[answer]} ${joinList(doctors)}.`);
+  }
+  if (input.pobAmountInr !== undefined) {
+    sentences.push(input.pobAmountInr !== null && input.pobAmountInr > 0 ? `POB recorded: ${formatInr(input.pobAmountInr)}.` : "No POB recorded.");
   }
   return sentences.join(" ");
 }
