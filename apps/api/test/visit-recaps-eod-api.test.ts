@@ -383,6 +383,82 @@ describe("Pre-Gate 3: single-day EOD detail and territory-safe visit recaps (HTT
         date: dayOf(20), area_names: ["Bengaluru JAY"], route_plan_id: null, route_status: "NO_ROUTE", started_at: null, ended_at: null, eod_note: null,
       });
     });
+
+    it("day_header.area_names: planned stop Areas plus a valid ad-hoc visit's Area, sorted; an invalidated ad-hoc visit adds nothing", async () => {
+      const date = dayOf(14);
+      const [blr] = await owner<{ city_id: string; zone_id: string }>("SELECT city_id, zone_id FROM public.areas WHERE id = $1", [h.ids.BLR_A2]);
+      /** A new BLR Area held by MR2, with one ACTIVE doctor in its only Micro-Area. */
+      const areaWithDoctor = async (areaCode: string, doctorName: string) => {
+        const [area] = await owner<{ id: string }>(
+          `INSERT INTO public.areas (city_id, zone_id, name, code, area_code, sequence_number, created_by)
+           VALUES ($1, $2, $3, $4, $5, 1, $6) RETURNING id`,
+          [blr!.city_id, blr!.zone_id, `Bengaluru ${areaCode}`, `BLR-${areaCode}-01`, areaCode, h.uid("RBM1")],
+        );
+        const [micro] = await owner<{ id: string }>("INSERT INTO public.micro_areas (area_id, name, created_by) VALUES ($1, 'Block 1', $2) RETURNING id", [area!.id, h.uid("RBM1")]);
+        await owner("INSERT INTO public.area_assignments (area_id, mr_user_id, assigned_by) VALUES ($1, $2, $3)", [area!.id, h.uid("MR2"), h.uid("ASM1")]);
+        const [doctor] = await owner<{ id: string }>(
+          `INSERT INTO public.doctors (full_name, facility_type, micro_area_id, latitude, longitude, pin_accuracy_meters, pin_captured_at,
+                                       status, submitted_by_role, created_by, approved_by, approved_at)
+           VALUES ($1, 'FRONT_DOOR', $2, 12.9716, 77.5946, 8, now(), 'ACTIVE', 'MR', $3, $4, now()) RETURNING id`,
+          [doctorName, micro!.id, h.uid("MR2"), h.uid("ASM1")],
+        );
+        return doctor!.id;
+      };
+      const validDoctor = await areaWithDoctor("BSK", "Dr. Field Bsk");
+      const invalidDoctor = await areaWithDoctor("RJN", "Dr. Field Rjn");
+
+      const [plan] = await owner<{ id: string }>(
+        `INSERT INTO public.route_plans (mr_user_id, planned_by, plan_date, week_start_date, day_type, status, published_at, route_started_at)
+         VALUES ($1, $2, $3::date, $4::date, 'WORKDAY', 'PUBLISHED', now(), ($3::date + time '09:00') AT TIME ZONE 'Asia/Kolkata') RETURNING id`,
+        [h.uid("MR2"), h.uid("ASM1"), date, routeWeekStart(date)],
+      );
+      const [planned] = await owner<{ id: string }>(
+        "INSERT INTO public.route_plan_stops (route_plan_id, sequence, origin, added_by) VALUES ($1, 1, 'ASM_PLANNED', $2) RETURNING id",
+        [plan!.id, h.uid("ASM1")],
+      );
+      await owner("INSERT INTO public.route_stop_targets (route_plan_stop_id, target_type, doctor_id) VALUES ($1, 'DOCTOR', $2)", [planned!.id, h.ent.Do2]);
+
+      const occurred = (await owner<{ t: string }>("SELECT (($1::date + time '11:00') AT TIME ZONE 'Asia/Kolkata')::text AS t", [date]))[0]!.t;
+      /** An MR ad-hoc stop with a met visit; the visit is born UNAPPROVED_DEVIATION by trigger, then decided. */
+      const adHocVisit = async (sequence: number, doctorId: string, decision: "APPROVED" | "INVALIDATED") => {
+        const [stop] = await owner<{ id: string }>(
+          `INSERT INTO public.route_plan_stops (route_plan_id, sequence, origin, status, deviation_status, added_by)
+           VALUES ($1, $2, 'MR_AD_HOC', 'COMPLETED', $3, $4) RETURNING id`,
+          [plan!.id, sequence, decision, h.uid("MR2")],
+        );
+        const [target] = await owner<{ id: string }>(
+          "INSERT INTO public.route_stop_targets (route_plan_stop_id, target_type, doctor_id, status, finished_at) VALUES ($1, 'DOCTOR', $2, 'ON_SITE', $3::timestamptz) RETURNING id",
+          [stop!.id, doctorId, occurred],
+        );
+        const [visit] = await owner<{ id: string }>(
+          `INSERT INTO public.visits (client_uuid, mr_user_id, route_plan_id, route_plan_stop_id, route_stop_target_id, target_type, doctor_id,
+                                      status, met, occurred_at, sniper_latitude, sniper_longitude, sniper_accuracy_meters)
+           VALUES (gen_random_uuid(), $1, $2, $3, $4, 'DOCTOR', $5, 'ON_SITE', true, $6::timestamptz, 12.9716, 77.5946, 8) RETURNING id`,
+          [h.uid("MR2"), plan!.id, stop!.id, target!.id, doctorId, occurred],
+        );
+        if (decision === "APPROVED") {
+          await owner(
+            "UPDATE public.visits SET deviation_status = 'APPROVED', counts_toward_kpi = true, approved_by = $2, approved_at = now() WHERE id = $1",
+            [visit!.id, h.uid("ASM1")],
+          );
+        } else {
+          await owner("UPDATE public.visits SET deviation_status = 'INVALIDATED', counts_toward_kpi = false, invalidated_at = now() WHERE id = $1", [visit!.id]);
+        }
+      };
+      await adHocVisit(2, validDoctor, "APPROVED");
+      await adHocVisit(3, invalidDoctor, "INVALIDATED");
+
+      for (const [who, query] of [["MR2", `from=${date}&to=${date}`], ["ASM1", `mrId=${h.uid("MR2")}&from=${date}&to=${date}`]] as const) {
+        const eod = (await report(who, query)).eod_detail as Json;
+        assert.deepEqual(eod.day_header.area_names, ["Bengaluru BSK", "Bengaluru KOR"], `${who}: union of planned and ad-hoc Areas, sorted, no RJN`);
+        assert.deepEqual(
+          (eod.doctor_visits as Json[]).map((v) => v.doctor_id),
+          [validDoctor],
+          `${who}: the Areas reconcile with the visit cards; the invalidated visit is not listed`,
+        );
+        assert.equal(eod.day_header.route_plan_id, plan!.id);
+      }
+    });
   });
 
   describe("migration 0024: territory handover recaps", () => {

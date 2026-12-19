@@ -377,4 +377,43 @@ describe("MR planner and performance (HTTP + PGlite)", () => {
     h.fails(await h.call("MR1", "GET", `/api/me/performance?period=month&month=${shiftMonth(month, 1)}`), 400, "MONTH_OUT_OF_RANGE");
     h.fails(await h.call("MR1", "GET", `/api/me/performance?period=today&month=${shiftMonth(month, 1)}`), 400, "MONTH_OUT_OF_RANGE");
   });
+
+  it("counts an active field day only for a logged doctor visit or chemist audit, never for Start Route alone", async () => {
+    const month = h.today.slice(0, 7);
+    const metricsOf = async (period: "month" | "today") =>
+      h.ok(await h.call("MR2", "GET", `/api/me/performance?period=${period}&month=${month}`)).metrics;
+
+    await h.owner("UPDATE public.route_plans SET route_started_at = now() WHERE id = $1", [h.route.MR2_TODAY]);
+    for (const period of ["month", "today"] as const) {
+      const started = await metricsOf(period);
+      assert.equal(started.activeFieldDays, 0, `${period}: a started route with zero visits is not a field day`);
+      assert.equal(started.avgDoctorCallsPerDay, 0, `${period}: zero field days never divides`);
+    }
+
+    await h.owner(
+      `INSERT INTO public.doctor_visit_logs (
+         client_event_id, route_plan_id, route_target_id, doctor_id, mr_id,
+         visit_stage, outcome, did_not_meet_reason_code, form_submitted_at
+       ) VALUES ($1, $2, $3, $4, $5, 1, 'NOT_AVAILABLE', 'DOCTOR_IN_SURGERY', now())`,
+      [randomUUID(), h.route.MR2_TODAY, await h.targetOf("MR2_TODAY", "Do2"), h.ent.Do2, h.uid("MR2")],
+    );
+    for (const period of ["month", "today"] as const) {
+      const doctorDay = await metricsOf(period);
+      assert.equal(doctorDay.activeFieldDays, 1, `${period}: a Did Not Meet doctor visit counts`);
+      assert.equal(doctorDay.doctorsMet, 0);
+      assert.equal(doctorDay.avgDoctorCallsPerDay, 0);
+    }
+
+    const otherDay = h.today.slice(8) === "01" ? "02" : "01";
+    await h.owner(
+      `INSERT INTO public.chemist_visit_audits (
+         client_event_id, route_plan_id, chemist_id, mr_id, outcome, did_not_meet_reason_code, form_submitted_at
+       ) VALUES ($1, $2, $3, $4, 'DID_NOT_MEET', 'SHOP_CLOSED', ($5::timestamp AT TIME ZONE 'Asia/Kolkata'))`,
+      [randomUUID(), h.route.MR2_TODAY, h.ent.Chon, h.uid("MR2"), `${month}-${otherDay} 12:00:00`],
+    );
+    const chemistDay = await metricsOf("month");
+    assert.equal(chemistDay.activeFieldDays, 2, "a day with only a chemist audit counts too");
+    assert.equal(chemistDay.chemistsMet, 0);
+    assert.equal((await metricsOf("today")).activeFieldDays, 1);
+  });
 });

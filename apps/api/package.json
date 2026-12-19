@@ -20,6 +20,7 @@
     "db:audit": "tsx src/db/audit.ts",
     "seed:ceo": "tsx src/db/seed-ceo.ts",
     "seed:today": "tsx src/db/seed-today-route.ts",
+    "seed:dev-multi-area": "tsx src/db/seed-dev-multi-area.ts",
     "relocate-entity": "tsx src/db/relocate-entity.ts",
     "score:recompute": "tsx --env-file=.env src/db/recompute-scores.ts",
     "test": "tsx --test --test-concurrency=2 \"test/**/*.test.ts\""

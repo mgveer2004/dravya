@@ -35,6 +35,9 @@ export type EodViewer = { kind: "MR" } | { kind: "MANAGER"; mrName: string };
 
 const CLOSED_STATUSES = ["ON_SITE", "SUBMITTED_VIA_WATERMARK", "DID_NOT_MEET"];
 
+/** An ad-hoc visit invalidated at the 9:30 PM IST cutoff is never part of the day (visit cards, KPIs or Areas). */
+const VALID_VISIT = "v.deviation_status IS DISTINCT FROM 'INVALIDATED'";
+
 type RouteRow = {
   id: string;
   route_started_at: Date | string | null;
@@ -72,6 +75,34 @@ function routeStatusOf(route: RouteRow | undefined): EodRouteStatus {
   return route.route_started_at ? "IN_PROGRESS" : "NOT_STARTED";
 }
 
+/**
+ * Areas the day touched: those of the published route's planned (non ad-hoc) stops, plus those of every visit the
+ * EOD lists below (same date, closed statuses and validity filter), so a valid ad-hoc visit in another of the MR's
+ * Areas is named and an invalidated one is not.
+ */
+const DAY_AREAS_SQL = `
+  SELECT DISTINCT a.name
+  FROM (
+    SELECT coalesce(d.micro_area_id, c.micro_area_id) AS micro_area_id
+    FROM public.route_plans AS p
+    JOIN public.route_plan_stops AS s ON s.route_plan_id = p.id
+    JOIN public.route_stop_targets AS t ON t.route_plan_stop_id = s.id
+    LEFT JOIN public.doctors AS d ON d.id = t.doctor_id
+    LEFT JOIN public.chemists AS c ON c.id = t.chemist_id
+    WHERE p.mr_user_id = $1::uuid AND p.plan_date = $2::date AND p.status = 'PUBLISHED' AND s.origin <> 'MR_AD_HOC'
+    UNION
+    SELECT coalesce(d.micro_area_id, c.micro_area_id)
+    FROM public.visits AS v
+    JOIN public.route_plans AS rp ON rp.id = v.route_plan_id
+    LEFT JOIN public.doctors AS d ON d.id = v.doctor_id
+    LEFT JOIN public.chemists AS c ON c.id = v.chemist_id
+    WHERE rp.mr_user_id = $1::uuid AND rp.plan_date = $2::date
+      AND v.status::text = ANY($3::text[]) AND ${VALID_VISIT}
+  ) AS src
+  JOIN public.micro_areas AS m ON m.id = src.micro_area_id
+  JOIN public.areas AS a ON a.id = m.area_id
+  ORDER BY a.name`;
+
 async function dayHeaderOf(client: DbClient, mrId: string, planDate: string): Promise<EodDayHeader> {
   const { rows } = await client.query<RouteRow>(
     `SELECT p.id, p.route_started_at, p.route_ended_at, p.eod_note,
@@ -82,25 +113,9 @@ async function dayHeaderOf(client: DbClient, mrId: string, planDate: string): Pr
     [mrId, planDate],
   );
   const route = rows[0];
-  const { rows: areas } = await client.query<{ name: string }>(
-    route
-      ? `SELECT DISTINCT a.name
-         FROM public.route_plan_stops AS s
-         JOIN public.route_stop_targets AS t ON t.route_plan_stop_id = s.id
-         LEFT JOIN public.doctors AS d ON d.id = t.doctor_id
-         LEFT JOIN public.chemists AS c ON c.id = t.chemist_id
-         JOIN public.micro_areas AS m ON m.id = coalesce(d.micro_area_id, c.micro_area_id)
-         JOIN public.areas AS a ON a.id = m.area_id
-         WHERE s.route_plan_id = $1::uuid
-         ORDER BY a.name`
-      : `SELECT DISTINCT a.name
-         FROM public.area_assignments AS aa JOIN public.areas AS a ON a.id = aa.area_id
-         WHERE aa.mr_user_id = $1::uuid AND aa.unassigned_at IS NULL
-         ORDER BY a.name`,
-    [route ? route.id : mrId],
-  );
+  const { rows: areas } = await client.query<{ name: string }>(DAY_AREAS_SQL, [mrId, planDate, CLOSED_STATUSES]);
   let areaNames = areas.map((a) => a.name);
-  if (route && areaNames.length === 0) {
+  if (areaNames.length === 0) {
     const { rows: current } = await client.query<{ name: string }>(
       `SELECT DISTINCT a.name
        FROM public.area_assignments AS aa JOIN public.areas AS a ON a.id = aa.area_id
@@ -151,7 +166,7 @@ const DOCTOR_VISITS_SQL = `
   LEFT JOIN public.doctors AS d ON d.id = v.doctor_id
   LEFT JOIN public.micro_areas AS m ON m.id = d.micro_area_id
   WHERE rp.mr_user_id = $1::uuid AND rp.plan_date = $2::date AND v.doctor_id IS NOT NULL
-    AND v.status::text = ANY($3::text[])
+    AND v.status::text = ANY($3::text[]) AND ${VALID_VISIT}
   ORDER BY v.occurred_at ASC, v.id ASC`;
 
 const CHEMIST_AUDITS_SQL = `
@@ -182,7 +197,7 @@ const CHEMIST_AUDITS_SQL = `
   LEFT JOIN public.chemists AS c ON c.id = v.chemist_id
   LEFT JOIN public.micro_areas AS m ON m.id = c.micro_area_id
   WHERE rp.mr_user_id = $1::uuid AND rp.plan_date = $2::date AND v.chemist_id IS NOT NULL
-    AND v.status::text = ANY($3::text[])
+    AND v.status::text = ANY($3::text[]) AND ${VALID_VISIT}
   ORDER BY v.occurred_at ASC, v.id ASC`;
 
 /**

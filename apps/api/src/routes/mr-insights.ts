@@ -146,19 +146,12 @@ stats AS (
       coalesce((SELECT sum(pob) FROM doctor_logs), 0)
       + coalesce((SELECT sum(pob) FROM chemist_logs), 0)
     )::float8 AS total_pob,
+    -- Only a logged doctor visit or chemist audit (any outcome) makes a field day; Start Route alone does not.
     (
       SELECT count(*)::int FROM (
         SELECT ist_date FROM doctor_logs
         UNION
         SELECT ist_date FROM chemist_logs
-        UNION
-        SELECT (p.route_started_at AT TIME ZONE 'Asia/Kolkata')::date
-        FROM public.route_plans AS p
-        CROSS JOIN bounds AS b
-        WHERE p.mr_user_id = $1::uuid
-          AND p.route_started_at IS NOT NULL
-          AND p.route_started_at >= b.start_at
-          AND p.route_started_at < b.end_at
       ) AS days
     ) AS active_field_days,
     coalesce((
