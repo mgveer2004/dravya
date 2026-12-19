@@ -4,6 +4,7 @@ import type { Sessions } from "../db/session.ts";
 import type { RouteSpec } from "../http/routes.ts";
 import { authOf } from "../middleware/require-auth.ts";
 import { readDisplayOrder, readSpecialtyPitches, readStringList } from "./product-fields.ts";
+import { VISIT9_DISPUTE_CAP } from "./visit-stage.ts";
 
 export type MorningBundleDeps = { sessions: Sessions };
 
@@ -90,13 +91,24 @@ export function morningBundleRoutes(deps: MorningBundleDeps): RouteSpec[] {
          LIMIT $1`,
         [SURVEYS_MAX],
       );
+      // Same rule as effectiveCompletedStage: a doctor at 8 whose Visit 9 was disputed VISIT9_DISPUTE_CAP times is
+      // reported at 9 so the phone moves on to Visit 10; doctors.completed_visit_stage itself stays 8.
       const { rows: doctors } = await client.query<DoctorRow>(
-        `SELECT d.id, d.completed_visit_stage, d.is_dispensing, nullif(btrim(d.whatsapp_number), '') IS NOT NULL AS has_whatsapp
+        `SELECT d.id,
+                CASE WHEN d.completed_visit_stage = 8 AND coalesce(v9.disputes, 0) >= $2 THEN 9 ELSE d.completed_visit_stage END
+                  AS completed_visit_stage,
+                d.is_dispensing, nullif(btrim(d.whatsapp_number), '') IS NOT NULL AS has_whatsapp
          FROM public.doctors AS d
+         LEFT JOIN (
+           SELECT l.doctor_id, count(*)::int AS disputes
+           FROM public.doctor_visit_logs AS l
+           WHERE l.outcome = 'MET' AND l.visit_stage = 9 AND l.visit9_agrees_profile = false AND NOT l.is_quarantined
+           GROUP BY l.doctor_id
+         ) AS v9 ON v9.doctor_id = d.id
          WHERE d.status = 'ACTIVE' AND d.micro_area_id IN (SELECT app.my_micro_area_ids())
          ORDER BY d.id
          LIMIT $1`,
-        [DOCTORS_MAX],
+        [DOCTORS_MAX, VISIT9_DISPUTE_CAP],
       );
 
       return {

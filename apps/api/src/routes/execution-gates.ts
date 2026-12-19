@@ -13,6 +13,7 @@ export const QUALITY_REASONS = {
   MOCK_GPS: "MOCK_GPS_DETECTED",
   CLOCK_SKEW_FUTURE: "CLOCK_SKEW_FUTURE",
   CLOCK_NEGATIVE_DURATION: "CLOCK_NEGATIVE_DURATION",
+  STAGE_OUT_OF_SEQUENCE: "STAGE_OUT_OF_SEQUENCE",
 } as const;
 
 /** Same tolerance as OCCURRED_AT_IN_FUTURE: a device clock may run up to 5 minutes ahead of the server. */

@@ -87,6 +87,9 @@ describe("trust-weighted scoring: migrations 0019-0020, sync rescoring, MR relia
     (await owner<Json>("SELECT * FROM public.mr_reliability_scores WHERE mr_id = $1", [h.uid(who)]))[0];
   const logIdOf = async (clientUuid: string) =>
     (await owner<{ id: string }>("SELECT id FROM public.doctor_visit_logs WHERE client_event_id = $1", [clientUuid]))[0]!.id;
+  /** The doctor is due `stage + 1`, so a form for that stage is in sequence. */
+  const seedStage = (key: string, stage: number) =>
+    owner("UPDATE public.doctors SET completed_visit_stage = $2 WHERE id = $1", [h.ent[key], stage]);
 
   const joint: Record<string, string> = {};
 
@@ -200,6 +203,7 @@ describe("trust-weighted scoring: migrations 0019-0020, sync rescoring, MR relia
     });
 
     it("a chemist audit rescoring: RCPA corroboration and verified POB raise R; the doctor becomes an ADVOCATE in tier A", async () => {
+      await seedStage("Dlinked", 2);
       accepted((await h.sync("MR1", [await doctorVisit("MR1_TODAY", "Dlinked", doctorForm(3, V3_REGULAR))]))[0]!);
       assert.equal((await snapshotOf("Dlinked"))!.dravya_stage, "ADOPTING");
 
@@ -233,6 +237,7 @@ describe("trust-weighted scoring: migrations 0019-0020, sync rescoring, MR relia
     });
 
     it("an AQ-3 speed tap lowers R as a rate over the MR's visits", async () => {
+      await seedStage("Gwm45", 3);
       const item = await doctorVisit("MR1_TODAY", "Gwm45", doctorForm(4, V4_FAST, { formOpenedAt: iso(-115), formSubmittedAt: iso(-100) }));
       accepted((await h.sync("MR1", [item]))[0]!);
       const mr1 = await reliabilityOf("MR1");
@@ -671,6 +676,7 @@ describe("trust-weighted scoring: migrations 0019-0020, sync rescoring, MR relia
          VALUES ($1, $2, 'PRIMARY', 0, 'ACTIVE', $3, $3, now())`,
         [h.ent.Gon50, h.ent.Chon, h.uid("ASM1")],
       );
+      await seedStage("Gon50", 2);
       await installProbe();
       try {
         assert.equal(await snapshotOf("Gon50"), undefined);

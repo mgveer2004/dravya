@@ -68,6 +68,9 @@ describe("visit execution: migration 0018, sync ingestion, quality gates, mornin
 
   const stageOf = async (key: string) =>
     (await owner<{ s: number }>("SELECT completed_visit_stage AS s FROM public.doctors WHERE id = $1", [h.ent[key]]))[0]!.s;
+  /** The doctors are due `stage + 1`, so a form for that stage is in sequence. */
+  const seedStage = (keys: readonly string[], stage: number) =>
+    owner("UPDATE public.doctors SET completed_visit_stage = $2 WHERE id = ANY($1::uuid[])", [keys.map((key) => h.ent[key]), stage]);
   const findLog = async (clientUuid: string) =>
     (await owner<Json>("SELECT * FROM public.doctor_visit_logs WHERE client_event_id = $1", [clientUuid]))[0];
   const logOf = async (clientUuid: string) => {
@@ -205,6 +208,7 @@ describe("visit execution: migration 0018, sync ingestion, quality gates, mornin
 
   describe("instant quality gates", () => {
     it("AQ-3: a profiling form under 20 s keeps the visit but drops Q to 0.3", async () => {
+      await seedStage(["Gwm45"], 3);
       const item = await doctorVisit("Gwm45", doctorForm(4, stageAnswers(4, 0), { formOpenedAt: iso(-115), formSubmittedAt: iso(-100) }));
       accepted((await sync("MR1", [item]))[0]!);
       const log = await logOf(item.client_uuid);
@@ -217,6 +221,7 @@ describe("visit execution: migration 0018, sync ingestion, quality gates, mornin
     });
 
     it("AQ-1: a pair of same-day 5/5 look-alikes stays clean; the third quarantines all three at Q = 0", async () => {
+      await seedStage(["Gwmns", "Gdnm45", "Gdnmns"], 1);
       const first = await doctorVisit("Gwmns", doctorForm(2, stageAnswers(2, 0)));
       accepted((await sync("MR1", [first]))[0]!);
       const clone = await doctorVisit("Gdnm45", doctorForm(2, stageAnswers(2, 0)));
@@ -241,10 +246,11 @@ describe("visit execution: migration 0018, sync ingestion, quality gates, mornin
       // The 0018 trigger only advances at insert: the first two keep Visit 2, the form that completed the group does not.
       assert.equal(await stageOf("Gwmns"), 2);
       assert.equal(await stageOf("Gdnm45"), 2);
-      assert.equal(await stageOf("Gdnmns"), 0);
+      assert.equal(await stageOf("Gdnmns"), 1, "the quarantined form never advanced past the seeded Visit 1");
     });
 
     it("CX: captures the WhatsApp number; CX_6 is a silent SOFT_NUDGE coaching code that never lowers Q", async () => {
+      await seedStage(["Qz3"], 7);
       const answers = stageAnswers(8, 0, {
         V8_Q1: { questionCode: "V8_Q1", optionCode: "WHATSAPP", sourceTag: "DOCTOR_SAID", capturedWhatsappNumber: "+919876543210" },
         V8_Q4: { questionCode: "V8_Q4", optionCode: "CLEARLY_WARMING_UP", sourceTag: "MY_IMPRESSION" },
@@ -312,6 +318,7 @@ describe("visit execution: migration 0018, sync ingestion, quality gates, mornin
 
   describe("chemist MET audit + CV-2", () => {
     it("saves the audit, prescription check, shelf stock, POB attribution and survey, then quarantines a false V3_Q5 claim", async () => {
+      await seedStage(["Dlinked"], 2);
       const claim = await doctorVisit(
         "Dlinked",
         doctorForm(3, stageAnswers(3, 0, {

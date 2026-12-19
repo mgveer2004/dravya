@@ -85,6 +85,8 @@ describe("Pre-Gate 3: single-day EOD detail and territory-safe visit recaps (HTT
   before(async () => {
     h = await createFieldHarness();
     await owner("UPDATE public.doctors SET is_dispensing = true WHERE id = $1", [h.ent.Gon20]);
+    // Gon50 is due Visit 4, so its Visit 4 below is in sequence.
+    await owner("UPDATE public.doctors SET completed_visit_stage = 3 WHERE id = $1", [h.ent.Gon50]);
     h.ok(await h.call("MR1", "POST", `/api/routes/${h.route.MR1_TODAY}/start`, {}));
 
     await syncAt(

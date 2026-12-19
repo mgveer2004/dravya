@@ -214,8 +214,9 @@ function stageErrors(state: DoctorFormState, visitStage: number): Record<string,
       put(errors, answerErrorKey(question.code, "capturedWhatsappNumber"), "Enter a valid WhatsApp number, or leave it blank.");
     }
   }
-  if (visitStage === PROFILING_VISIT_STAGE_MAX && state.visit9Choice === "DISPUTE" && state.visit9Reason.trim().length < 1) {
-    put(errors, "visit9", "Add a short reason for the dispute.");
+  if (visitStage === PROFILING_VISIT_STAGE_MAX) {
+    if (state.visit9Choice === null) put(errors, "visit9", "Confirm or dispute the Visit 1–8 summary.");
+    else if (state.visit9Choice === "DISPUTE" && state.visit9Reason.trim().length < 1) put(errors, "visit9", "Add a short reason for the dispute.");
   }
   return errors;
 }

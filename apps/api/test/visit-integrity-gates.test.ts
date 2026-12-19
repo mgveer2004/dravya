@@ -52,11 +52,17 @@ describe("visit integrity gates: mock GPS + clock skew (HTTP + PGlite)", () => {
     (await owner<Json>("SELECT reliability_r::float8 AS r, total_visits_evaluated, breakdown_json FROM public.mr_reliability_scores WHERE mr_id = $1", [
       h.uid(who),
     ]))[0];
+  /** The doctor is due `stage + 1`, so a form for that stage is in sequence. */
+  const seedStage = (key: string, stage: number) =>
+    owner("UPDATE public.doctors SET completed_visit_stage = $2 WHERE id = $1", [h.ent[key], stage]);
 
   before(async () => {
     h = await createFieldHarness();
     h.ok(await h.call("MR1", "POST", `/api/routes/${h.route.MR1_TODAY}/start`, {}));
     h.ok(await h.call("MR3", "POST", `/api/routes/${h.route.MR3_TODAY}/start`, {}));
+    await seedStage("Dzero2", 1);
+    await seedStage("Sok", 2);
+    await seedStage("Sdiv", 3);
   });
   after(async () => {
     await h.close();

@@ -69,6 +69,9 @@ describe("answer quality gates: AQ-1 clone groups + AQ-3 floors (HTTP + PGlite)"
       "SELECT completed_visit_stage AS stage, total_visit_count AS visits FROM public.doctors WHERE id = $1",
       [h.ent[key]],
     ))[0]!;
+  /** The doctors are due `stage + 1`, so a form for that stage is in sequence. */
+  const seedStage = (keys: readonly string[], stage: number) =>
+    owner("UPDATE public.doctors SET completed_visit_stage = $2 WHERE id = ANY($1::uuid[])", [keys.map((key) => h.ent[key]), stage]);
   const snapshotAnswers = async (key: string) =>
     (await owner<{ n: number }>("SELECT effective_answer_count AS n FROM public.doctor_profile_snapshots WHERE doctor_id = $1", [h.ent[key]]))[0]?.n;
   const cloneCount = async () =>
@@ -124,6 +127,7 @@ describe("answer quality gates: AQ-1 clone groups + AQ-3 floors (HTTP + PGlite)"
 
   describe("AQ-1 over sync", () => {
     it("2 honest 5/5 look-alikes stay clean; the 3rd quarantines all 3; visits and KPI untouched, profiling excluded", async () => {
+      await seedStage(["Gon20", "Gon50", "Gwm45"], 1);
       const first = await submitDoctor("Gon20", doctorForm(2, stageAnswers(2, 0)));
       const second = await submitDoctor("Gon50", doctorForm(2, stageAnswers(2, 0)));
       for (const id of [first, second]) {
@@ -156,11 +160,14 @@ describe("answer quality gates: AQ-1 clone groups + AQ-3 floors (HTTP + PGlite)"
         assert.deepEqual(visit, { status: "ON_SITE", kpi: true }, key);
       }
       assert.equal(await cloneCount(), 3);
-      // 0018 advances the stage only at insert (and never for a quarantined insert): the first two keep Visit 2.
-      assert.deepEqual([(await doctorOf("Gon20")).stage, (await doctorOf("Gon50")).stage, (await doctorOf("Gwm45")).stage], [2, 2, 0]);
+      // 0018 advances the stage only at insert (and never for a quarantined insert): the first two keep Visit 2, the
+      // third stays at its seeded Visit 1.
+      assert.deepEqual([(await doctorOf("Gon20")).stage, (await doctorOf("Gon50")).stage, (await doctorOf("Gwm45")).stage], [2, 2, 1]);
     });
 
     it("all-NOT_OBSERVED forms, and 4/5 look-alikes with one NOT_OBSERVED, are never clones", async () => {
+      await seedStage(["Gwmns", "Gdnm45", "Gdnmns"], 4);
+      await seedStage(["Qz0", "Qz2", "Qz3"], 5);
       const blind = await Promise.all(["Gwmns", "Gdnm45", "Gdnmns"].map((key) => h.targetOf("MR1_TODAY", key)));
       for (const target of blind) {
         accepted((await h.sync("MR1", [visitItem(target, { doctorVisitExecution: doctorForm(5, allNotObserved(5)) })]))[0]!);
@@ -176,6 +183,7 @@ describe("answer quality gates: AQ-1 clone groups + AQ-3 floors (HTTP + PGlite)"
     });
 
     it("distinct free text on identical codes is not a clone; the same text in another case or spacing is", async () => {
+      await seedStage(["Qz4", "Qz5", "Dzero", "Dzero2", "Sok", "Sdiv"], 2);
       for (const [key, text] of [["Qz4", "Sun Pharma"], ["Qz5", "Mankind"], ["Dzero", "Lupin"]] as const) {
         await assertClean(await submitDoctor(key, doctorForm(3, stageAnswers(3, 0, { V3_Q4: v3q4WithText(text) }))));
       }
@@ -188,6 +196,7 @@ describe("answer quality gates: AQ-1 clone groups + AQ-3 floors (HTTP + PGlite)"
     });
 
     it("a log quarantined for another reason (mock GPS) never completes a group", async () => {
+      await seedStage(["Sbad", "Yel1", "Lws1"], 3);
       const mocked = await submitDoctor("Sbad", doctorForm(4, stageAnswers(4, 0)), { gpsMocked: true });
       const a = await submitDoctor("Yel1", doctorForm(4, stageAnswers(4, 0)));
       const b = await submitDoctor("Lws1", doctorForm(4, stageAnswers(4, 0)));

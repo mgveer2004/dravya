@@ -165,6 +165,9 @@ describe("answer quality fairness: CX soft nudges, same-MR CX conflicts, trusted
     )[0]!;
   const reliabilityOf = async () =>
     (await owner<Json>("SELECT contradiction_count, cv2_mismatch_count FROM public.mr_reliability_scores WHERE mr_id = $1", [h.uid("MR1")]))[0]!;
+  /** The doctor is due `stage + 1`, so a form for that stage is in sequence (a seeded answer only reaches its own stage). */
+  const seedStage = (key: string, stage: number) =>
+    owner("UPDATE public.doctors SET completed_visit_stage = $2 WHERE id = $1", [h.ent[key], stage]);
 
   /**
    * The visit carries no Gate 3 penalty: log Q 1 with no reasons, every answer at Q 1 and not quarantined. The only
@@ -195,6 +198,7 @@ describe("answer quality fairness: CX soft nudges, same-MR CX conflicts, trusted
   describe("SOFT_NUDGE codes are recorded silently and never cost Q or R on the server", () => {
     it("Visit 4: CX_CORE_TIME on the form itself and CX_1 against the MR's own Visit 2 answer", async () => {
       await seedAnswer({ doctor: "Gon20", mr: "MR1", questionCode: "V2_Q1", optionCode: "VERY_HIGH_100_PLUS", secondsAgo: 10 * DAY_S });
+      await seedStage("Gon20", 3);
       const visit = await syncDoctor("Gon20", doctorForm(4, stageAnswers(4, 0, { V4_Q3: "FIVE_PLUS_MIN" }), { timeSpent: "UNDER_1_MIN" }));
       await assertUnpenalised(visit, { V4_Q3: ["CX_1", "CX_CORE_TIME"] });
       assert.equal((await reliabilityOf()).contradiction_count, 0);
@@ -211,12 +215,15 @@ describe("answer quality fairness: CX soft nudges, same-MR CX conflicts, trusted
       await assertUnpenalised(visit5, { V5_Q1: ["CX_5"], V5_Q5: ["CX_2"] });
 
       await seedAnswer({ doctor: "Gwm45", mr: "MR1", questionCode: "V4_Q3", optionCode: "FIVE_PLUS_MIN", secondsAgo: 20 * DAY_S });
+      await seedStage("Gwm45", 9);
       const visit10 = await syncDoctor("Gwm45", doctorForm(10, [], { timeSpent: "UNDER_1_MIN" }));
       await assertUnpenalised(visit10);
     });
 
     it("Visit 6 CX_3 and Visit 8 CX_6 + CX_8 (WhatsApp with no number) stay soft; R counts no contradiction", async () => {
       await seedAnswer({ doctor: "Gwmns", mr: "MR1", questionCode: "V3_Q5", optionCode: "YES_REGULARLY", secondsAgo: 15 * DAY_S });
+      await seedStage("Gwmns", 5);
+      await seedStage("Gdnm45", 7);
       await assertUnpenalised(await syncDoctor("Gwmns", doctorForm(6, stageAnswers(6, 0, { V6_Q1: "NO_SAMPLES_GIVEN" }))), {
         V6_Q1: ["CX_3"],
       });
@@ -247,6 +254,7 @@ describe("answer quality fairness: CX soft nudges, same-MR CX conflicts, trusted
 
     it("CX_7: the MR's own Visit 7 answer from 60 days ago flags Visit 9", async () => {
       await seedAnswer({ doctor: "Gfar", mr: "MR1", questionCode: "V7_Q4", optionCode: "ALREADY_PRESCRIBING", secondsAgo: 60 * DAY_S });
+      await seedStage("Gfar", 8);
       const visit = await syncDoctor("Gfar", doctorForm(9, stageAnswers(9, 0, { V9_Q3: "PROSPECT_NOT_PRESCRIBING" })));
       const answers = await answersOf(visit);
       assert.deepEqual(answers.V9_Q3!.conflict_codes, ["CX_7"]);
@@ -370,6 +378,7 @@ describe("answer quality fairness: CX soft nudges, same-MR CX conflicts, trusted
 
     it("quarantines the in-window claim; skips a later claim, an already quarantined one, another MR's and a 31-day-old one", async () => {
       // Dlinked: a real synced Visit 3 an hour ago (before the audit at -30 min), dated by visits.occurred_at.
+      await seedStage("Dlinked", 2);
       await syncDoctor(
         "Dlinked",
         doctorForm(3, stageAnswers(3, 0, { V3_Q5: "YES_REGULARLY" }), { formOpenedAt: iso(-3700), formSubmittedAt: iso(-3600) }),

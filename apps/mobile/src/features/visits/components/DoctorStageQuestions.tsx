@@ -259,10 +259,9 @@ export function DoctorStageQuestions({
         <View style={styles.confirm}>
           <Text style={styles.prompt}>Visit 1–8 summary</Text>
           <ChoiceChips
-            label="Optional confirmation"
+            label="Confirm or dispute *"
             options={VISIT_9_CHOICES}
             value={visit9Choice}
-            allowClear
             onChange={onVisit9Choice}
             error={errors.visit9 ?? null}
           />

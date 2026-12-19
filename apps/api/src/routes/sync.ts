@@ -565,12 +565,24 @@ function asRecord(value: unknown): Record<string, unknown> | null {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 }
 
-function readLoose(raw: LooseItem): { eventType: string | null; payload: Record<string, unknown> } {
-  const obj = raw as LooseItem & { event_type?: unknown; payload?: unknown };
+function readLoose(raw: LooseItem): { eventType: string | null; payload: Record<string, unknown>; occurredMs: number | null } {
+  const obj = raw as LooseItem & { event_type?: unknown; payload?: unknown; occurred_at?: unknown };
+  const occurredMs = typeof obj.occurred_at === "string" ? Date.parse(obj.occurred_at) : Number.NaN;
   return {
     eventType: typeof obj.event_type === "string" ? obj.event_type : null,
     payload: asRecord(obj.payload) ?? {},
+    occurredMs: Number.isFinite(occurredMs) ? occurredMs : null,
   };
+}
+
+const VISIT_RANK = 2;
+
+/** Oldest first; an item without a readable occurred_at (rejected later by the schema) sorts after every dated one. */
+function byOccurredAt(a: number | null, b: number | null): number {
+  if (a === b) return 0;
+  if (a === null) return 1;
+  if (b === null) return -1;
+  return a - b;
 }
 
 /**
@@ -586,7 +598,7 @@ function lifecycleRank(eventType: string | null): number {
     case "AD_HOC_STOP_ADDED":
       return 1;
     case "VISIT_SUBMISSION":
-      return 2;
+      return VISIT_RANK;
     case "LOCATION_PING":
     case "LOCATION_HEARTBEAT":
       return 3;
@@ -607,7 +619,8 @@ function lifecycleRank(eventType: string | null): number {
  * Same-route items run ROUTE_START, then AD_HOC_STOP_ADDED, then VISIT_SUBMISSION, breadcrumbs, manual
  * diverts, and EOD_AUTO_DIVERT, with ROUTE_ENDED last — even when the device queued them backwards.
  * Results are still returned in request order. Targets created by an ad-hoc stop in this batch are
- * attributed to that stop's route so their visits wait for the stop.
+ * attributed to that stop's route so their visits wait for the stop. Visits run in device time order across routes,
+ * so a multi-day offline chain for one doctor (Visit 3 on day 1, Visit 4 on day 2) reaches the stage guard in order.
  */
 async function orderSyncItems(client: DbClient, items: readonly LooseItem[]): Promise<{ raw: LooseItem; index: number }[]> {
   const declared = new Map<string, string>();
@@ -638,14 +651,21 @@ async function orderSyncItems(client: DbClient, items: readonly LooseItem[]): Pr
   }
 
   const indexed = items.map((raw, index) => {
-    const { eventType, payload } = readLoose(raw);
+    const { eventType, payload, occurredMs } = readLoose(raw);
     const fromPayload = typeof payload.route_plan_id === "string" ? payload.route_plan_id : null;
     const fromTarget = typeof payload.route_stop_target_id === "string" ? (routeOfTarget.get(payload.route_stop_target_id) ?? null) : null;
-    return { raw, index, routeId: fromPayload ?? fromTarget ?? "", rank: lifecycleRank(eventType) };
+    return { raw, index, routeId: fromPayload ?? fromTarget ?? "", rank: lifecycleRank(eventType), occurredMs };
   });
   // Rank first, so a visit whose target is not on the server yet still waits for every ROUTE_START and
-  // AD_HOC_STOP_ADDED in the batch. Route id only breaks ties inside one rank.
-  indexed.sort((a, b) => a.rank - b.rank || a.routeId.localeCompare(b.routeId) || a.index - b.index);
+  // AD_HOC_STOP_ADDED in the batch. Inside the visit rank, device time comes next; route id then request order
+  // break the remaining ties.
+  indexed.sort(
+    (a, b) =>
+      a.rank - b.rank ||
+      (a.rank === VISIT_RANK ? byOccurredAt(a.occurredMs, b.occurredMs) : 0) ||
+      a.routeId.localeCompare(b.routeId) ||
+      a.index - b.index,
+  );
   return indexed;
 }
 

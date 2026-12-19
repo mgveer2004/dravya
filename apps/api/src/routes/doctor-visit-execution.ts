@@ -26,6 +26,7 @@ import {
 } from "./execution-gates.ts";
 import { assertRouteDayProducts, insertShelfStocks, isJointVisitDay, type ExecutionCtx, type ExecutionVisit } from "./execution-store.ts";
 import { FieldReject } from "./field-common.ts";
+import { effectiveCompletedStage, isStageInSequence } from "./visit-stage.ts";
 
 type DoctorFacts = { is_dispensing: boolean; completed_visit_stage: number; has_whatsapp: boolean };
 
@@ -115,6 +116,7 @@ async function quarantineClonedLogs(client: DbClient, logIds: readonly string[])
  * whether any earlier POB or samples are on record. Answers are ordered by real visit time (the visit's occurred_at,
  * else the form submit time), so an offline visit that syncs late is never compared with a later one that synced
  * first. RLS hides another MR's logs and visits, so their answers fall back to the server insert time.
+ * A quarantined log and a REJECTED / INVALIDATED ad-hoc visit are not history: they never feed a contradiction.
  */
 async function loadDoctorHistory(
   client: DbClient,
@@ -128,6 +130,8 @@ async function loadDoctorHistory(
      LEFT JOIN public.doctor_visit_logs AS l ON l.id = x.visit_log_id
      LEFT JOIN public.visits AS v ON v.route_stop_target_id = l.route_target_id
      WHERE x.doctor_id = $1 AND NOT x.is_quarantined AND x.option_code <> $2
+       AND l.is_quarantined IS NOT TRUE
+       AND (v.deviation_status IS NULL OR v.deviation_status::text NOT IN ('REJECTED', 'INVALIDATED'))
        AND coalesce(v.occurred_at, l.form_submitted_at, x.created_at) < $3::timestamptz
      ORDER BY x.question_code, answered_ms DESC, x.id DESC`,
     [doctorId, NOT_OBSERVED_OPTION_CODE, occurredAt],
@@ -135,7 +139,10 @@ async function loadDoctorHistory(
   const { rows } = await client.query<{ has: boolean }>(
     `SELECT EXISTS (
               SELECT 1 FROM public.doctor_visit_logs AS l
-              WHERE l.doctor_id = $1 AND (coalesce(l.dispensing_pob_amount_inr, 0) > 0 OR jsonb_array_length(l.samples_given) > 0)
+              LEFT JOIN public.visits AS v ON v.route_stop_target_id = l.route_target_id
+              WHERE l.doctor_id = $1 AND NOT l.is_quarantined
+                AND (v.deviation_status IS NULL OR v.deviation_status::text NOT IN ('REJECTED', 'INVALIDATED'))
+                AND (coalesce(l.dispensing_pob_amount_inr, 0) > 0 OR jsonb_array_length(l.samples_given) > 0)
             )
          OR EXISTS (SELECT 1 FROM public.chemist_visit_audits AS c WHERE c.pob_attributed_doctor_ids ? $1::text) AS has`,
     [doctorId],
@@ -153,6 +160,8 @@ async function loadDoctorHistory(
  * them is ever reported back to the device. The stage itself is advanced by the 0018 AFTER INSERT trigger, which
  * skips quarantined logs and a disputed Visit 9. The trigger fires only at insert, so the earlier members of an AQ-1
  * group keep the stage they reached; only the form that completes the group stays at its stage.
+ * A form that skips a stage (or reaches Visit 10 before the handover) is kept but quarantined as
+ * STAGE_OUT_OF_SEQUENCE: the visit, its target and the KPI stand, while the stage and the profile never move.
  */
 export async function recordDoctorVisit(ctx: ExecutionCtx, visit: ExecutionVisit, form: DoctorVisitExecution): Promise<void> {
   const { client } = ctx;
@@ -199,13 +208,16 @@ export async function recordDoctorVisit(ctx: ExecutionCtx, visit: ExecutionVisit
     reasons.push(QUALITY_REASONS.SPEED_ENTRY);
   }
 
-  // Gate 2 (AQ-1): three same-day, same-stage forms that all clone each other are quarantined together. A mock-GPS
-  // visit is quarantined below anyway and, like any log quarantined for another reason, never joins a group.
+  const outOfSequence = !isStageInSequence(form.visitStage, await effectiveCompletedStage(client, doctorId, facts.completed_visit_stage));
+
+  // Gate 2 (AQ-1): three same-day, same-stage forms that all clone each other are quarantined together. A mock-GPS or
+  // out-of-sequence visit is quarantined below anyway and, like any log quarantined for another reason, never joins
+  // a group.
   const currentAnswers: CloneAnswerSet = Object.fromEntries(
     form.answers.map((a) => [a.questionCode, { optionCode: a.optionCode, otherText: a.otherText ?? "" }]),
   );
   const clonedLogIds =
-    profiling && !visit.gpsMocked
+    profiling && !visit.gpsMocked && !outOfSequence
       ? await findClonedLogs(client, { mrId: ctx.userId, visitStage: form.visitStage, submittedAt: form.formSubmittedAt, answers: currentAnswers })
       : [];
   if (clonedLogIds.length > 0) {
@@ -215,7 +227,8 @@ export async function recordDoctorVisit(ctx: ExecutionCtx, visit: ExecutionVisit
 
   // Mock GPS: the device reported a mock-location fix for this visit. Quarantined (Q = 0, stage frozen), never refused.
   if (visit.gpsMocked) reasons.push(QUALITY_REASONS.MOCK_GPS);
-  const quarantined = clonedLogIds.length > 0 || visit.gpsMocked;
+  if (outOfSequence) reasons.push(QUALITY_REASONS.STAGE_OUT_OF_SEQUENCE);
+  const quarantined = clonedLogIds.length > 0 || visit.gpsMocked || outOfSequence;
 
   // Gate 3 (CX), against this MR's own recent answers only. Every code found is stored on the current answers it
   // touches. Only a CROSS_VISIT_CONFLICT costs Q x 0.5 (and, through conflict_codes, the R contradiction count); a

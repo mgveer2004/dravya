@@ -307,6 +307,8 @@ describe("Pass A: offline field data protection (HTTP + PGlite)", () => {
       );
       const retired = product!.id;
       const preset = toCompetitorPresetOptionCode("Rival X");
+      // Gon50 is due Visit 3, so its Visit 3 below is in sequence.
+      await owner("UPDATE public.doctors SET completed_visit_stage = 2 WHERE id = $1", [h.ent.Gon50]);
       const doctorItem = visitItem(await h.targetOf("MR1_TODAY", "Gon50"), {
         doctorVisitExecution: doctorForm(3, stageAnswers(3, 1, { V3_Q1: { questionCode: "V3_Q1", optionCode: preset, sourceTag: "DOCTOR_SAID" } }), {
           productsDetailedIds: [retired],
