@@ -25,13 +25,13 @@ describe("migration 0023 Dravya product catalog", () => {
     assert.equal(/DELETE\s+FROM\s+(public\.)?products/i.test(sql), false);
   });
 
-  it("keeps 50 tables, activates the 14 real brands, and deactivates placeholders without dropping their ids", async () => {
+  it("keeps 51 tables, activates the 14 real brands, and deactivates placeholders without dropping their ids", async () => {
     const [tables] = await rows<{ n: number }>(`
       SELECT count(*)::int AS n
       FROM pg_class AS c
       JOIN pg_namespace AS n ON n.oid = c.relnamespace
       WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND NOT c.relispartition`);
-    assert.equal(tables?.n, 50);
+    assert.equal(tables?.n, 51);
 
     const catalog = await rows<{
       name: string;

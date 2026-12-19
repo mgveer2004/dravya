@@ -874,6 +874,41 @@ export const notifications = pgTable(
   ],
 ).enableRLS();
 
+/**
+ * Text-only MR <-> ASM direct messages (migration 0025). A conversation is every row between one unordered pair;
+ * only the direct MR / ASM pair may write, only the recipient stamps read_at, and nobody deletes.
+ * Closed to app_reporting, app_import_matcher and app_admin, and never copied into notifications.
+ */
+export const directMessages = pgTable(
+  "direct_messages",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    senderId: uuid("sender_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "restrict" }),
+    recipientId: uuid("recipient_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "restrict" }),
+    body: text("body").notNull(),
+    clientUuid: uuid("client_uuid"),
+    readAt: timestamptz("read_at"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    index("direct_messages_pair_created_idx").on(
+      sql`LEAST(sender_id, recipient_id)`,
+      sql`GREATEST(sender_id, recipient_id)`,
+      t.createdAt.desc(),
+      t.id.desc(),
+    ),
+    index("direct_messages_unread_idx").on(t.recipientId, t.senderId).where(sql`read_at IS NULL`),
+    uniqueIndex("direct_messages_sender_client_uuid_uidx").on(t.senderId, t.clientUuid).where(sql`client_uuid IS NOT NULL`),
+    check("direct_messages_not_self", sql`sender_id <> recipient_id`),
+    check("direct_messages_body_not_blank", sql`char_length(btrim(body)) BETWEEN 1 AND 2000`),
+    check("direct_messages_body_max_length", sql`char_length(body) <= 2000`),
+  ],
+).enableRLS();
+
 /* ========================================================================== */
 /* 4. Routes & Visits                                                         */
 /* ========================================================================== */

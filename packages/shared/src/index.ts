@@ -11,6 +11,7 @@ export * from "./exports.ts";
 export * from "./link-requests.ts";
 export * from "./live-map.ts";
 export * from "./me.ts";
+export * from "./messages.ts";
 export * from "./morning-bundle.ts";
 export * from "./mr-insights.ts";
 export * from "./my-planner.ts";
