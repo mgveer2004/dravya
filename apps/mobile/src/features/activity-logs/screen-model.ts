@@ -1,6 +1,5 @@
 import type { ChemistVisitRecapsResponse, DoctorVisitRecapsResponse } from "@dravya/shared";
 import { ApiError, NetworkError } from "../../api/errors";
-import type { MyTerritoriesResponse } from "../../api/read-models";
 import { CHEMIST_STATUS_LABEL, CLINIC_TIER_LABEL, isDirectoryVisible, type DirectoryChemist, type DirectoryDoctor } from "../directory/models";
 import {
   clampRecapIndex,
@@ -19,14 +18,12 @@ export const NO_MATCHES_MESSAGE = "Try another Micro-Area, switch to All, or cle
 export const LIST_LOAD_FAILED = "We couldn't load your doctors and chemists. Check your connection and try again.";
 export const LIST_FROM_CACHE = "You're offline. Showing your last saved list.";
 export const MICRO_AREA_FALLBACK = "Unassigned Micro-Area";
-export const TERRITORY_FALLBACK = "Your Territory";
 export const RECAP_OFFLINE = "You're offline. Visit history needs an internet connection.";
 export const RECAP_LOAD_FAILED = "Couldn't load visit history. Try again.";
-
-const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
+export const NO_VISITS_TITLE = "No visits recorded yet.";
 
 /* -------------------------------------------------------------------------- */
-/* Entity rows + territory header                                             */
+/* Entity rows                                                                */
 /* -------------------------------------------------------------------------- */
 
 function doctorDetail(doctor: DirectoryDoctor): string | null {
@@ -61,25 +58,6 @@ export function buildActivityEntities(doctors: readonly DirectoryDoctor[], chemi
   ];
 }
 
-export type TerritoryHeaderView = { title: string; summary: string };
-
-/** Assigned Area names (from GET /api/my-territories, else the entities' own Areas) and the list's counts. */
-export function buildTerritoryHeader(territory: MyTerritoriesResponse | null, entities: readonly ActivityEntity[]): TerritoryHeaderView {
-  const assigned = territory?.role === "MR" ? territory.areas.map((area) => area.name) : [];
-  const fromEntities = [...new Set(entities.map((entity) => entity.areaName).filter((name): name is string => !!name))].sort();
-  const names = assigned.length > 0 ? assigned : fromEntities;
-  const doctors = entities.filter((entity) => entity.kind === "doctor").length;
-  const chemists = entities.length - doctors;
-  const microAreas = new Set(entities.map((entity) => entity.microAreaId)).size;
-  return {
-    title: names.length > 0 ? names.join(" · ") : TERRITORY_FALLBACK,
-    summary:
-      entities.length === 0
-        ? "No doctors or chemists yet"
-        : `${plural(microAreas, "Micro-Area", "Micro-Areas")} · ${plural(doctors, "doctor", "doctors")} · ${plural(chemists, "chemist", "chemists")}`,
-  };
-}
-
 export type ActivityListState = "loading" | "error" | "empty" | "no-matches" | "list";
 
 /** Loading only before anything (live or cached) is known; an error only when nothing could be shown. */
@@ -97,6 +75,8 @@ export const typeLabel = (kind: ActivityEntityKind): "Doctor" | "Chemist" => (ki
 /* -------------------------------------------------------------------------- */
 
 export type RecapTarget = { kind: ActivityEntityKind; id: string; name: string; microAreaName: string | null };
+
+export const toRecapTarget = (entity: ActivityEntity): RecapTarget => ({ kind: entity.kind, id: entity.id, name: entity.name, microAreaName: entity.microAreaName });
 
 export type VisitRecapEntry = { visitId: string; occurredAt: string; outcome: "MET" | "DID_NOT_MEET"; summary: string; note: string | null };
 
@@ -171,7 +151,13 @@ export function buildRecapCard(list: VisitRecapList, index: number): RecapCardVi
   };
 }
 
-export const emptyRecapMessage = (kind: ActivityEntityKind): string => `No visits recorded for this ${kind} yet.`;
+export const emptyRecapMessage = (kind: ActivityEntityKind): string => `Visits to this ${kind} by any MR will appear here.`;
+
+/** `1 visit` / `Last 8 visits` beside the Visit History heading; null before anything is loaded. */
+export function visitHistoryCaption(total: number | null): string | null {
+  if (total === null || total <= 0) return null;
+  return total === 1 ? "1 visit" : `Last ${total} visits`;
+}
 
 /** Plain-language reason a recap request failed (never the raw error). */
 export function recapErrorMessage(err: unknown, kind: ActivityEntityKind): string {

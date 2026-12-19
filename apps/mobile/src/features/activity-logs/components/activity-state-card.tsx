@@ -8,7 +8,7 @@ type ActivityStateCardProps =
   | { kind: "error"; message: string; onRetry: () => void }
   | { kind: "empty"; title: string; message: string; actionLabel?: string; onAction?: () => void };
 
-/** Centered loading, error-with-Retry, or empty card (list and recap sheet share it). */
+/** Centered loading, error-with-Retry, or empty card (the list and the detail page share it). */
 export function ActivityStateCard(props: ActivityStateCardProps) {
   if (props.kind === "loading") {
     return (

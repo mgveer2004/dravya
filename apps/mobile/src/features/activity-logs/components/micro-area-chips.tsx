@@ -17,7 +17,7 @@ export function MicroAreaChips({ chips, active, onChange }: MicroAreaChipsProps)
             accessibilityState={{ selected }}
             accessibilityLabel={`${chip.label}, ${chip.count} ${chip.count === 1 ? "entity" : "entities"}`}
             onPress={() => onChange(chip.value)}
-            hitSlop={{ top: 4, bottom: 4 }}
+            hitSlop={{ top: 5, bottom: 5 }}
             style={({ pressed }) => [styles.chip, selected && styles.chipActive, pressed && !selected && styles.chipPressed]}
           >
             <Text style={[styles.label, selected && styles.labelActive]} numberOfLines={1} maxFontSizeMultiplier={fontScale.header}>
@@ -37,12 +37,12 @@ const styles = StyleSheet.create({
   scroll: { flexGrow: 0 },
   row: { gap: spacing.xs, alignItems: "center", paddingVertical: 2 },
   chip: {
-    minHeight: 36,
-    maxWidth: 220,
+    minHeight: 34,
+    maxWidth: 200,
     flexDirection: "row",
     alignItems: "center",
-    gap: 6,
-    paddingHorizontal: 14,
+    gap: 5,
+    paddingHorizontal: spacing.sm,
     borderRadius: radii.pill,
     borderWidth: 1,
     borderColor: colors.border,

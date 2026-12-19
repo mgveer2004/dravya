@@ -63,6 +63,14 @@ export function createDirectoryEndpoints(api: Pick<ApiClient, "request">) {
     listChemists: (signal?: AbortSignal): Promise<ChemistDto[]> =>
       drain((cursor) => get(`/api/chemists${buildQuery({ limit: PAGE_LIMIT, cursor })}`, ChemistPageSchema, signal)),
 
+    /** GET /api/doctors/:id: one doctor in the Directory shape (RLS: 404 outside the MR's Areas). */
+    getDoctor: async (id: string, signal?: AbortSignal): Promise<DoctorDto> =>
+      (await get(`/api/doctors/${encodeURIComponent(id)}`, CreatedDoctorResponseSchema, signal)).doctor,
+
+    /** GET /api/chemists/:id: one chemist in the Directory shape (same scoping). */
+    getChemist: async (id: string, signal?: AbortSignal): Promise<ChemistDto> =>
+      (await get(`/api/chemists/${encodeURIComponent(id)}`, CreatedChemistResponseSchema, signal)).chemist,
+
     /** GET /api/geography/states: bounded (<= 36) and already RLS-scoped to the caller. */
     listStates: async (signal?: AbortSignal): Promise<StateOption[]> =>
       (await get("/api/geography/states", StateListResponseSchema, signal)).items,

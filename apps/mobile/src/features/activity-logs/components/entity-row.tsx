@@ -8,13 +8,13 @@ import { EntityTypePill } from "./entity-type-pill";
 
 type EntityRowProps = { entity: ActivityEntity; onOpen: (entity: ActivityEntity) => void };
 
-/** Name, type pill, Micro-Area and specialty / customer line; the chevron opens the visit history sheet. */
+/** Name, type pill, Micro-Area and specialty / customer (or link tier) line; tapping opens the full-screen Activity Log. */
 export const EntityRow = memo(function EntityRow({ entity, onOpen }: EntityRowProps) {
   const subtitle = [entity.microAreaName, entity.detail].filter((part): part is string => !!part).join(" · ");
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={`${entity.name}, ${typeLabel(entity.kind)}, ${subtitle}. Open visit history`}
+      accessibilityLabel={`${entity.name}, ${typeLabel(entity.kind)}, ${subtitle}. Open activity log`}
       onPress={() => onOpen(entity)}
       style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
     >

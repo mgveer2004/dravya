@@ -9,11 +9,10 @@ import { useGuardedBack } from "../../hooks/use-guarded-navigate";
 import { colors, fontScale, getScreenPadding, spacing, touchTarget, typography } from "../../theme/tokens";
 import type { ActivityEntity } from "./activity-logs-helpers";
 import { ActivityStateCard } from "./components/activity-state-card";
+import { AreaSelectorPill } from "./components/area-selector-pill";
 import { EntityFilters } from "./components/entity-filters";
 import { EntityRow } from "./components/entity-row";
 import { MicroAreaChips } from "./components/micro-area-chips";
-import { TerritoryHeaderCard } from "./components/territory-header-card";
-import { VisitRecapSheet } from "./components/visit-recap-sheet";
 import {
   LIST_FROM_CACHE,
   LIST_LOAD_FAILED,
@@ -21,34 +20,33 @@ import {
   NO_ENTITIES_TITLE,
   NO_MATCHES_MESSAGE,
   NO_MATCHES_TITLE,
+  toRecapTarget,
   type ActivityListState,
 } from "./screen-model";
 import { useActivityLogs } from "./use-activity-logs";
-import { useVisitRecaps } from "./use-visit-recaps";
+import { useOpenActivityLog } from "./use-open-activity-log";
 
 /** Keeps the last row clear of the floating tab bar. */
 const BOTTOM_CLEARANCE = 96;
+/** The Area pill never takes more than this share of the title row, so `Activity Logs` always stays readable. */
+const PILL_WIDTH_SHARE = 0.44;
+const PILL_MAX_WIDTH = 210;
 
-/** MR Activity Logs: Area header, Micro-Area chips, type filter + search, and each doctor / chemist's last 8 visits. */
+/** MR Activity Logs: title + Area pill, counts line, type filter + search, Micro-Area chips, then every doctor / chemist. */
 export function ActivityLogsScreen() {
   const { width } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const gutter = getScreenPadding(width);
   const goBack = useGuardedBack("/(mr)");
   const logs = useActivityLogs();
-  const recaps = useVisitRecaps();
-  const { open } = recaps;
-
-  const openEntity = useCallback(
-    (entity: ActivityEntity) => open({ kind: entity.kind, id: entity.id, name: entity.name, microAreaName: entity.microAreaName }),
-    [open],
-  );
+  const openLog = useOpenActivityLog();
+  const openEntity = useCallback((entity: ActivityEntity) => openLog(toRecapTarget(entity)), [openLog]);
+  const showFilters = logs.listState === "list" || logs.listState === "no-matches";
 
   const listHeader = (
     <View style={styles.header}>
-      <TerritoryHeaderCard header={logs.header} />
       {logs.fromCache ? <Banner tone="info" message={LIST_FROM_CACHE} /> : null}
-      {logs.listState === "list" || logs.listState === "no-matches" ? (
+      {showFilters ? (
         <>
           <EntityFilters kind={logs.kind} counts={logs.kindCounts} onKind={logs.setKind} query={logs.query} onQuery={logs.setQuery} />
           <MicroAreaChips chips={logs.chips} active={logs.microArea} onChange={logs.setMicroArea} />
@@ -60,13 +58,30 @@ export function ActivityLogsScreen() {
   return (
     <AmbientScreenBackdrop>
       <SafeAreaView style={styles.flex} edges={["top", "left", "right"]}>
-        <View style={[styles.titleRow, { paddingHorizontal: gutter }]}>
-          <PressableScale accessibilityLabel="Back" onPress={goBack} containerStyle={styles.back} style={styles.backInner}>
-            <Ionicons name="arrow-back" size={24} color={colors.text} />
-          </PressableScale>
-          <Text style={styles.title} numberOfLines={1} maxFontSizeMultiplier={fontScale.header} accessibilityRole="header">
-            Activity Logs
-          </Text>
+        <View style={[styles.top, { paddingHorizontal: gutter }]}>
+          <View style={styles.titleRow}>
+            <PressableScale accessibilityLabel="Back" onPress={goBack} containerStyle={styles.back} style={styles.backInner}>
+              <Ionicons name="arrow-back" size={24} color={colors.text} />
+            </PressableScale>
+            <Text style={styles.title} numberOfLines={1} maxFontSizeMultiplier={fontScale.header} accessibilityRole="header">
+              Activity Logs
+            </Text>
+            {logs.areaOptions.length > 0 ? (
+              <AreaSelectorPill
+                label={logs.summary.label}
+                options={logs.areaOptions}
+                active={logs.area}
+                multiArea={logs.multiArea}
+                maxWidth={Math.min(PILL_MAX_WIDTH, width * PILL_WIDTH_SHARE)}
+                onSelect={logs.selectArea}
+              />
+            ) : null}
+          </View>
+          {logs.listState !== "loading" ? (
+            <Text style={styles.summary} numberOfLines={1} maxFontSizeMultiplier={fontScale.header} accessibilityLiveRegion="polite">
+              {logs.summaryLine}
+            </Text>
+          ) : null}
         </View>
         <FlatList
           data={logs.listState === "list" ? logs.visible : []}
@@ -84,7 +99,6 @@ export function ActivityLogsScreen() {
           windowSize={7}
         />
       </SafeAreaView>
-      <VisitRecapSheet state={recaps.state} onClose={recaps.close} onRetry={recaps.retry} onOlder={recaps.older} onNewer={recaps.newer} />
     </AmbientScreenBackdrop>
   );
 }
@@ -108,10 +122,13 @@ const Separator = () => <View style={styles.separator} />;
 
 const styles = StyleSheet.create({
   flex: { flex: 1 },
-  titleRow: { flexDirection: "row", alignItems: "center", gap: spacing.xxs, minHeight: touchTarget.min, paddingTop: spacing.xs },
+  top: { paddingTop: spacing.xs, gap: 2 },
+  titleRow: { flexDirection: "row", alignItems: "center", gap: spacing.xs, minHeight: touchTarget.min },
   back: { marginLeft: -spacing.xs },
   backInner: { width: touchTarget.min, height: touchTarget.min, alignItems: "center", justifyContent: "center" },
-  title: { ...typography.display, color: colors.text, flex: 1, minWidth: 0 },
+  title: { ...typography.title, color: colors.text, flex: 1, minWidth: 0 },
+  /** Lines up under the title text (back button 44 wide, pulled left by 8, then an 8 gap). */
+  summary: { ...typography.caption, color: colors.textSecondary, paddingLeft: touchTarget.min },
   content: { paddingTop: spacing.sm, flexGrow: 1 },
   header: { gap: spacing.sm, paddingBottom: spacing.sm },
   separator: { height: spacing.xs },

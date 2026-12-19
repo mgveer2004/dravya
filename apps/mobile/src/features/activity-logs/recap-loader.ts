@@ -15,72 +15,96 @@ export async function fetchVisitRecaps(
     : fromChemistRecaps(await api.getChemistVisitRecaps(target.id, options));
 }
 
-export type RecapSheetState = {
-  /** Null while the sheet is closed. */
+export type RecapState = {
+  /** Null until the detail page loads its doctor / chemist. */
   target: RecapTarget | null;
-  status: "closed" | "loading" | "ready" | "error";
+  status: "idle" | "loading" | "ready" | "error";
   list: VisitRecapList | null;
   /** 0 = latest visit; only ever moved by `older` / `newer`. */
   index: number;
+  /** Error text: the blocking error card, or (with a list still shown) a failed pull-to-refresh. */
   message: string | null;
+  /** Pull-to-refresh in flight while the loaded visits stay on screen. */
+  refreshing: boolean;
 };
 
-export const CLOSED_RECAP_STATE: RecapSheetState = { target: null, status: "closed", list: null, index: 0, message: null };
+export const IDLE_RECAP_STATE: RecapState = { target: null, status: "idle", list: null, index: 0, message: null, refreshing: false };
 
 export type RecapLoader = {
-  /** Opens the sheet on a doctor / chemist and fetches its recaps (supersedes any earlier request). */
-  open: (target: RecapTarget) => Promise<void>;
-  /** Re-fetches the open target (the error card's Retry). */
+  /** Loads a doctor / chemist's recaps (supersedes any earlier request). */
+  load: (target: RecapTarget) => Promise<void>;
+  /** Re-fetches the loaded target from scratch (the error card's Retry). */
   retry: () => Promise<void>;
+  /** Pull-to-refresh: re-fetches while the current visit stays visible, then lands on the latest visit. */
+  refresh: () => Promise<void>;
   /** `<`: one visit older. Local only: no request. */
   older: () => void;
   /** `>`: one visit newer. Local only: no request. */
   newer: () => void;
-  /** Closes the sheet and drops any in-flight response. */
-  close: () => void;
-  /** Drops any in-flight response without emitting (screen unmount). */
+  /** Drops any in-flight response without emitting (page unmount). */
   cancel: () => void;
-  getState: () => RecapSheetState;
+  getState: () => RecapState;
 };
 
 /**
- * One request per opened doctor / chemist. Every request gets a fresh id and aborts the previous one, and only the
- * latest id may write state, so closing the sheet or tapping another entity never lets a stale response land.
+ * One request at a time per detail page. Every request gets a fresh id and aborts the previous one, and only the latest
+ * id may write state, so leaving the page or refreshing twice never lets a stale response land.
  */
 export function createRecapLoader(deps: {
   fetchRecaps: (target: RecapTarget, signal: AbortSignal) => Promise<VisitRecapList>;
-  onChange: (state: RecapSheetState) => void;
+  onChange: (state: RecapState) => void;
 }): RecapLoader {
-  let state = CLOSED_RECAP_STATE;
+  let state = IDLE_RECAP_STATE;
   let latest = 0;
   let controller: AbortController | null = null;
 
-  const set = (next: RecapSheetState) => {
+  const set = (next: RecapState) => {
     state = next;
     deps.onChange(next);
   };
 
-  const drop = () => {
-    latest += 1;
-    controller?.abort();
-    controller = null;
-  };
-
-  const run = async (target: RecapTarget) => {
+  const begin = () => {
     const id = ++latest;
     controller?.abort();
     const current = new AbortController();
     controller = current;
-    set({ target, status: "loading", list: null, index: 0, message: null });
+    return { id, current };
+  };
+
+  const finish = (current: AbortController) => {
+    if (controller === current) controller = null;
+  };
+
+  const load = async (target: RecapTarget) => {
+    const { id, current } = begin();
+    set({ target, status: "loading", list: null, index: 0, message: null, refreshing: false });
     try {
       const list = await deps.fetchRecaps(target, current.signal);
       if (id !== latest) return;
-      set({ target, status: "ready", list, index: 0, message: null });
+      set({ target, status: "ready", list, index: 0, message: null, refreshing: false });
     } catch (err) {
       if (id !== latest) return;
-      set({ target, status: "error", list: null, index: 0, message: recapErrorMessage(err, target.kind) });
+      set({ target, status: "error", list: null, index: 0, message: recapErrorMessage(err, target.kind), refreshing: false });
     } finally {
-      if (controller === current) controller = null;
+      finish(current);
+    }
+  };
+
+  const refresh = async () => {
+    const target = state.target;
+    if (!target) return;
+    if (state.status !== "ready") return load(target);
+    const { id, current } = begin();
+    set({ ...state, refreshing: true, message: null });
+    try {
+      const list = await deps.fetchRecaps(target, current.signal);
+      if (id !== latest) return;
+      set({ target, status: "ready", list, index: 0, message: null, refreshing: false });
+    } catch (err) {
+      if (id !== latest) return;
+      set({ ...state, refreshing: false, message: recapErrorMessage(err, target.kind) });
+    } finally {
+      finish(current);
     }
   };
 
@@ -91,15 +115,16 @@ export function createRecapLoader(deps: {
   };
 
   return {
-    open: run,
-    retry: () => (state.target ? run(state.target) : Promise.resolve()),
+    load,
+    retry: () => (state.target ? load(state.target) : Promise.resolve()),
+    refresh,
     older: () => page(stepOlder),
     newer: () => page(stepNewer),
-    close: () => {
-      drop();
-      set(CLOSED_RECAP_STATE);
+    cancel: () => {
+      latest += 1;
+      controller?.abort();
+      controller = null;
     },
-    cancel: drop,
     getState: () => state,
   };
 }
