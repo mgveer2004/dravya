@@ -45,7 +45,7 @@ export function HomeTopBar({ sync, unread, refreshing, onRefreshNow }: HomeTopBa
 
         <PressableScale
           accessibilityLabel={unread > 0 ? `Notifications, ${unread} unread` : "Notifications"}
-          onPress={() => open("/(mr)/(tabs)/notifications")}
+          onPress={() => open("/(mr)/notifications")}
           style={styles.bell}
         >
           <Ionicons name="notifications-outline" size={24} color={colors.text} />

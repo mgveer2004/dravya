@@ -76,7 +76,7 @@ export function HomeHeader({ role }: { role: MobileRole }) {
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={unread > 0 ? `Notifications, ${unread} unread` : "Notifications"}
-          onPress={() => router.push(role === "MR" ? "/(mr)/(tabs)/notifications" : "/(asm)/notifications")}
+          onPress={() => router.push(role === "MR" ? "/(mr)/notifications" : "/(asm)/notifications")}
           style={styles.iconButton}
         >
           <Ionicons name={unread > 0 ? "notifications" : "notifications-outline"} size={26} color={colors.brand} />

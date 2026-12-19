@@ -89,7 +89,7 @@ describe("Home hero CTA and notification bell never stack duplicate screens", ()
     const topBar = read("features/home/home-top-bar.tsx");
     assert.equal(topBar.includes("router.push("), false);
     assert.match(topBar, /const open = useGuardedNavigate\(\);/);
-    assert.match(topBar, /onPress=\{\(\) => open\("\/\(mr\)\/\(tabs\)\/notifications"\)\}/);
+    assert.match(topBar, /onPress=\{\(\) => open\("\/\(mr\)\/notifications"\)\}/);
   });
 
   it("Resume Active Route navigates to live-route (no-op if on top); route-preview keeps router.replace", () => {

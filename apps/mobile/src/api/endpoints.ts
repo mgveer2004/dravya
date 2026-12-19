@@ -1,21 +1,29 @@
 import {
   ChemistVisitRecapsResponseSchema,
+  DirectMessageListResponseSchema,
+  DirectMessageThreadsResponseSchema,
   DoctorVisitRecapsResponseSchema,
   JointVisitListResponseSchema,
+  MarkThreadReadResponseSchema,
   MrPerformanceResponseSchema,
   MrPlannerResponseSchema,
   MrSummaryResponseSchema,
   ProductListResponseSchema,
+  SendDirectMessageResponseSchema,
   TeamSummaryResponseSchema,
   TrackingSettingsResponseSchema,
   VISIT_RECAP_MAX_LIMIT,
   type ChemistVisitRecapsResponse,
+  type DirectMessageListResponse,
+  type DirectMessageThreadsResponse,
   type DoctorVisitRecapsResponse,
   type JointVisitListResponse,
+  type MarkThreadReadResponse,
   type MrPerformanceResponse,
   type MrPlannerResponse,
   type MrSummaryResponse,
   type ProductListResponse,
+  type SendDirectMessageResponse,
   type TeamSummaryResponse,
   type TrackingSettingsResponse,
 } from "@dravya/shared";
@@ -162,5 +170,37 @@ export function createEndpoints(api: Pick<ApiClient, "request">) {
       });
       return notification;
     },
+
+    /** GET /api/messages/threads: the caller's direct MR <-> ASM counterparts with last message and unread counts. */
+    listMessageThreads: (signal?: AbortSignal): Promise<DirectMessageThreadsResponse> =>
+      get("/api/messages/threads", DirectMessageThreadsResponseSchema, signal),
+
+    /** GET /api/messages/threads/:peerId: one conversation, newest first, keyset-paginated by message id. */
+    getMessageThread: (
+      peerId: string,
+      params: { limit?: number; cursor?: string } = {},
+      signal?: AbortSignal,
+    ): Promise<DirectMessageListResponse> =>
+      get(
+        `/api/messages/threads/${encodeURIComponent(peerId)}${buildQuery({ limit: params.limit, cursor: params.cursor })}`,
+        DirectMessageListResponseSchema,
+        signal,
+      ),
+
+    /** POST /api/messages/threads/:peerId: online-only send; a repeated `client_uuid` returns the original message. */
+    sendDirectMessage: (peerId: string, body: { body: string; client_uuid?: string }): Promise<SendDirectMessageResponse> =>
+      api.request(`/api/messages/threads/${encodeURIComponent(peerId)}`, {
+        method: "POST",
+        body: { body: body.body, client_uuid: body.client_uuid },
+        schema: SendDirectMessageResponseSchema,
+      }),
+
+    /** POST /api/messages/threads/:peerId/read: stamps every unread message the peer sent to the caller. */
+    markMessageThreadRead: (peerId: string): Promise<MarkThreadReadResponse> =>
+      api.request(`/api/messages/threads/${encodeURIComponent(peerId)}/read`, {
+        method: "POST",
+        body: {},
+        schema: MarkThreadReadResponseSchema,
+      }),
   };
 }
