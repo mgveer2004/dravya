@@ -171,7 +171,7 @@ export default function MrHome() {
           {/* Luminous champagne glow: from the top edge down ~72% of the viewport, dissolving into the porcelain canvas. */}
           <GoldenHeaderBand />
 
-          <HomeTopBar sync={sync} unread={unread} refreshing={refreshing} onRefreshNow={() => void refreshNow({ isOnline, pending })} />
+          <HomeTopBar sync={sync} unread={unread} refreshing={refreshing} onRefreshNow={() => refreshNow({ isOnline, pending })} />
 
           <GreetingRow greeting={getIstGreeting()} name={firstName(state.authUser?.full_name)} areas={areas} />
 

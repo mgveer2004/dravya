@@ -24,6 +24,11 @@ const MESSAGES: Record<string, string> = {
   RATE_LIMITED: "Too many requests. Wait a moment and try again.",
 };
 
+/** The message for a known create error code (a queued submission's stored `last_error`), else null. */
+export function describeCreateErrorCode(code: string): string | null {
+  return Object.prototype.hasOwnProperty.call(MESSAGES, code) ? (MESSAGES[code] ?? null) : null;
+}
+
 /** Plain-language reason a create call failed (never exposes internals). */
 export function describeCreateError(err: unknown): string {
   if (err instanceof NetworkError) return "No connection. Your entry is saved on this phone and will be sent automatically.";

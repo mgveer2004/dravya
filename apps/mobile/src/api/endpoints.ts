@@ -1,4 +1,6 @@
 import {
+  ChemistVisitRecapsResponseSchema,
+  DoctorVisitRecapsResponseSchema,
   JointVisitListResponseSchema,
   MrPerformanceResponseSchema,
   MrPlannerResponseSchema,
@@ -6,6 +8,9 @@ import {
   ProductListResponseSchema,
   TeamSummaryResponseSchema,
   TrackingSettingsResponseSchema,
+  VISIT_RECAP_MAX_LIMIT,
+  type ChemistVisitRecapsResponse,
+  type DoctorVisitRecapsResponse,
   type JointVisitListResponse,
   type MrPerformanceResponse,
   type MrPlannerResponse,
@@ -89,6 +94,22 @@ export function createEndpoints(api: Pick<ApiClient, "request">) {
         customer_status: chemist.customer_status,
       };
     },
+
+    /** GET /api/doctors/:id/visit-recaps: the doctor's last visits by any MR, newest first (at most 8). */
+    getDoctorVisitRecaps: (doctorId: string, options: { limit?: number; signal?: AbortSignal } = {}): Promise<DoctorVisitRecapsResponse> =>
+      get(
+        `/api/doctors/${encodeURIComponent(doctorId)}/visit-recaps${buildQuery({ limit: options.limit ?? VISIT_RECAP_MAX_LIMIT })}`,
+        DoctorVisitRecapsResponseSchema,
+        options.signal,
+      ),
+
+    /** GET /api/chemists/:id/visit-recaps: the chemist's last visits by any MR, newest first (at most 8). */
+    getChemistVisitRecaps: (chemistId: string, options: { limit?: number; signal?: AbortSignal } = {}): Promise<ChemistVisitRecapsResponse> =>
+      get(
+        `/api/chemists/${encodeURIComponent(chemistId)}/visit-recaps${buildQuery({ limit: options.limit ?? VISIT_RECAP_MAX_LIMIT })}`,
+        ChemistVisitRecapsResponseSchema,
+        options.signal,
+      ),
 
     /** GET /api/reports/mr-summary?from&to. An MR with no `mrId` gets their own KPIs. */
     getMrSummary: (query: { from: string; to: string }, signal?: AbortSignal): Promise<MrSummaryResponse> =>

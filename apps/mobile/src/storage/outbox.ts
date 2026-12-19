@@ -280,7 +280,7 @@ export const GPS_TELEMETRY_EVENTS: readonly SyncEventType[] = ["LOCATION_PING", 
 /** `pending` counts every unsent row; `pendingGps` is the GPS telemetry share of it. */
 export type OutboxCounts = { pending: number; pendingGps: number; failed: number; failedCode: string | null };
 
-type RouteScope = {
+export type RouteScope = {
   routePlanId: string;
   targetIds: ReadonlySet<string>;
   /** Today's plan has no start, no end, and every target is still PLANNED (a fresh seed). */
@@ -308,7 +308,7 @@ function trackerEntityIds(stateJson: string): { routePlanId: string; ids: Set<st
 }
 
 /** Today's published workday from the morning cache, plus whether the local tracker is a wiped generation of it. */
-async function loadRouteScope(db: SqlDatabase): Promise<RouteScope | null> {
+export async function loadRouteScope(db: SqlDatabase): Promise<RouteScope | null> {
   const cached = await db.getFirstAsync<{ payload_json: string }>(
     "SELECT payload_json FROM cached_morning_prefetch ORDER BY fetched_at DESC LIMIT 1",
     [],
@@ -365,7 +365,7 @@ async function loadRouteScope(db: SqlDatabase): Promise<RouteScope | null> {
  */
 const RESEED_LEFTOVERS: ReadonlySet<string> = new Set(["ROUTE_ENDED", "AD_HOC_STOP_ADDED", "LOCATION_PING", "LOCATION_HEARTBEAT"]);
 
-function isStaleFailedRow(
+export function isStaleFailedRow(
   row: { event_type: string; payload_json: string },
   scope: RouteScope | null,
 ): boolean {

@@ -107,7 +107,7 @@ export default function MrProfile() {
         visible={syncOpen}
         sync={sync}
         refreshing={refreshing}
-        onRefreshNow={() => void refreshNow({ isOnline: sync.isOnline, pending: state.pendingOutboxCount })}
+        onRefreshNow={() => refreshNow({ isOnline: sync.isOnline, pending: state.pendingOutboxCount })}
         onClose={() => setSyncOpen(false)}
       />
     </PageScreen>

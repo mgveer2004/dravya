@@ -9,10 +9,10 @@ import type { HeaderSyncState } from "./header-sync";
 import { SyncStatusSheet } from "./sync-status-sheet";
 
 type HomeTopBarProps = {
-  sync: HeaderSyncState;
+  sync: HeaderSyncState & { isOnline: boolean | null };
   unread: number;
   refreshing: boolean;
-  onRefreshNow: () => void;
+  onRefreshNow: () => Promise<void>;
 };
 
 /** Logo + wordmark on the left; single-line sync pill (opens the sync sheet) and the notification bell on the right. */
