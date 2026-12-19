@@ -18,6 +18,7 @@ import { DIRECTORY_PREVIEWS_QUERY_KEY, DIRECTORY_QUERY_KEY } from "../features/d
 import { expoBackgroundTaskAdapter, expoDeviceClock, expoLocationAdapter, expoTelemetryAdapter } from "../features/tracker/expo-adapters";
 import { TrackerRuntime } from "../features/tracker/runtime";
 import { syncTrackerConfig } from "../features/tracker/settings-sync";
+import { fetchSharedTerritory } from "../home/territory-query";
 import { APP_META, getMeta } from "../storage/app-meta";
 import { createDatabaseManager } from "../storage/database";
 import { enqueueOutboxItem } from "../storage/outbox";
@@ -65,8 +66,12 @@ export const api = createApiClient({
 
 export const endpoints = createEndpoints(api);
 export const directoryEndpoints = createDirectoryEndpoints(api);
-export const morningPrefetch = createMorningPrefetch({ getDb: () => database.get(), endpoints });
 export const homeData = createHomeData({ getDb: () => database.get(), endpoints });
+export const morningPrefetch = createMorningPrefetch({
+  getDb: () => database.get(),
+  endpoints,
+  loadTerritory: (userId) => fetchSharedTerritory(queryClient, userId, (id) => homeData.loadTerritory(id)),
+});
 
 export const directoryData = createDirectoryData({
   getDb: () => database.get(),

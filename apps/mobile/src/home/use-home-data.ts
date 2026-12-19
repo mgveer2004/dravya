@@ -1,11 +1,12 @@
 import NetInfo from "@react-native-community/netinfo";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient, type Query } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState } from "react-native";
 import { homeData, morningPrefetch } from "../services/runtime";
 import { useSession } from "../session/session-context";
 import type { Loaded } from "../sync/home-data";
 import type { PrefetchResult } from "../sync/morning-prefetch";
+import { territoryQueryKey, territoryStaleTime } from "./territory-query";
 
 /** Null until NetInfo reports once; false only when the device is clearly offline. */
 export function useIsOnline(): boolean | null {
@@ -25,7 +26,13 @@ export function useUserId(): string | null {
  * Two-phase read: the encrypted snapshot paints instantly (no network), then the live loader replaces it. The loader
  * itself falls back to the same snapshot when the API is unreachable, so errors surface only when nothing is cached.
  */
-function useCachedLive<T>(key: readonly unknown[], userId: string | null, peek: (id: string) => Promise<Loaded<T> | null>, load: (id: string) => Promise<Loaded<T>>) {
+function useCachedLive<T>(
+  key: readonly unknown[],
+  userId: string | null,
+  peek: (id: string) => Promise<Loaded<T> | null>,
+  load: (id: string) => Promise<Loaded<T>>,
+  staleTime?: (query: Pick<Query<Loaded<T>>, "state">) => number,
+) {
   const enabled = userId !== null;
   const peekQuery = useQuery({
     queryKey: [...key, "peek"],
@@ -34,7 +41,7 @@ function useCachedLive<T>(key: readonly unknown[], userId: string | null, peek: 
     staleTime: Infinity,
     retry: false,
   });
-  const live = useQuery({ queryKey: key, queryFn: () => load(userId as string), enabled, retry: false });
+  const live = useQuery({ queryKey: key, queryFn: () => load(userId as string), enabled, retry: false, ...(staleTime ? { staleTime } : {}) });
   return {
     loaded: live.data ?? peekQuery.data ?? null,
     isRefreshing: live.isFetching,
@@ -50,7 +57,13 @@ export function useMrKpi() {
 
 export function useTerritory() {
   const userId = useUserId();
-  return useCachedLive(["territory", userId], userId, (id) => homeData.peek(id, "TERRITORY"), (id) => homeData.loadTerritory(id));
+  return useCachedLive(
+    territoryQueryKey(userId),
+    userId,
+    (id) => homeData.peek(id, "TERRITORY"),
+    (id) => homeData.loadTerritory(id),
+    territoryStaleTime,
+  );
 }
 
 export function useAsmHome() {

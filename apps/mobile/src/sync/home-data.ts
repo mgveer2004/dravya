@@ -31,6 +31,7 @@ export type Loaded<T> = {
 type HomeDataEndpoints = Pick<
   Endpoints,
   | "getMyPerformance"
+  | "getMyPerformanceUncompared"
   | "getTeamSummary"
   | "getRoutes"
   | "getApprovals"
@@ -51,8 +52,10 @@ export type HomeDataDeps = {
 /* Pure builders (unit-tested): server responses -> encrypted snapshot payloads */
 /* -------------------------------------------------------------------------- */
 
+type PerformanceMetrics = Pick<MrPerformanceResponse, "metrics">;
+
 /** Doctors Met + Chemists Met: every MET visit log in the period, planned or ad-hoc. */
-export function metVisitCount(performance: MrPerformanceResponse): number {
+export function metVisitCount(performance: PerformanceMetrics): number {
   return performance.metrics.doctorsMet + performance.metrics.chemistsMet;
 }
 
@@ -60,7 +63,7 @@ export function metVisitCount(performance: MrPerformanceResponse): number {
  * Same source as My Performance. Route-target counts (GET /api/reports/mr-summary) skip ad-hoc visits and lose any
  * visit whose route target no longer exists, so Home could read 0 while Performance showed 5.
  */
-export function buildMrKpiSnapshot(month: MrPerformanceResponse, today: MrPerformanceResponse, istDate: string): MrKpiSnapshot {
+export function buildMrKpiSnapshot(month: PerformanceMetrics, today: PerformanceMetrics, istDate: string): MrKpiSnapshot {
   return { ist_date: istDate, today_met_visits: metVisitCount(today), month_met_visits: metVisitCount(month) };
 }
 
@@ -193,7 +196,8 @@ export function createHomeData(deps: HomeDataDeps) {
         const month = today.slice(0, 7);
         const [monthly, daily] = await Promise.all([
           deps.endpoints.getMyPerformance({ period: "month", month }),
-          deps.endpoints.getMyPerformance({ period: "today", month }),
+          // Home only reads today's met counts, so the month-over-month comparison is skipped.
+          deps.endpoints.getMyPerformanceUncompared({ period: "today", month }),
         ]);
         return buildMrKpiSnapshot(monthly, daily, today);
       }),

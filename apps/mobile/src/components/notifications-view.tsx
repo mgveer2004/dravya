@@ -1,13 +1,13 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { useQueryClient } from "@tanstack/react-query";
-import { useRouter } from "expo-router";
 import { useCallback, useState } from "react";
 import { ActivityIndicator, FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { ApiError, NetworkError } from "../api/errors";
 import type { NotificationItem } from "../api/read-models";
 import { notificationCategory } from "../home/notification-meta";
 import { useNotificationsSnapshot, useUserId } from "../home/use-home-data";
+import { useGuardedBack } from "../hooks/use-guarded-navigate";
 import { endpoints } from "../services/runtime";
 import { colors, radii, spacing, touchTarget, typography } from "../theme/tokens";
 import { formatIstDateTime } from "../utils/ist-date";
@@ -20,7 +20,8 @@ const PAGE_SIZE = 50;
 
 /** Alerts tab (MR and ASM): own notifications, unread first-class, pull-to-refresh, tap to mark read. */
 export function NotificationsView({ showBack = false, title = "Alerts" }: { showBack?: boolean; title?: string } = {}) {
-  const router = useRouter();
+  const goBack = useGuardedBack("/");
+  const insets = useSafeAreaInsets();
   const toast = useToast();
   const userId = useUserId();
   const queryClient = useQueryClient();
@@ -79,7 +80,7 @@ export function NotificationsView({ showBack = false, title = "Alerts" }: { show
     <SafeAreaView style={styles.safe} edges={["top", "left", "right"]}>
       <View style={styles.titleBar}>
         {showBack ? (
-          <Pressable accessibilityRole="button" accessibilityLabel="Back" onPress={() => (router.canGoBack() ? router.back() : router.replace("/"))} style={styles.backButton}>
+          <Pressable accessibilityRole="button" accessibilityLabel="Back" onPress={goBack} style={styles.backButton}>
             <Ionicons name="arrow-back" size={26} color={colors.brand} />
           </Pressable>
         ) : null}
@@ -92,7 +93,7 @@ export function NotificationsView({ showBack = false, title = "Alerts" }: { show
       <FlatList
         data={items}
         keyExtractor={(item) => item.id}
-        contentContainerStyle={styles.list}
+        contentContainerStyle={[styles.list, { paddingBottom: spacing.md + insets.bottom }]}
         refreshControl={<RefreshControl refreshing={isRefreshing && loaded !== null} onRefresh={() => void onRefresh()} colors={[colors.brand]} tintColor={colors.brand} />}
         ListHeaderComponent={
           <View style={styles.listHeader}>

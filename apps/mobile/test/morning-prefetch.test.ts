@@ -6,9 +6,9 @@ import type { Endpoints } from "../src/api/endpoints";
 import type { RoutePlanListResponse } from "../src/api/read-models";
 import { runMigrations } from "../src/storage/database";
 import { loadMorningPrefetch, saveMorningPrefetch } from "../src/storage/home-cache";
-import { collectEntityRefs, createMorningPrefetch, ENTITY_DETAIL_CAP } from "../src/sync/morning-prefetch";
+import { createMorningPrefetch, entityDetailsFromRoutes } from "../src/sync/morning-prefetch";
 import { createTempSqliteDriver } from "./support/fakes";
-import { detail, payload, plan, stop, target, TODAY, USER_ID, uuid } from "./support/home-fixtures";
+import { payload, plan, stop, target, TODAY, USER_ID, uuid } from "./support/home-fixtures";
 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
@@ -25,7 +25,7 @@ const PRODUCT: Product = {
   updated_at: "2026-01-01T00:00:00.000Z",
 };
 
-type Calls = { routes: number; products: number; territories: number; doctors: string[]; chemists: string[] };
+type Calls = { routes: number; products: number; territories: number };
 
 async function setup(options: { offline?: () => boolean; plans?: RoutePlanListResponse["items"]; now?: () => Date } = {}) {
   const temp = createTempSqliteDriver();
@@ -33,15 +33,15 @@ async function setup(options: { offline?: () => boolean; plans?: RoutePlanListRe
   const db = await temp.driver.open("prefetch.db");
   await runMigrations(db);
 
-  const doctor = target({ kind: "DOCTOR" });
-  const chemist = target({ kind: "CHEMIST" });
+  const doctor = target({ kind: "DOCTOR", micro_area_name: "Lokhandwala", area_name: "Andheri West", customer_status: null });
+  const chemist = target({ kind: "CHEMIST", micro_area_name: "Versova", area_name: "Andheri West", customer_status: "NEW" });
   const plans = options.plans ?? [plan([stop(1, [doctor]), stop(2, [chemist])])];
-  const calls: Calls = { routes: 0, products: 0, territories: 0, doctors: [], chemists: [] };
+  const calls: Calls = { routes: 0, products: 0, territories: 0 };
   const guard = () => {
     if (options.offline?.()) throw new NetworkError(false);
   };
 
-  const endpoints: Pick<Endpoints, "getRoutes" | "getProductsPage" | "getMyTerritories" | "getDoctorDetail" | "getChemistDetail"> = {
+  const endpoints: Pick<Endpoints, "getRoutes" | "getProductsPage" | "getMyTerritories"> = {
     getRoutes: async (query) => {
       calls.routes += 1;
       guard();
@@ -61,16 +61,6 @@ async function setup(options: { offline?: () => boolean; plans?: RoutePlanListRe
       assert.ok(territory);
       return territory;
     },
-    getDoctorDetail: async (id) => {
-      calls.doctors.push(id);
-      guard();
-      return detail({ micro_area_name: "Lokhandwala" });
-    },
-    getChemistDetail: async (id) => {
-      calls.chemists.push(id);
-      guard();
-      return detail({ micro_area_name: "Versova", customer_status: "NEW" });
-    },
   };
 
   const engine = createMorningPrefetch({ getDb: async () => db, endpoints, now: options.now ?? (() => NOW) });
@@ -89,10 +79,11 @@ describe("morning prefetch engine", () => {
     assert.equal(result.fetchedAt, NOW.toISOString());
     assert.equal(result.payload?.route_plans.length, 1);
     assert.equal(result.payload?.products[0]?.id, PRODUCT.id);
-    // Micro-area names and the chemist NEW / EXISTING badge come from the per-entity lookups.
+    // Micro-area names and the chemist NEW / EXISTING badge come straight from the route targets.
     assert.equal(result.payload?.entity_details[doctor.doctor_id as string]?.micro_area_name, "Lokhandwala");
     assert.equal(result.payload?.entity_details[chemist.chemist_id as string]?.customer_status, "NEW");
     assert.equal(calls.routes, 1);
+    assert.equal(calls.territories, 1);
 
     const cached = await loadMorningPrefetch(db, USER_ID, TODAY);
     assert.equal(cached?.fetchedAt, NOW.toISOString());
@@ -169,8 +160,6 @@ describe("morning prefetch engine", () => {
           getMyTerritories: async () => {
             throw new ApiError(status, code);
           },
-          getDoctorDetail: async () => detail(),
-          getChemistDetail: async () => detail(),
         },
         now: () => NOW,
       });
@@ -191,8 +180,6 @@ describe("morning prefetch engine", () => {
         getMyTerritories: async () => {
           throw new ApiError(404, "NOT_FOUND");
         },
-        getDoctorDetail: async () => detail(),
-        getChemistDetail: async () => detail(),
       },
       now: () => NOW,
     });
@@ -220,20 +207,17 @@ describe("morning prefetch engine", () => {
     assert.equal(calls.routes, 2);
   });
 
-  it("a failed per-entity lookup degrades that entity only", async () => {
-    const { db, doctor } = await setup();
+  it("a target served without territory labels (older API) is simply absent from entity_details", async () => {
+    const { db } = await setup();
+    const unlabelled = target({ kind: "DOCTOR" });
     const engine = createMorningPrefetch({
       getDb: async () => db,
       endpoints: {
-        getRoutes: async (q) => ({ from: q.from, to: q.to, items: [plan([stop(1, [doctor])])], next_cursor: null }),
+        getRoutes: async (q) => ({ from: q.from, to: q.to, items: [plan([stop(1, [unlabelled])])], next_cursor: null }),
         getProductsPage: async () => ({ items: [], nextCursor: null }),
         getMyTerritories: async () => {
           throw new ApiError(404, "NOT_FOUND");
         },
-        getDoctorDetail: async () => {
-          throw new ApiError(404, "NOT_FOUND");
-        },
-        getChemistDetail: async () => detail(),
       },
       now: () => NOW,
     });
@@ -256,18 +240,24 @@ describe("morning prefetch engine", () => {
   });
 });
 
-describe("collectEntityRefs", () => {
-  it("returns unique doctors and chemists in route order and honours the cap", () => {
-    const d1 = target({ kind: "DOCTOR" });
-    const c1 = target({ kind: "CHEMIST" });
-    const refs = collectEntityRefs([plan([stop(1, [d1, c1]), stop(2, [d1])])]);
-    assert.deepEqual(refs, [
-      { kind: "doctor", id: d1.doctor_id },
-      { kind: "chemist", id: c1.chemist_id },
-    ]);
+describe("entityDetailsFromRoutes", () => {
+  it("keys each doctor / chemist once (first occurrence wins) with its labels from the route target", () => {
+    const d1 = target({ kind: "DOCTOR", micro_area_name: "Lokhandwala", area_name: "Andheri West" });
+    const c1 = target({ kind: "CHEMIST", micro_area_name: "Versova", area_name: "Andheri West", customer_status: "EXISTING" });
+    const repeat = { ...d1, id: uuid(), micro_area_name: "Somewhere Else" };
+    const details = entityDetailsFromRoutes([plan([stop(1, [d1, c1]), stop(2, [repeat])])]);
+    assert.deepEqual(details, {
+      [d1.doctor_id as string]: { area_name: "Andheri West", micro_area_name: "Lokhandwala", customer_status: null },
+      [c1.chemist_id as string]: { area_name: "Andheri West", micro_area_name: "Versova", customer_status: "EXISTING" },
+    });
+  });
 
-    const many = plan(Array.from({ length: ENTITY_DETAIL_CAP + 10 }, (_, i) => stop(i + 1, [target({ kind: "DOCTOR" })])));
-    assert.equal(collectEntityRefs([many]).length, ENTITY_DETAIL_CAP);
-    assert.equal(collectEntityRefs([many], 5).length, 5);
+  it("never gives a doctor a customer badge and drops an unknown chemist status instead of failing the bundle", () => {
+    const doctor = target({ kind: "DOCTOR", micro_area_name: "Bandra", customer_status: "NEW" });
+    const chemist = target({ kind: "CHEMIST", micro_area_name: "Bandra", customer_status: "SOMETHING_NEW" });
+    const details = entityDetailsFromRoutes([plan([stop(1, [doctor, chemist])])]);
+    assert.equal(details[doctor.doctor_id as string]?.customer_status, null);
+    assert.equal(details[chemist.chemist_id as string]?.customer_status, null);
+    assert.equal(details[chemist.chemist_id as string]?.micro_area_name, "Bandra");
   });
 });

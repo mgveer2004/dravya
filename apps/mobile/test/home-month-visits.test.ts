@@ -51,11 +51,16 @@ async function homeDataWith(responses: { month: MrPerformanceResponse; today: Mr
   cleanups.push(temp.cleanup);
   const db = await temp.driver.open("home-kpi.db");
   await runMigrations(db);
-  const calls: { period: string; month: string }[] = [];
+  const calls: { period: string; month: string; compare: boolean }[] = [];
   const endpoints = {
     getMyPerformance: async (query: { period: "month" | "today"; month: string }) => {
-      calls.push(query);
+      calls.push({ ...query, compare: true });
       return query.period === "month" ? responses.month : responses.today;
+    },
+    getMyPerformanceUncompared: async (query: { period: "month" | "today"; month: string }) => {
+      calls.push({ ...query, compare: false });
+      const body = query.period === "month" ? responses.month : responses.today;
+      return { ...body, comparison: null };
     },
   } as unknown as HomeDataDeps["endpoints"];
   return { homeData: createHomeData({ getDb: async () => db, endpoints, now: () => NOW }), calls };
@@ -77,8 +82,8 @@ describe("Home Month Visits matches My Performance", () => {
     assert.equal(shown("chemists"), 2);
     assert.equal(homeMonthVisits, shown("doctors") + shown("chemists"));
     assert.deepEqual(calls, [
-      { period: "month", month: "2026-12" },
-      { period: "today", month: "2026-12" },
+      { period: "month", month: "2026-12", compare: true },
+      { period: "today", month: "2026-12", compare: false },
     ]);
   });
 

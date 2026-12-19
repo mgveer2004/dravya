@@ -40,6 +40,15 @@ export function createDirectoryData(deps: DirectoryDataDeps) {
       }
     },
 
+    /** The last saved snapshot only, without touching the network. Null when nothing is cached for this user. */
+    async loadCached(userId: string): Promise<LoadedDirectory | null> {
+      const cached = await deps
+        .getDb()
+        .then((db) => loadDirectorySnapshot(db, userId))
+        .catch(() => null);
+      return cached ? { ...cached, fromCache: true } : null;
+    },
+
     async previewRows(): Promise<EntityOutboxRow[]> {
       return listEntityPreviewRows(await deps.getDb(), now());
     },

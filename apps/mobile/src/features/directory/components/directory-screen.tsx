@@ -43,7 +43,7 @@ export function DirectoryScreen() {
   const { width } = useWindowDimensions();
   const gutter = getScreenPadding(width);
   const openProfile = useOpenProfile();
-  const { doctors, chemists, isLoading, isRefreshing, error, refetch } = useDirectoryData();
+  const { doctors, chemists, isLoading, isRefreshing, error, refresh } = useDirectoryData();
   const { loaded: territory } = useTerritory();
 
   const [view, setView] = useState<"list" | "map">("list");
@@ -149,7 +149,7 @@ export function DirectoryScreen() {
               isRefreshing={isRefreshing}
               hasError={error !== null && doctors.length + chemists.length === 0}
               hasAnyEntries={entries.length > 0}
-              onRefresh={() => void refetch()}
+              onRefresh={() => void refresh()}
               onOpen={openProfile}
             />
           )}

@@ -1,20 +1,16 @@
-import type { Product } from "@dravya/shared";
+import { CustomerStatusSchema } from "@dravya/shared";
 import type { Endpoints } from "../api/endpoints";
 import { ApiError, ResponseContractError } from "../api/errors";
 import type { MorningBundleResponse } from "../api/morning-bundle";
 import type { EntityDetail, MorningPrefetchPayload, MyTerritoriesResponse, RoutePlan } from "../api/read-models";
-import { bestEffort, isServerUnreachable, mapWithConcurrency } from "../api/resilience";
+import { bestEffort, isServerUnreachable } from "../api/resilience";
 import { loadMorningPrefetch, saveMorningPrefetch } from "../storage/home-cache";
 import type { SqlDatabase } from "../storage/sql";
 import { saveApiProductCatalog, saveVisitBundle } from "../storage/visit-bundle-cache";
 import { getCurrentIstDateString } from "../utils/ist-date";
+import { fetchAllProducts } from "./product-catalog";
 
 export { getActiveLaunchSurveyForChemist, getCachedProducts, getDoctorExecutionMeta } from "../storage/visit-bundle-cache";
-
-export const ENTITY_DETAIL_CONCURRENCY = 4;
-export const ENTITY_DETAIL_CAP = 60;
-const PRODUCT_PAGE_SIZE = 100;
-const PRODUCT_MAX_PAGES = 10;
 
 /**
  * - SYNCED_TODAY: today's bundle is in the encrypted cache and was verified against the server (this run or earlier today).
@@ -33,12 +29,13 @@ export type PrefetchResult = {
   source: "NETWORK" | "CACHE" | "NONE";
 };
 
-type PrefetchEndpoints = Pick<Endpoints, "getRoutes" | "getProductsPage" | "getMyTerritories" | "getDoctorDetail" | "getChemistDetail"> &
-  Partial<Pick<Endpoints, "getMorningBundle">>;
+type PrefetchEndpoints = Pick<Endpoints, "getRoutes" | "getProductsPage" | "getMyTerritories"> & Partial<Pick<Endpoints, "getMorningBundle">>;
 
 export type MorningPrefetchDeps = {
   getDb: () => Promise<SqlDatabase>;
   endpoints: PrefetchEndpoints;
+  /** The app's shared territory read (one GET /api/my-territories for Home and the prefetch). Defaults to the endpoint. */
+  loadTerritory?: (userId: string) => Promise<MyTerritoriesResponse>;
   now?: () => Date;
 };
 
@@ -48,38 +45,35 @@ export type MorningPrefetchOptions = {
   force?: boolean;
 };
 
-/** Unique doctors / chemists across every stop target of the plans, in route order, capped. */
-export function collectEntityRefs(plans: readonly RoutePlan[], cap = ENTITY_DETAIL_CAP): { kind: "doctor" | "chemist"; id: string }[] {
-  const seen = new Set<string>();
-  const refs: { kind: "doctor" | "chemist"; id: string }[] = [];
+/**
+ * Route-card labels per doctor / chemist, read straight from the GET /api/routes targets (first occurrence wins). A target
+ * with no labels at all is left out, so cards fall back exactly as they did when a lookup was missing.
+ */
+export function entityDetailsFromRoutes(plans: readonly RoutePlan[]): Record<string, EntityDetail> {
+  const details: Record<string, EntityDetail> = {};
   for (const plan of plans) {
     for (const stop of plan.stops) {
       for (const target of stop.targets) {
         const id = target.doctor_id ?? target.chemist_id;
-        if (!id || seen.has(id)) continue;
-        seen.add(id);
-        refs.push({ kind: target.doctor_id ? "doctor" : "chemist", id });
+        if (!id || id in details) continue;
+        const status = target.chemist_id ? CustomerStatusSchema.safeParse(target.customer_status) : null;
+        const detail: EntityDetail = {
+          area_name: target.area_name ?? null,
+          micro_area_name: target.micro_area_name ?? null,
+          customer_status: status?.success ? status.data : null,
+        };
+        if (detail.area_name === null && detail.micro_area_name === null && detail.customer_status === null) continue;
+        details[id] = detail;
       }
     }
   }
-  return refs.slice(0, cap);
+  return details;
 }
 
 export function createMorningPrefetch(deps: MorningPrefetchDeps) {
   const now = deps.now ?? (() => new Date());
+  const loadTerritory = deps.loadTerritory ?? (() => deps.endpoints.getMyTerritories());
   let inFlight: { force: boolean; promise: Promise<PrefetchResult> } | null = null;
-
-  const fetchAllProducts = async (): Promise<Product[]> => {
-    const products: Product[] = [];
-    let cursor: string | undefined;
-    for (let page = 0; page < PRODUCT_MAX_PAGES; page += 1) {
-      const res = await deps.endpoints.getProductsPage({ limit: PRODUCT_PAGE_SIZE, cursor });
-      products.push(...res.items);
-      if (!res.nextCursor) break;
-      cursor = res.nextCursor;
-    }
-    return products;
-  };
 
   /**
    * Step 4.5 metadata. Missing on older test doubles, and a network / 5xx / 404 / contract failure leaves the
@@ -97,31 +91,18 @@ export function createMorningPrefetch(deps: MorningPrefetchDeps) {
   };
 
   /** Everything Home and Route Preview need, composed from the live read endpoints. */
-  const download = async (istDate: string): Promise<{ payload: MorningPrefetchPayload; bundle: MorningBundleResponse | null }> => {
+  const download = async (userId: string, istDate: string): Promise<{ payload: MorningPrefetchPayload; bundle: MorningBundleResponse | null }> => {
     const [routes, products, territory, bundle] = await Promise.all([
       // The server answering 404 means "no route published for this day": a successful, empty answer, not a failure.
       deps.endpoints.getRoutes({ from: istDate, to: istDate, limit: 100 }).catch((err: unknown) => {
         if (err instanceof ApiError && err.status === 404) return { from: istDate, to: istDate, items: [], next_cursor: null };
         throw err;
       }),
-      fetchAllProducts(),
-      bestEffort<MyTerritoriesResponse | null>(deps.endpoints.getMyTerritories(), null),
+      fetchAllProducts(deps.endpoints),
+      bestEffort<MyTerritoriesResponse | null>(loadTerritory(userId), null),
       fetchMorningBundle(),
     ]);
     const routePlans = routes.items.filter((plan) => plan.plan_date === istDate);
-
-    const refs = collectEntityRefs(routePlans);
-    const details = await mapWithConcurrency(refs, ENTITY_DETAIL_CONCURRENCY, (ref) =>
-      bestEffort<EntityDetail | null>(
-        ref.kind === "doctor" ? deps.endpoints.getDoctorDetail(ref.id) : deps.endpoints.getChemistDetail(ref.id),
-        null,
-      ),
-    );
-    const entityDetails: Record<string, EntityDetail> = {};
-    refs.forEach((ref, index) => {
-      const detail = details[index];
-      if (detail) entityDetails[ref.id] = detail;
-    });
 
     return {
       payload: {
@@ -129,7 +110,7 @@ export function createMorningPrefetch(deps: MorningPrefetchDeps) {
         route_plans: routePlans,
         products,
         territory: territory?.role === "MR" ? territory : null,
-        entity_details: entityDetails,
+        entity_details: entityDetailsFromRoutes(routePlans),
       },
       bundle,
     };
@@ -145,7 +126,7 @@ export function createMorningPrefetch(deps: MorningPrefetchDeps) {
     }
 
     try {
-      const downloaded = await download(istDate);
+      const downloaded = await download(userId, istDate);
       const fetchedAt = now();
       await saveMorningPrefetch(db, userId, downloaded.payload, fetchedAt);
       if (downloaded.bundle) {

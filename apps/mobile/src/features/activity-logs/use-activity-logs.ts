@@ -31,11 +31,11 @@ export function useActivityLogs() {
   const selectArea = useCallback((area: string) => setChoice(chooseArea(area)), []);
   const setMicroArea = useCallback((microArea: string) => setChoice((current) => chooseMicroArea(current, microArea)), []);
 
-  const { refetch } = directory;
+  const { refresh: refreshDirectory } = directory;
   const refresh = useCallback(() => {
-    void refetch();
+    void refreshDirectory();
     void refetchTerritory();
-  }, [refetch, refetchTerritory]);
+  }, [refreshDirectory, refetchTerritory]);
 
   const resetFilters = useCallback(() => {
     setChoice((current) => chooseMicroArea(current, ALL_MICRO_AREAS));
@@ -54,7 +54,7 @@ export function useActivityLogs() {
     filtersActive: filtersActive({ microArea: view.microArea, kind, query }),
     resetFilters,
     fromCache: directory.fromCache,
-    refreshing: directory.isRefreshing && !directory.isLoading,
+    refreshing: directory.isRefreshing,
     refresh,
   };
 }

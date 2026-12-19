@@ -6,6 +6,7 @@ import {
   JointVisitListResponseSchema,
   MarkThreadReadResponseSchema,
   MrPerformanceResponseSchema,
+  MrPerformanceUncomparedResponseSchema,
   MrPlannerResponseSchema,
   MrSummaryResponseSchema,
   ProductListResponseSchema,
@@ -20,6 +21,7 @@ import {
   type JointVisitListResponse,
   type MarkThreadReadResponse,
   type MrPerformanceResponse,
+  type MrPerformanceUncomparedResponse,
   type MrPlannerResponse,
   type MrSummaryResponse,
   type ProductListResponse,
@@ -155,6 +157,17 @@ export function createEndpoints(api: Pick<ApiClient, "request">) {
       signal?: AbortSignal,
     ): Promise<MrPerformanceResponse> =>
       get(`/api/me/performance${buildQuery({ period: query.period, month: query.month })}`, MrPerformanceResponseSchema, signal),
+
+    /** GET /api/me/performance with `compare=false`: the same scorecard without the month-over-month scans (`comparison: null`). */
+    getMyPerformanceUncompared: (
+      query: { period: "month" | "today"; month: string },
+      signal?: AbortSignal,
+    ): Promise<MrPerformanceUncomparedResponse> =>
+      get(
+        `/api/me/performance${buildQuery({ period: query.period, month: query.month, compare: "false" })}`,
+        MrPerformanceUncomparedResponseSchema,
+        signal,
+      ),
 
     /** GET /api/me/planner: published routes in an inclusive date window (max 62 days), with read-only stop previews. */
     getMyPlanner: (query: { from: string; to: string }, signal?: AbortSignal): Promise<MrPlannerResponse> =>

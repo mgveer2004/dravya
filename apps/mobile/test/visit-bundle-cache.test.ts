@@ -212,8 +212,6 @@ describe("morning bundle prefetch", () => {
         getMyTerritories: async () => {
           throw new ApiError(404, "NOT_FOUND");
         },
-        getDoctorDetail: async () => detail(),
-        getChemistDetail: async () => detail(),
         getMorningBundle: async () => {
           throw new ApiError(401, "TOKEN_EXPIRED");
         },

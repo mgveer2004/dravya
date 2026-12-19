@@ -7,7 +7,7 @@ import { MrSummaryResponseSchema, type EodDetail, type EodDivertedStop, type Kpi
 import type { z } from "zod";
 import type { ApiClient } from "../src/api/client";
 import { createEndpoints } from "../src/api/endpoints";
-import { createEodReportLoader, fetchEodReport, type EodReportState } from "../src/features/eod/report-loader";
+import { eodSummaryQueryKey, fetchEodReport, initialEodState, toEodReportState } from "../src/features/eod/report-loader";
 import {
   AREA_FALLBACK,
   AUTO_DIVERT_AT_CLOSE,
@@ -136,16 +136,6 @@ function summary(date: string, eod: EodDetail | null = detail(date), totals: Kpi
   });
 }
 
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (error: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-}
-
 /** Real `createEndpoints` over a fake transport that validates each body with the endpoint's own shared schema. */
 function liveEndpoints(respond: (path: string) => Promise<unknown>) {
   const paths: string[] = [];
@@ -158,15 +148,7 @@ function liveEndpoints(respond: (path: string) => Promise<unknown>) {
   return { endpoints: createEndpoints({ request }), paths, signals };
 }
 
-function loaderOver(endpoints: ReturnType<typeof createEndpoints>, initialDate = TODAY) {
-  const states: EodReportState[] = [];
-  const loader = createEodReportLoader({
-    fetchReport: (date, signal) => fetchEodReport(endpoints, date, signal),
-    onChange: (state) => states.push(state),
-    initialDate,
-  });
-  return { loader, states };
-}
+const idle = { data: undefined, isFetching: false, isError: false };
 
 function walk(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -177,119 +159,48 @@ function walk(dir: string): string[] {
 }
 
 describe("EOD report data flow", () => {
-  it("loads today with GET /api/reports/mr-summary?from=<today>&to=<today> and validates the body", async () => {
+  it("loads one day with GET /api/reports/mr-summary?from=<day>&to=<day>, passing the query's abort signal", async () => {
     const live = liveEndpoints(async (path) => summary(path.includes(TODAY) ? TODAY : YESTERDAY));
-    const { loader, states } = loaderOver(live.endpoints);
-    assert.equal(loader.getState().status, "loading");
-    await loader.load(TODAY);
+    const controller = new AbortController();
+    const response = await fetchEodReport(live.endpoints, TODAY, controller.signal);
     assert.deepEqual(live.paths, [`/api/reports/mr-summary?from=${TODAY}&to=${TODAY}`]);
-    assert.equal(states[0]?.status, "loading");
-    const ready = loader.getState();
-    assert.equal(ready.status, "ready");
-    assert.equal(ready.date, TODAY);
-    assert.equal(ready.response?.eod_detail?.day_header.date, TODAY);
+    assert.equal(live.signals[0], controller.signal);
+    assert.equal(response.eod_detail?.day_header.date, TODAY);
+    const ready = toEodReportState(TODAY, { data: response, isFetching: false, isError: false }, false);
+    assert.deepEqual(ready, { date: TODAY, status: "ready", response, refreshing: false, message: null });
   });
 
-  it("rejects a body that does not match MrSummaryResponseSchema and shows the load error", async () => {
+  it("rejects a body that does not match MrSummaryResponseSchema, which renders as the load error", async () => {
     const live = liveEndpoints(async () => ({ from: TODAY, to: TODAY, unexpected: true }));
-    const { loader } = loaderOver(live.endpoints);
-    await loader.load(TODAY);
-    assert.equal(loader.getState().status, "error");
-    assert.equal(loader.getState().message, EOD_LOAD_FAILED);
+    await assert.rejects(fetchEodReport(live.endpoints, TODAY, new AbortController().signal));
+    const failed = toEodReportState(TODAY, { ...idle, isError: true }, false);
+    assert.deepEqual(failed, { date: TODAY, status: "error", response: null, refreshing: false, message: EOD_LOAD_FAILED });
   });
 
-  it("switching days requests the new date and clears the old day's content", async () => {
-    const live = liveEndpoints(async (path) => summary(path.includes(TODAY) ? TODAY : YESTERDAY));
-    const { loader, states } = loaderOver(live.endpoints);
-    await loader.load(TODAY);
-    const pending = loader.load(YESTERDAY);
-    assert.deepEqual(loader.getState(), { date: YESTERDAY, status: "loading", response: null, refreshing: false, message: null });
-    await pending;
-    assert.equal(live.paths[1], `/api/reports/mr-summary?from=${YESTERDAY}&to=${YESTERDAY}`);
-    assert.equal(loader.getState().response?.eod_detail?.day_header.date, YESTERDAY);
-    assert.ok(states.every((state) => state.response === null || state.response.from === state.date));
+  it("each day has its own cache entry, so a day with nothing cached shows the loader instead of another day's report", () => {
+    assert.notDeepEqual(eodSummaryQueryKey("u1", TODAY), eodSummaryQueryKey("u1", YESTERDAY));
+    assert.notDeepEqual(eodSummaryQueryKey("u1", TODAY), eodSummaryQueryKey("u2", TODAY));
+    assert.deepEqual(toEodReportState(YESTERDAY, { ...idle, isFetching: true }, false), initialEodState(YESTERDAY));
   });
 
-  it("ignores a slower, older response that lands after the newer day", async () => {
-    const gates = new Map<string, ReturnType<typeof deferred<unknown>>>();
-    const live = liveEndpoints((path) => {
-      const gate = deferred<unknown>();
-      gates.set(path, gate);
-      return gate.promise;
-    });
-    const { loader, states } = loaderOver(live.endpoints);
-    const first = loader.load(TODAY);
-    const second = loader.load(YESTERDAY);
-    const third = loader.load("2026-12-16");
-    assert.equal(live.signals[0]?.aborted, true);
-    assert.equal(live.signals[1]?.aborted, true);
-    assert.equal(live.signals[2]?.aborted, false);
+  it("pull-to-refresh keeps the loaded report, and a failed refresh keeps it with a soft message", () => {
+    const loaded = summary(TODAY);
+    const pulling = toEodReportState(TODAY, { data: loaded, isFetching: true, isError: false }, true);
+    assert.equal(pulling.status, "ready");
+    assert.equal(pulling.refreshing, true);
+    assert.equal(pulling.response, loaded);
 
-    gates.get(`/api/reports/mr-summary?from=2026-12-16&to=2026-12-16`)?.resolve(summary("2026-12-16"));
-    await third;
-    gates.get(`/api/reports/mr-summary?from=${TODAY}&to=${TODAY}`)?.resolve(summary(TODAY));
-    gates.get(`/api/reports/mr-summary?from=${YESTERDAY}&to=${YESTERDAY}`)?.reject(new Error("late failure"));
-    await Promise.all([first, second]);
+    const background = toEodReportState(TODAY, { data: loaded, isFetching: true, isError: false }, false);
+    assert.equal(background.refreshing, false, "background revalidation never spins the pull indicator");
 
-    assert.equal(loader.getState().date, "2026-12-16");
-    assert.equal(loader.getState().status, "ready");
-    assert.equal(loader.getState().response?.from, "2026-12-16");
-    assert.equal(states.filter((state) => state.status === "ready").length, 1);
-    assert.equal(states.some((state) => state.status === "error"), false);
+    const failed = toEodReportState(TODAY, { data: loaded, isFetching: false, isError: true }, false);
+    assert.deepEqual(failed, { date: TODAY, status: "ready", response: loaded, refreshing: false, message: EOD_REFRESH_FAILED });
   });
 
-  it("pull-to-refresh keeps the loaded report, and a failed refresh keeps it with a soft message", async () => {
-    let fail = false;
-    const live = liveEndpoints(async () => {
-      if (fail) throw new Error("offline");
-      return summary(TODAY);
-    });
-    const { loader, states } = loaderOver(live.endpoints);
-    await loader.load(TODAY);
-    const loaded = loader.getState().response;
-
-    const refreshing = loader.refresh(TODAY);
-    assert.equal(loader.getState().refreshing, true);
-    assert.equal(loader.getState().response, loaded);
-    await refreshing;
-    assert.equal(loader.getState().refreshing, false);
-    assert.equal(loader.getState().status, "ready");
-
-    fail = true;
-    await loader.refresh(TODAY);
-    assert.equal(loader.getState().status, "ready");
-    assert.ok(loader.getState().response);
-    assert.equal(loader.getState().message, EOD_REFRESH_FAILED);
-    assert.equal(states.some((state) => state.status === "loading" && states.indexOf(state) > 0), false);
-  });
-
-  it("shows the load error and recovers on Retry", async () => {
-    let calls = 0;
-    const live = liveEndpoints(async () => {
-      calls += 1;
-      if (calls === 1) throw new Error("Network request failed");
-      return summary(TODAY);
-    });
-    const { loader } = loaderOver(live.endpoints);
-    await loader.load(TODAY);
-    assert.deepEqual(loader.getState(), { date: TODAY, status: "error", response: null, refreshing: false, message: EOD_LOAD_FAILED });
+  it("shows the load error, then the loader again while Retry is in flight", () => {
     assert.equal(EOD_LOAD_FAILED, "Could not load EOD report. Check your connection and try again.");
-    await loader.load(TODAY);
-    assert.equal(loader.getState().status, "ready");
-    assert.equal(loader.getState().message, null);
-    assert.equal(live.paths.length, 2);
-  });
-
-  it("drops the in-flight response after the screen unmounts", async () => {
-    const gate = deferred<unknown>();
-    const live = liveEndpoints(() => gate.promise);
-    const { loader, states } = loaderOver(live.endpoints);
-    const pending = loader.load(TODAY);
-    loader.cancel();
-    assert.equal(live.signals[0]?.aborted, true);
-    gate.resolve(summary(TODAY));
-    await pending;
-    assert.equal(states.at(-1)?.status, "loading");
+    assert.equal(toEodReportState(TODAY, { ...idle, isError: true }, false).status, "error");
+    assert.deepEqual(toEodReportState(TODAY, { data: undefined, isFetching: true, isError: true }, false), initialEodState(TODAY));
   });
 });
 
@@ -572,11 +483,12 @@ describe("EOD Reports screen wiring", () => {
 
   it("reads pending counts from the outbox mirror and syncs through the existing flusher", () => {
     const hook = read(eodDir, "use-eod-report.ts");
-    assert.match(hook, /fetchEodReport\(endpoints, day, signal\)/);
+    assert.match(hook, /queryFn: \(\{ signal \}\) => fetchEodReport\(endpoints, date, signal\)/);
+    assert.match(hook, /queryKey: eodSummaryQueryKey\(userId, date\)/);
+    assert.match(hook, /staleTime: eodSummaryStaleTime\(date, todayIst\)/);
     assert.match(hook, /session\.pendingOutboxCount/);
     assert.match(hook, /session\.pendingGpsCount/);
     assert.match(hook, /flusher\.flushNow\(\)/);
-    assert.match(hook, /loader\.cancel\(\)/);
   });
 
   it("never references manager-only or contradiction data anywhere in the MR EOD feature", () => {

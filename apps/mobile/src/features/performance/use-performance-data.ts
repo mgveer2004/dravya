@@ -9,6 +9,7 @@ import {
   PERFORMANCE_OFFLINE_EMPTY,
   PERFORMANCE_REFRESH_FAILED,
 } from "../insights/messages";
+import { onlineKeyPart, onlinePhase } from "../insights/online-phase";
 
 export type PerformanceState = {
   response: MrPerformanceResponse | null;
@@ -27,11 +28,13 @@ export function usePerformance(period: "month" | "today", monthYear: string): Pe
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const refresh = useCallback(() => setReloadKey((key) => key + 1), []);
-  const requestKey = `${userId ?? ""}|${period}|${monthYear}|${String(online)}|${reloadKey}`;
+  const phase = onlinePhase(online);
+  const requestKey = `${userId ?? ""}|${period}|${monthYear}|${onlineKeyPart(online)}|${reloadKey}`;
 
   useEffect(() => {
     if (!userId) return;
     let cancelled = false;
+    const controller = new AbortController();
     const key = requestKey;
     const showSpinner = reloadKey > 0;
     void database
@@ -50,8 +53,8 @@ export function usePerformance(period: "month" | "today", monthYear: string): Pe
         } catch {
           cached = null;
         }
-        if (cancelled) return;
-        if (online === false) {
+        if (cancelled || phase === "unknown") return;
+        if (phase === "offline") {
           setResponse(cached);
           setBanner(cached ? OFFLINE_SYNC_MESSAGE : PERFORMANCE_OFFLINE_EMPTY);
           setRefreshing(false);
@@ -59,7 +62,7 @@ export function usePerformance(period: "month" | "today", monthYear: string): Pe
           return;
         }
         try {
-          const live = await endpoints.getMyPerformance({ period, month: monthYear });
+          const live = await endpoints.getMyPerformance({ period, month: monthYear }, controller.signal);
           const writable = await database.get();
           await writePerformanceCache(writable, userId, live);
           if (cancelled) return;
@@ -84,8 +87,9 @@ export function usePerformance(period: "month" | "today", monthYear: string): Pe
       });
     return () => {
       cancelled = true;
+      controller.abort();
     };
-  }, [userId, online, period, monthYear, reloadKey, requestKey]);
+  }, [userId, phase, period, monthYear, reloadKey, requestKey]);
 
   if (!userId) return { response: null, ready: true, refreshing: false, banner: null, refresh };
   const current = loadedKey === requestKey;

@@ -39,6 +39,11 @@ export const RouteTargetSchema = z.object({
   latitude: z.number().nullable(),
   longitude: z.number().nullable(),
   total_visit_count: z.number().nullable(),
+  /** Territory labels and the chemist NEW / EXISTING badge. Optional so bundles cached before the API sent them still parse. */
+  micro_area_name: z.string().nullable().optional(),
+  area_name: z.string().nullable().optional(),
+  /** Chemist targets only; null for doctors. */
+  customer_status: z.string().nullable().optional(),
   /** The frozen Visit 1-9 form. Null until Start Route freezes it server-side (see edge cases in the Step 4.2 notes). */
   questionnaire: z
     .object({
@@ -200,15 +205,15 @@ export const MarkNotificationReadResponseSchema = z.object({ notification: Notif
 
 /**
  * The morning prefetch bundle. There is no single backend prefetch endpoint: the bundle is composed from
- * GET /api/routes (today's published plan with every stop target), GET /api/products, GET /api/my-territories
- * and per-entity GET /api/doctors|chemists/:id lookups for micro-area names and the chemist NEW / EXISTING badge.
+ * GET /api/routes (today's published plan with every stop target, including micro-area names and the chemist
+ * NEW / EXISTING badge), GET /api/products and GET /api/my-territories.
  */
 export const MorningPrefetchPayloadSchema = z.object({
   ist_date: z.iso.date(),
   route_plans: z.array(RoutePlanSchema),
   products: z.array(ProductSchema),
   territory: MrTerritoriesSchema.nullable(),
-  /** Keyed by doctor_id / chemist_id. Best effort: an entity whose lookup failed is simply absent. */
+  /** Keyed by doctor_id / chemist_id, projected from the route targets. An entity with no territory labels is absent. */
   entity_details: z.record(z.string(), EntityDetailSchema),
 });
 export type MorningPrefetchPayload = z.output<typeof MorningPrefetchPayloadSchema>;

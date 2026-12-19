@@ -1,9 +1,11 @@
+import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useToast } from "../../components/toast";
 import { useIsOnline, useUserId } from "../../home/use-home-data";
+import { useUserRefresh } from "../../hooks/use-user-refresh";
 import { endpoints, flusher } from "../../services/runtime";
 import { useSession } from "../../session/session-context";
-import { createEodReportLoader, fetchEodReport, initialEodState, type EodReportState } from "./report-loader";
+import { EOD_CACHE_MS, eodSummaryQueryKey, eodSummaryStaleTime, fetchEodReport, toEodReportState, type EodReportState } from "./report-loader";
 import { pendingSyncMessage } from "./screen-model";
 
 export type EodReportHook = {
@@ -16,28 +18,26 @@ export type EodReportHook = {
   syncNow: () => void;
 };
 
-/** Live single-day `GET /api/reports/mr-summary?from=<date>&to=<date>` plus the outbox state that affects today. */
+/**
+ * Single-day `GET /api/reports/mr-summary?from=<date>&to=<date>`, cached per user and day, plus the outbox state that
+ * affects today. A day already loaded renders from memory; switching days aborts the request for the day left behind.
+ */
 export function useEodReport(date: string, todayIst: string): EodReportHook {
   const userId = useUserId();
   const isOnline = useIsOnline();
   const toast = useToast();
   const { state: session } = useSession();
-  const [report, setReport] = useState(() => initialEodState(date));
-  const [loader] = useState(() =>
-    createEodReportLoader({
-      fetchReport: (day, signal) => fetchEodReport(endpoints, day, signal),
-      onChange: setReport,
-      initialDate: date,
-    }),
-  );
+  const query = useQuery({
+    queryKey: eodSummaryQueryKey(userId, date),
+    enabled: userId !== null,
+    retry: 1,
+    staleTime: eodSummaryStaleTime(date, todayIst),
+    gcTime: EOD_CACHE_MS,
+    queryFn: ({ signal }) => fetchEodReport(endpoints, date, signal),
+  });
+  const { refetch } = query;
+  const pull = useUserRefresh(refetch);
   const [flushing, setFlushing] = useState(false);
-
-  useEffect(() => {
-    if (!userId) return;
-    void loader.load(date);
-  }, [loader, date, userId]);
-
-  useEffect(() => () => loader.cancel(), [loader]);
 
   const pendingMessage = pendingSyncMessage({
     selectedDate: date,
@@ -50,12 +50,13 @@ export function useEodReport(date: string, todayIst: string): EodReportHook {
   const hadPending = useRef(pendingMessage !== null);
   useEffect(() => {
     const hasPending = pendingMessage !== null;
-    if (hadPending.current && !hasPending && date === todayIst) void loader.refresh(date);
+    if (hadPending.current && !hasPending && date === todayIst) void refetch();
     hadPending.current = hasPending;
-  }, [pendingMessage, loader, date, todayIst]);
+  }, [pendingMessage, refetch, date, todayIst]);
 
-  const refresh = useCallback(() => void loader.refresh(date), [loader, date]);
-  const retry = useCallback(() => void loader.load(date), [loader, date]);
+  const { refresh: pullRefresh } = pull;
+  const refresh = useCallback(() => void pullRefresh(), [pullRefresh]);
+  const retry = useCallback(() => void refetch(), [refetch]);
 
   const syncNow = useCallback(() => {
     if (isOnline === false) {
@@ -69,15 +70,15 @@ export function useEodReport(date: string, todayIst: string): EodReportHook {
         if (!flush || (flush.stopReason !== "DRAINED" && flush.stopReason !== "BATCH_LIMIT")) {
           toast.show("Couldn't finish syncing. Will retry automatically.", "warning");
         }
-        await loader.refresh(date);
+        await refetch();
       } finally {
         setFlushing(false);
       }
     })();
-  }, [isOnline, toast, loader, date]);
+  }, [isOnline, toast, refetch]);
 
   return {
-    report: report.date === date ? report : initialEodState(date),
+    report: toEodReportState(date, query, pull.refreshing),
     refresh,
     retry,
     pendingMessage,

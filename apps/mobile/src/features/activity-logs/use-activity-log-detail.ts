@@ -1,23 +1,27 @@
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useState } from "react";
+import { useUserRefresh } from "../../hooks/use-user-refresh";
 import { directoryEndpoints, endpoints } from "../../services/runtime";
-import { useDirectoryData } from "../directory/use-directory-data";
+import { useCachedDirectory } from "../directory/use-directory-data";
 import { buildDetailHeader, buildLinkedChemistRows, fetchDetailEntity, resolveDetailEntity } from "./detail-model";
 import { createRecapLoader, fetchVisitRecaps, IDLE_RECAP_STATE, type RecapState } from "./recap-loader";
 import type { RecapTarget } from "./screen-model";
 
 const DETAIL_ENTITY_KEY = "activity-log-entity";
+const DETAIL_ENTITY_STALE_MS = 5 * 60_000;
 
 /**
- * One full-screen Activity Log: the entity (GET /api/doctors|chemists/:id, else the cached Directory row offline) and its
- * last 8 visits (one request; `<` / `>` page locally). Pull-to-refresh re-reads both.
+ * One full-screen Activity Log: the entity (GET /api/doctors|chemists/:id, else the Directory row already on the phone)
+ * and its last 8 visits (one request; `<` / `>` page locally). Linked chemists come from the on-device Directory, so
+ * opening a log never downloads the full doctor and chemist lists. Pull-to-refresh re-reads the entity and its visits.
  */
 export function useActivityLogDetail(target: RecapTarget | null) {
-  const directory = useDirectoryData();
+  const directory = useCachedDirectory();
   const entityQuery = useQuery({
     queryKey: [DETAIL_ENTITY_KEY, target?.kind, target?.id],
     enabled: target !== null,
     retry: 1,
+    staleTime: DETAIL_ENTITY_STALE_MS,
     queryFn: ({ signal }) => fetchDetailEntity(directoryEndpoints, target as RecapTarget, signal),
   });
 
@@ -34,11 +38,11 @@ export function useActivityLogDetail(target: RecapTarget | null) {
     return () => loader.cancel();
   }, [loader, target]);
 
-  const { refetch } = entityQuery;
+  const { refreshing: entityRefreshing, refresh: refreshEntity } = useUserRefresh(entityQuery.refetch);
   const refresh = useCallback(() => {
-    void refetch();
+    void refreshEntity();
     void loader.refresh();
-  }, [refetch, loader]);
+  }, [refreshEntity, loader]);
 
   const entity = target ? resolveDetailEntity(target, entityQuery.data, directory.doctors, directory.chemists) : null;
 
@@ -50,6 +54,6 @@ export function useActivityLogDetail(target: RecapTarget | null) {
     newer: loader.newer,
     retry: () => void loader.retry(),
     refresh,
-    refreshing: recaps.refreshing || entityQuery.isRefetching,
+    refreshing: recaps.refreshing || entityRefreshing,
   };
 }

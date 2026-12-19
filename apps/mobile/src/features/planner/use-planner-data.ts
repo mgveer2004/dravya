@@ -5,6 +5,7 @@ import { database, endpoints } from "../../services/runtime";
 import { readPlannerCache, writePlannerCache } from "../../storage/insight-cache";
 import { listPlannerEventDates, listPlannerEventsByDate, type PlannerPersonalEvent } from "../../storage/planner-events";
 import { OFFLINE_SYNC_MESSAGE, PLANNER_LOAD_FAILED, PLANNER_OFFLINE_EMPTY, PLANNER_REFRESH_FAILED } from "../insights/messages";
+import { onlineKeyPart, onlinePhase } from "../insights/online-phase";
 
 export type PlannerRouteState = {
   routes: MrPlannerRoute[];
@@ -32,11 +33,13 @@ export function usePlannerRoutes(range: { from: string; to: string }): PlannerRo
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const refresh = useCallback(() => setReloadKey((key) => key + 1), []);
-  const requestKey = `${userId ?? ""}|${range.from}|${range.to}|${String(online)}|${reloadKey}`;
+  const phase = onlinePhase(online);
+  const requestKey = `${userId ?? ""}|${range.from}|${range.to}|${onlineKeyPart(online)}|${reloadKey}`;
 
   useEffect(() => {
     if (!userId) return;
     let cancelled = false;
+    const controller = new AbortController();
     const key = requestKey;
     const showSpinner = reloadKey > 0;
     void database
@@ -56,8 +59,8 @@ export function usePlannerRoutes(range: { from: string; to: string }): PlannerRo
         } catch {
           cachedRoutes = null;
         }
-        if (cancelled) return;
-        if (online === false) {
+        if (cancelled || phase === "unknown") return;
+        if (phase === "offline") {
           setRoutes(cachedRoutes ?? []);
           setBanner(cachedRoutes ? OFFLINE_SYNC_MESSAGE : PLANNER_OFFLINE_EMPTY);
           setRefreshing(false);
@@ -65,7 +68,7 @@ export function usePlannerRoutes(range: { from: string; to: string }): PlannerRo
           return;
         }
         try {
-          const live = await endpoints.getMyPlanner({ from: range.from, to: range.to });
+          const live = await endpoints.getMyPlanner({ from: range.from, to: range.to }, controller.signal);
           const writable = await database.get();
           await writePlannerCache(writable, userId, live);
           if (cancelled) return;
@@ -90,8 +93,9 @@ export function usePlannerRoutes(range: { from: string; to: string }): PlannerRo
       });
     return () => {
       cancelled = true;
+      controller.abort();
     };
-  }, [userId, online, range.from, range.to, reloadKey, requestKey]);
+  }, [userId, phase, range.from, range.to, reloadKey, requestKey]);
 
   if (!userId) return { ...SIGNED_OUT_ROUTES, refresh };
   const current = loadedKey === requestKey;

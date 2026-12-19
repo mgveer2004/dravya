@@ -1,9 +1,11 @@
 import NetInfo from "@react-native-community/netinfo";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 import type { ChemistLinkTier } from "@dravya/shared";
 import { useIsOnline, useTerritory, useUserId } from "../../home/use-home-data";
+import { useUserRefresh } from "../../hooks/use-user-refresh";
 import { database, directoryData, directoryEndpoints, session } from "../../services/runtime";
+import type { LoadedDirectory } from "../../sync/directory-data";
 import { buildConsentRecords, hospitalsFromDirectory, toJoinedHospital, type JoinedHospital } from "./add-entity";
 import { buildLinkRequest } from "./link-requests";
 import { createDraftStore } from "./draft-storage";
@@ -11,7 +13,7 @@ import { buildDirectoryEntries } from "./entries";
 import { toDirectoryChemist, toDirectoryDoctor, type DirectoryChemist, type DirectoryDoctor } from "./models";
 import { mergeWithPreviews, previewsFromRows } from "./pending-previews";
 import { applyProfileUpdate, type ProfilePatch } from "./profile-edit";
-import { DIRECTORY_PREVIEWS_QUERY_KEY, DIRECTORY_QUERY_KEY } from "./query-keys";
+import { DIRECTORY_LOCAL_QUERY_KEY, DIRECTORY_PREVIEWS_QUERY_KEY, DIRECTORY_QUERY_KEY } from "./query-keys";
 import { submitEntity, type SubmitOutcome, type SubmitTarget } from "./submit-entity";
 import { useSession } from "../../session/session-context";
 import { canReadStockHistory, toStockRows } from "./profile";
@@ -24,26 +26,58 @@ const STOCK_KEY = "directory-stock";
 
 type DirectorySnapshot = { doctors: DirectoryDoctor[]; chemists: DirectoryChemist[]; clientUuids: Set<string>; fromCache: boolean };
 
-/**
- * The MR's RLS-scoped doctors + chemists (live, or the encrypted snapshot when offline) merged with this phone's
- * not-yet-synced Add Doctor / Add Chemist submissions, paired into the three card shapes.
- */
-export function useDirectoryData() {
-  const userId = useUserId();
-  const query = useQuery({
+/** Directory lists change through approvals, not by the minute; mutations and outbox flushes invalidate them directly. */
+export const DIRECTORY_STALE_MS = 5 * 60_000;
+
+const NO_DOCTORS: DirectoryDoctor[] = [];
+const NO_CHEMISTS: DirectoryChemist[] = [];
+
+function toSnapshot(loaded: LoadedDirectory): DirectorySnapshot {
+  return {
+    doctors: loaded.doctors.map(toDirectoryDoctor),
+    chemists: loaded.chemists.map(toDirectoryChemist),
+    clientUuids: new Set([...loaded.doctors, ...loaded.chemists].map((dto) => dto.client_uuid).filter((uuid): uuid is string => uuid !== null)),
+    fromCache: loaded.fromCache,
+  };
+}
+
+/** Live lists when reachable (saved to the encrypted snapshot), the snapshot when offline. */
+function directoryQuery(userId: string | null) {
+  return queryOptions({
     queryKey: [DIRECTORY_QUERY_KEY, userId],
     enabled: userId !== null,
     retry: 1,
-    queryFn: async ({ signal }): Promise<DirectorySnapshot> => {
-      const loaded = await directoryData.load(userId as string, signal);
-      return {
-        doctors: loaded.doctors.map(toDirectoryDoctor),
-        chemists: loaded.chemists.map(toDirectoryChemist),
-        clientUuids: new Set([...loaded.doctors, ...loaded.chemists].map((dto) => dto.client_uuid).filter((uuid): uuid is string => uuid !== null)),
-        fromCache: loaded.fromCache,
-      };
+    staleTime: DIRECTORY_STALE_MS,
+    queryFn: async ({ signal }): Promise<DirectorySnapshot> => toSnapshot(await directoryData.load(userId as string, signal)),
+  });
+}
+
+/** The SQLCipher mirror, read once while the live list is not in memory yet. Never touches the network. */
+function useLocalDirectory(userId: string | null, hasLive: boolean) {
+  return useQuery({
+    queryKey: [DIRECTORY_LOCAL_QUERY_KEY, userId],
+    enabled: userId !== null && !hasLive,
+    retry: 0,
+    staleTime: Infinity,
+    queryFn: async (): Promise<DirectorySnapshot | null> => {
+      const cached = await directoryData.loadCached(userId as string);
+      return cached ? toSnapshot(cached) : null;
     },
   });
+}
+
+/**
+ * The MR's RLS-scoped doctors + chemists (live, or the encrypted snapshot when offline) merged with this phone's
+ * not-yet-synced Add Doctor / Add Chemist submissions, paired into the three card shapes. The saved snapshot paints
+ * first while the live lists revalidate in the background.
+ */
+export function useDirectoryData() {
+  const userId = useUserId();
+  const queryClient = useQueryClient();
+  const options = directoryQuery(userId);
+  const local = useLocalDirectory(userId, queryClient.getQueryData(options.queryKey) !== undefined);
+  const query = useQuery({ ...options, placeholderData: local.data ?? undefined });
+  const pull = useUserRefresh(query.refetch);
   const previewQuery = useQuery({
     queryKey: [DIRECTORY_PREVIEWS_QUERY_KEY, userId],
     enabled: userId !== null,
@@ -65,12 +99,27 @@ export function useDirectoryData() {
     doctors: merged.doctors,
     chemists: merged.chemists,
     entries,
-    fromCache: query.data?.fromCache ?? false,
+    /** True only when the live request failed and the saved snapshot is shown (never for the instant first paint). */
+    fromCache: !query.isPlaceholderData && (query.data?.fromCache ?? false),
     isLoading: query.isLoading,
-    isRefreshing: query.isFetching,
+    /** User pull-to-refresh only. */
+    isRefreshing: pull.refreshing,
     error: query.error,
     refetch: query.refetch,
+    refresh: pull.refresh,
   };
+}
+
+/**
+ * Directory rows already on the phone: the in-memory list when a Directory screen loaded it, else the SQLCipher
+ * mirror. Never starts the doctors + chemists download, so a detail screen opens without draining the network.
+ */
+export function useCachedDirectory(): { doctors: DirectoryDoctor[]; chemists: DirectoryChemist[] } {
+  const userId = useUserId();
+  const live = useQuery({ ...directoryQuery(userId), enabled: false });
+  const local = useLocalDirectory(userId, live.data !== undefined);
+  const data = live.data ?? local.data ?? null;
+  return { doctors: data?.doctors ?? NO_DOCTORS, chemists: data?.chemists ?? NO_CHEMISTS };
 }
 
 /**
