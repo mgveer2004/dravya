@@ -1,9 +1,9 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
-import { useRouter } from "expo-router";
 import { useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import { DravyaLogo } from "../../components/dravya-logo";
 import { PressableScale } from "../../components/pressable-scale";
+import { useGuardedNavigate } from "../../hooks/use-guarded-navigate";
 import { colors, fontScale, radii, spacing, touchTarget } from "../../theme/tokens";
 import type { HeaderSyncState } from "./header-sync";
 import { SyncStatusSheet } from "./sync-status-sheet";
@@ -17,7 +17,7 @@ type HomeTopBarProps = {
 
 /** Logo + wordmark on the left; single-line sync pill (opens the sync sheet) and the notification bell on the right. */
 export function HomeTopBar({ sync, unread, refreshing, onRefreshNow }: HomeTopBarProps) {
-  const router = useRouter();
+  const open = useGuardedNavigate();
   const [syncOpen, setSyncOpen] = useState(false);
   const tone = colors.status[sync.tone];
 
@@ -45,7 +45,7 @@ export function HomeTopBar({ sync, unread, refreshing, onRefreshNow }: HomeTopBa
 
         <PressableScale
           accessibilityLabel={unread > 0 ? `Notifications, ${unread} unread` : "Notifications"}
-          onPress={() => router.push("/(mr)/(tabs)/notifications")}
+          onPress={() => open("/(mr)/(tabs)/notifications")}
           style={styles.bell}
         >
           <Ionicons name="notifications-outline" size={24} color={colors.text} />

@@ -1,5 +1,4 @@
-import { useRouter } from "expo-router";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Alert, Linking, RefreshControl, ScrollView, StyleSheet, useWindowDimensions, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { GoldenHeaderBand } from "../../../components/golden-header-band";
@@ -44,7 +43,6 @@ const BLOCKER_COPY: Record<AlwaysOnLocationBlocker, string> = {
 };
 
 export default function MrHome() {
-  const router = useRouter();
   const open = useGuardedNavigate();
   const toast = useToast();
   const insets = useSafeAreaInsets();
@@ -59,6 +57,7 @@ export default function MrHome() {
   const [pullRefreshing, setPullRefreshing] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [starting, setStarting] = useState(false);
+  const heroInFlightRef = useRef<boolean>(false);
   const gutter = getScreenPadding(width);
   const todayIst = getCurrentIstDateString();
   const todayReminder = useTodayReminderTitle();
@@ -109,7 +108,7 @@ export default function MrHome() {
     }
   };
 
-  const openPreview = () => router.push("/(mr)/route-preview");
+  const openPreview = () => open("/(mr)/route-preview");
 
   const onHeroPress = async (status: RouteStatus) => {
     if (status === "COMPLETED") return openPreview();
@@ -117,12 +116,15 @@ export default function MrHome() {
       // The session is already on this phone: the map can open immediately. After Sign Out the bundle can
       // still say in progress while SQLite is empty — that path must create the session before navigating.
       if (trackingStatus === "OPEN" && tracker.state?.status === "TRACKING") {
-        router.push("/(mr)/live-route");
+        open("/(mr)/live-route");
         return;
       }
       navigation.start();
       return;
     }
+    // Checked before any state update or await: two taps in the same frame both see `starting === false`.
+    if (heroInFlightRef.current) return;
+    heroInFlightRef.current = true;
     setStarting(true);
     try {
       if (status === "PLANNED") {
@@ -147,6 +149,7 @@ export default function MrHome() {
     } catch {
       toast.show("Couldn't start the route. Try again.", "warning");
     } finally {
+      heroInFlightRef.current = false;
       setStarting(false);
     }
   };

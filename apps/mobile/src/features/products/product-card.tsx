@@ -1,9 +1,7 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { StyleSheet, Text, View } from "react-native";
 import { PressableScale } from "../../components/pressable-scale";
-import { useSinglePress } from "../../hooks/use-single-press";
 import { colors, radii, shadows, spacing, typography } from "../../theme/tokens";
-import { navigationGate } from "../../utils/press-gate";
 import { highlightTone, standoutHighlight, type CatalogView, type HighlightTone } from "./catalog";
 import { PackVisual } from "./product-visual";
 
@@ -13,8 +11,8 @@ const TONE: Record<HighlightTone, { fg: string; bg: string; border: string }> = 
   neutral: { fg: colors.textSecondary, bg: colors.surfaceMuted, border: colors.borderWarm },
 };
 
+/** `onPress` must already be guarded by the caller (`useGuardedNavigate`); wrapping it in `navigationGate` again drops every tap. */
 export function ProductCard({ product, onPress }: { product: CatalogView; onPress: () => void }) {
-  const open = useSinglePress(onPress, navigationGate);
   const highlight = standoutHighlight(product.highlights);
   const tone = highlight ? TONE[highlightTone(highlight)] : null;
   const therapy = product.therapyArea ?? product.category;
@@ -23,7 +21,7 @@ export function ProductCard({ product, onPress }: { product: CatalogView; onPres
     <PressableScale
       accessibilityRole="button"
       accessibilityLabel={[product.name, product.dosageForm, product.productCode].filter(Boolean).join(", ")}
-      onPress={open}
+      onPress={onPress}
       style={styles.card}
     >
       <PackVisual product={product} size={48} />

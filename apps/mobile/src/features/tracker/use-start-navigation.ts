@@ -36,7 +36,7 @@ export function useStartNavigation(plan: RoutePlan | null, navigation: "push" | 
           return;
         }
         if (outcome.notificationsHidden) toast.show(TRACKER_COPY.notificationsHidden, "info");
-        if (navigation === "push") router.push("/(mr)/live-route");
+        if (navigation === "push") router.navigate("/(mr)/live-route");
         else router.replace("/(mr)/live-route");
       }
     } catch {
