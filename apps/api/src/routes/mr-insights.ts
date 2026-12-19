@@ -3,11 +3,13 @@ import {
   MrPlannerQuerySchema,
   MrPlannerResponseSchema,
   MrPerformanceQuerySchema,
+  MrPerformanceUncomparedResponseSchema,
   UpsertMrMonthlyTargetRequestSchema,
   UpsertMrMonthlyTargetResponseSchema,
   buildPerformanceComparison,
   isPerformanceMonthAllowed,
   shiftMonthYear,
+  type MrPerformanceComparison,
   type Role,
 } from "@dravya/shared";
 import type { RequestHandler } from "express";
@@ -387,15 +389,27 @@ export function mrInsightRoutes(deps: MrInsightDeps): RouteSpec[] {
     const range = query.period === "today" ? { from: today, to: today } : monthBounds(monthYear);
     const activeMonth = monthBounds(monthYear);
     const previousMonth = monthBounds(shiftMonthYear(monthYear, -1));
+    const compare = query.compare !== "false";
 
     try {
       const body = await sessions.withSession(userId, role, async (client) => {
         const row = await performanceRow(client, userId, range.from, range.to);
-        // Today still compares the active month with the month before it, not the single day against a full month.
-        const activeRow = query.period === "month" ? row : await performanceRow(client, userId, activeMonth.from, activeMonth.to);
-        const previousRow = await performanceRow(client, userId, previousMonth.from, previousMonth.to);
-        const active = performanceSnapshot(activeRow);
-        const previous = performanceSnapshot(previousRow);
+        let comparison: MrPerformanceComparison | null = null;
+        if (compare) {
+          // Today still compares the active month with the month before it, not the single day against a full month.
+          const activeRow = query.period === "month" ? row : await performanceRow(client, userId, activeMonth.from, activeMonth.to);
+          const previousRow = await performanceRow(client, userId, previousMonth.from, previousMonth.to);
+          const active = performanceSnapshot(activeRow);
+          const previous = performanceSnapshot(previousRow);
+          comparison = buildPerformanceComparison({
+            monthYear,
+            totalPob: active.totalPob,
+            doctorsMet: active.doctorsMet,
+            previousPob: previous.totalPob,
+            previousDoctorsMet: previous.doctorsMet,
+            previousChemistsMet: previous.chemistsMet,
+          });
+        }
         const target = await client.query<TargetRow>(TARGET_SQL, [userId, monthYear]);
         const set = target.rows[0] ?? null;
         const activeFieldDays = asInt(row.active_field_days, "activeFieldDays");
@@ -440,17 +454,14 @@ export function mrInsightRoutes(deps: MrInsightDeps): RouteSpec[] {
               totalPob: asMoney(territory.totalPob, "territory.totalPob"),
             };
           }),
-          comparison: buildPerformanceComparison({
-            monthYear,
-            totalPob: active.totalPob,
-            doctorsMet: active.doctorsMet,
-            previousPob: previous.totalPob,
-            previousDoctorsMet: previous.doctorsMet,
-            previousChemistsMet: previous.chemistsMet,
-          }),
+          comparison,
         };
       });
-      res.status(200).json(requireContract(MrPerformanceResponseSchema.safeParse(body), "performance"));
+      res.status(200).json(
+        compare
+          ? requireContract(MrPerformanceResponseSchema.safeParse(body), "performance")
+          : requireContract(MrPerformanceUncomparedResponseSchema.safeParse(body), "performance"),
+      );
     } catch (err) {
       throw translateDbError(err);
     }

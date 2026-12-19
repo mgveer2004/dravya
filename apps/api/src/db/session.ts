@@ -1,5 +1,6 @@
 import type { Role } from "@dravya/shared";
 import { HttpError } from "../http/errors.ts";
+import { enforcePasswordGate, unpassedPasswordGate } from "./password-gate.ts";
 import { isPgError, type Db, type DbClient } from "./types.ts";
 
 /** begin_session raises these with SQLSTATE DV401 (drizzle/0001, app_private.bind_session_context). */
@@ -68,13 +69,28 @@ export function createSessions(pools: SessionPools): Sessions {
     withSession(userId, role, fn) {
       return transaction(
         pools.request,
-        async (client) => void (await client.query("SELECT app.begin_session($1, $2)", [userId, role])),
+        async (client) => {
+          await client.query("SELECT app.begin_session($1, $2)", [userId, role]);
+          await enforcePasswordGate(client);
+        },
         fn,
       );
     },
 
     withAdminSession(fn) {
-      return transaction(pools.admin, enterAdmin, fn);
+      return transaction(
+        pools.admin,
+        async (client) => {
+          await enterAdmin(client);
+          // A gated request whose first transaction is userless still gets the kill-switch and password verdicts.
+          const gate = unpassedPasswordGate();
+          if (gate) {
+            await assertActiveActor(client, gate);
+            await enforcePasswordGate(client);
+          }
+        },
+        fn,
+      );
     },
 
     withActorAdminSession(actor, fn) {
@@ -83,6 +99,7 @@ export function createSessions(pools: SessionPools): Sessions {
         async (client) => {
           await enterAdmin(client);
           await assertActiveActor(client, actor);
+          await enforcePasswordGate(client);
         },
         fn,
       );

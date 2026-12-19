@@ -32,7 +32,7 @@ if (!parsed.success) {
 const seed = parsed.data;
 
 const pools = createRuntimePools(seed.DATABASE_URL);
-const sessions = createSessions({ request: asDb(pools.request), admin: asDb(pools.admin) });
+const sessions = createSessions({ request: asDb(pools.request, "request"), admin: asDb(pools.admin, "admin") });
 
 try {
   const passwordHash = await hashPassword(seed.CEO_PASSWORD);

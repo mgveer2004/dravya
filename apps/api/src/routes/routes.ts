@@ -153,6 +153,9 @@ type TargetRow = {
   latitude: number | null;
   longitude: number | null;
   total_visit_count: number | null;
+  micro_area_name: string | null;
+  area_name: string | null;
+  customer_status: string | null;
   q_id: string | null;
   q_visit_number: number | null;
   q_source_type: string | null;
@@ -190,6 +193,7 @@ const TARGET_SELECT = `
          d.facility_type::text AS facility_type, d.clinic_name, COALESCE(d.address, c.address) AS address,
          COALESCE(d.latitude, c.latitude) AS latitude, COALESCE(d.longitude, c.longitude) AS longitude,
          COALESCE(d.total_visit_count, c.total_visit_count) AS total_visit_count,
+         m.name AS micro_area_name, a.name AS area_name, c.customer_status,
          q.id AS q_id, q.visit_number AS q_visit_number, q.source_type::text AS q_source_type,
          q.status::text AS q_status, q.questions_snapshot AS q_questions,
          q.created_at AS q_created_at, q.submitted_at AS q_submitted_at,
@@ -197,6 +201,9 @@ const TARGET_SELECT = `
   FROM public.route_stop_targets AS t
   LEFT JOIN public.doctors AS d ON d.id = t.doctor_id
   LEFT JOIN public.chemists AS c ON c.id = t.chemist_id
+  -- Territory names are RLS-filtered like everything else: outside the caller's Areas they read as null.
+  LEFT JOIN public.micro_areas AS m ON m.id = COALESCE(d.micro_area_id, c.micro_area_id)
+  LEFT JOIN public.areas AS a ON a.id = m.area_id
   LEFT JOIN public.questionnaire_instances AS q
     ON q.route_plan_stop_id = t.route_plan_stop_id
    AND q.doctor_id IS NOT DISTINCT FROM t.doctor_id
@@ -239,6 +246,10 @@ const toTargetDto = (row: TargetRow) => ({
   latitude: row.latitude,
   longitude: row.longitude,
   total_visit_count: row.total_visit_count,
+  micro_area_name: row.micro_area_name,
+  area_name: row.area_name,
+  /** Chemist targets only (NEW / EXISTING); null for doctors. */
+  customer_status: row.customer_status,
   questionnaire: row.q_id
     ? {
         id: row.q_id,

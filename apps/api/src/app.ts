@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import compression from "compression";
 import cookieParser from "cookie-parser";
 import cors from "cors";
 import express, { type ErrorRequestHandler, type Express } from "express";
@@ -68,6 +69,10 @@ export type AppDeps = {
 
 const PROBE_PATHS = new Set(["/health", "/ready"]);
 
+/** CSV exports stream page by page with their own backpressure and stall deadline, which gzip buffering would defeat. */
+const compressible: compression.CompressionFilter = (req, res) =>
+  !String(res.getHeader("Content-Type") ?? "").startsWith("text/csv") && compression.filter(req, res);
+
 export function createApp(deps: AppDeps): Express {
   const rateLimits: RateLimitConfig = { ...DEFAULT_RATE_LIMITS, ...deps.rateLimits };
   const hub = deps.liveHub ?? createLiveHub({ sessions: deps.sessions });
@@ -92,6 +97,7 @@ export function createApp(deps: AppDeps): Express {
   );
   app.use(helmet());
   app.use(cors({ origin: deps.config.webOrigin, credentials: true }));
+  app.use(compression({ threshold: 1024, filter: compressible }));
   app.use(express.json({ limit: "512kb" }));
   app.use(cookieParser());
 

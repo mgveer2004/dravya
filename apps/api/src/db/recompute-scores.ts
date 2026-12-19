@@ -35,7 +35,7 @@ async function main(): Promise<void> {
   const env = loadEnv();
   const database = databaseUrls(env);
   const pools = createRuntimePools({ request: database.request, admin: database.admin });
-  const sessions = createSessions({ request: asDb(pools.request), admin: asDb(pools.admin) });
+  const sessions = createSessions({ request: asDb(pools.request, "request"), admin: asDb(pools.admin, "admin") });
   try {
     const counts = await recomputeAllScores((fn) => sessions.withAdminSession(fn));
     const mrs = await sessions.withAdminSession(async (db) => {

@@ -63,10 +63,15 @@ export const MrTerritoryBreakdownSchema = z.strictObject({
 });
 export type MrTerritoryBreakdown = z.output<typeof MrTerritoryBreakdownSchema>;
 
-/** GET /api/me/performance?period=month|today&month=YYYY-MM */
+/**
+ * GET /api/me/performance?period=month|today&month=YYYY-MM[&compare=false]
+ * `compare` defaults to true. `compare=false` skips the month-over-month scans and answers with
+ * `MrPerformanceUncomparedResponseSchema` (`comparison: null`).
+ */
 export const MrPerformanceQuerySchema = z.strictObject({
   period: z.enum(["month", "today"]),
   month: MonthYearSchema.optional(),
+  compare: z.enum(["true", "false"]).optional(),
 });
 export type MrPerformanceQuery = z.output<typeof MrPerformanceQuerySchema>;
 
@@ -97,6 +102,12 @@ export const MrPerformanceResponseSchema = z.strictObject({
   comparison: MrPerformanceComparisonSchema,
 });
 export type MrPerformanceResponse = z.output<typeof MrPerformanceResponseSchema>;
+
+/** The `compare=false` body: identical, except that no comparison was computed. */
+export const MrPerformanceUncomparedResponseSchema = MrPerformanceResponseSchema.extend({
+  comparison: z.null(),
+});
+export type MrPerformanceUncomparedResponse = z.output<typeof MrPerformanceUncomparedResponseSchema>;
 
 export const MrPlannerDoctorPreviewSchema = z.strictObject({
   id: z.uuid(),

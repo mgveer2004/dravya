@@ -154,7 +154,7 @@ async function main(): Promise<void> {
   }
 
   const pools = createRuntimePools(databaseUrl);
-  const sessions = createSessions({ request: asDb(pools.request), admin: asDb(pools.admin) });
+  const sessions = createSessions({ request: asDb(pools.request, "request"), admin: asDb(pools.admin, "admin") });
   try {
     const result = await relocateEntity(sessions, input);
     logger.info(result, "pin relocated and audit entry written");

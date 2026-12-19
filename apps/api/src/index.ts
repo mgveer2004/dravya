@@ -25,12 +25,12 @@ const pools = createRuntimePools({ request: database.request, admin: database.ad
 // Fail closed: the port is never bound unless TLS, forced RLS, and the closed API surface all hold.
 try {
   await bootCheck({
-    db: asDb(pools.request),
+    db: asDb(pools.request, "request"),
     probeTls: () => probeTls(pools.request),
     requireLeastPrivilegeLogin: database.leastPrivilege,
   });
   if (database.leastPrivilege) {
-    const adminFailures = await leastPrivilegeLoginFailures(asDb(pools.admin), "admin");
+    const adminFailures = await leastPrivilegeLoginFailures(asDb(pools.admin, "admin"), "admin");
     if (adminFailures.length > 0) throw new BootCheckError(adminFailures);
   } else {
     logger.warn("single DATABASE_URL in use: the API logs in as a privileged role (set DATABASE_URL_REQUEST / DATABASE_URL_ADMIN)");
@@ -63,7 +63,7 @@ let listening = false;
 let hydrated = false;
 let shuttingDown = false;
 
-const sessions = createSessions({ request: asDb(pools.request), admin: asDb(pools.admin) });
+const sessions = createSessions({ request: asDb(pools.request, "request"), admin: asDb(pools.admin, "admin") });
 const jwt = createJwtService(env.JWT_SECRET);
 const liveHub = createLiveHub({ sessions });
 

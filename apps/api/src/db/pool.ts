@@ -7,6 +7,18 @@ import type { Db } from "./types.ts";
 /** Pool sizes from the security standard; app_reporting (3) and app_import_matcher (2) arrive with their features. */
 export const POOL_SIZES = { request: 15, admin: 2 } as const;
 
+/**
+ * Idle connections are closed after this long. The request pool keeps its warm connections across ordinary gaps
+ * between app interactions so a burst does not pay fresh TLS handshakes, while staying well inside the pooler's
+ * idle limits.
+ */
+const IDLE_TIMEOUT_MS = { request: 75_000, admin: 30_000 } as const;
+
+/** A checkout slower than this (cold TLS connect, or queued behind a full pool) is logged. */
+const SLOW_CHECKOUT_MS = 500;
+
+export type PoolName = keyof typeof POOL_SIZES;
+
 export type RuntimePools = {
   request: pg.Pool;
   admin: pg.Pool;
@@ -21,12 +33,12 @@ export type RuntimePools = {
  */
 export function createRuntimePools(urls: string | { request: string; admin: string }): RuntimePools {
   const { request: requestUrl, admin: adminUrl } = typeof urls === "string" ? { request: urls, admin: urls } : urls;
-  const make = (name: keyof typeof POOL_SIZES, databaseUrl: string) => {
+  const make = (name: PoolName, databaseUrl: string) => {
     const pool = new pg.Pool({
       ...pgConnectionParams(databaseUrl, "6543"),
       max: POOL_SIZES[name],
       connectionTimeoutMillis: 5_000,
-      idleTimeoutMillis: 30_000,
+      idleTimeoutMillis: IDLE_TIMEOUT_MS[name],
       application_name: `dravya-api-${name}`,
     });
     // Idle clients can error (pooler restart); without a listener that would crash the process.
@@ -39,10 +51,18 @@ export function createRuntimePools(urls: string | { request: string; admin: stri
   return { request, admin, end: async () => void (await Promise.all([request.end(), admin.end()])) };
 }
 
-export function asDb(pool: pg.Pool): Db {
+export function asDb(pool: pg.Pool, name: PoolName): Db {
   return {
     async connect() {
+      const started = performance.now();
       const client = await pool.connect();
+      const connectMs = Math.round(performance.now() - started);
+      if (connectMs >= SLOW_CHECKOUT_MS || pool.waitingCount > 0) {
+        logger.warn(
+          { pool: name, connectMs, totalCount: pool.totalCount, idleCount: pool.idleCount, waitingCount: pool.waitingCount },
+          "slow database connection checkout",
+        );
+      }
       return {
         async query(text, params) {
           const result = await client.query(text, params as unknown[] | undefined);
