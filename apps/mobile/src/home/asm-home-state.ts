@@ -1,5 +1,6 @@
 import type { TargetType } from "@dravya/shared";
 import type { AsmHomeSource, SlimFieldAlert, SlimPlannerEvent } from "../api/read-models";
+import { hasMrEndedRouteToday, isMrOnRouteNow, publishedRouteByMr } from "../features/asm/asm-active-mrs";
 import { getCurrentIstDateString } from "../utils/ist-date";
 
 /** The joint-visit bell is live for 30 minutes from `window_started_at`. */
@@ -54,8 +55,8 @@ export type AsmHomeView = {
     capped: boolean;
   };
   kpi: {
-    /** MRs whose route started today / team size. Null when the snapshot is from an older day. */
-    activeMrs: { started: number; total: number } | null;
+    /** MRs on a route right now (started, not ended) / team size, plus today's ended routes. Null when the snapshot is from an older day. */
+    activeMrs: { onRoute: number; ended: number; total: number; caption: string } | null;
     visitsToday: VisitTally | null;
     /** Ended routes vs started-or-planned workday routes still open. */
     eod: { submitted: number; pending: number } | null;
@@ -109,6 +110,13 @@ export function resolveBellCards(cards: AsmHomeSource["bell_cards"], now: Date):
 
 export const isRouteStarted = (status: TeamRouteStatus): boolean => status === "ON_ROUTE" || status === "COMPLETED";
 
+/** One-line Active MRs tile caption. */
+export function activeMrsCaption(onRoute: number, ended: number, total: number): string {
+  if (onRoute > 0) return ended > 0 ? `${onRoute} on field · ${ended} done` : "On field right now";
+  if (ended > 0) return `${ended} finished today`;
+  return total > 0 ? "Not started yet" : "No MRs assigned";
+}
+
 /** Today's EOD split: an ended route is submitted; a planned or running workday route is pending; the rest owe none. */
 export function splitEod(team: readonly TeamMrRow[]): { submitted: TeamMrRow[]; pending: TeamMrRow[]; noEod: TeamMrRow[] } {
   return {
@@ -154,11 +162,10 @@ export function buildAsmHome(source: AsmHomeSource, now: Date = new Date(), mrAr
   const sameDay = source.ist_date === today;
   const sameMonth = source.ist_date.slice(0, 7) === today.slice(0, 7);
 
-  // First published plan per MR wins (there is one plan per MR per day).
-  const routeByMr = new Map<string, AsmHomeSource["routes_today"][number]>();
-  for (const route of source.routes_today) {
-    if (route.published && !routeByMr.has(route.mr_id)) routeByMr.set(route.mr_id, route);
-  }
+  const routeByMr = publishedRouteByMr(source.routes_today);
+  const rosterRoutes = source.team_today.mrs.flatMap((mr) => routeByMr.get(mr.mr_id) ?? []);
+  const onRoute = rosterRoutes.filter(isMrOnRouteNow).length;
+  const ended = rosterRoutes.filter(hasMrEndedRouteToday).length;
 
   const team: TeamMrRow[] = source.team_today.mrs
     .map((mr): TeamMrRow => {
@@ -203,7 +210,7 @@ export function buildAsmHome(source: AsmHomeSource, now: Date = new Date(), mrAr
       capped: source.entity_approvals.has_more || source.link_approvals.has_more,
     },
     kpi: {
-      activeMrs: sameDay ? { started: team.filter((row) => isRouteStarted(row.status)).length, total } : null,
+      activeMrs: sameDay ? { onRoute, ended, total, caption: activeMrsCaption(onRoute, ended, total) } : null,
       visitsToday: sameDay ? tally(source.team_today.completed, source.team_today.planned) : null,
       eod: sameDay ? { submitted: eod.submitted.length, pending: eod.pending.length } : null,
       mtd: sameMonth

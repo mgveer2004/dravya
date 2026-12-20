@@ -122,6 +122,7 @@ describe("ASM shell never stacks duplicate screens", () => {
       "(tabs)/routes.tsx",
       "(tabs)/team.tsx",
       "_layout.tsx",
+      "active-mrs.tsx",
       "activity-log.tsx",
       "directory.tsx",
       "eod-reports.tsx",
@@ -231,6 +232,42 @@ describe("ASM shell never stacks duplicate screens", () => {
     assert.ok(order.every((index) => index >= 0), "every section renders");
     assert.deepEqual(order, [...order].sort((a, b) => a - b), "sections render in order with MTD above the KPI grid");
     assert.match(home, /subtitle=\{home\.zone\?\.pillLabel \?\? null\}/);
+  });
+
+  it("the Active MRs tile opens the Active MRs stack screen, which reuses the Home snapshot and opens MRs like My Team Today", () => {
+    const home = read("app/(asm)/(tabs)/index.tsx");
+    const layout = read("app/(asm)/_layout.tsx");
+    const screen = read("app/(asm)/active-mrs.tsx");
+    const view = read("features/asm/asm-active-mrs-view.tsx");
+    const teamToday = read("features/asm/asm-team-today.tsx");
+    assert.match(home, /onActiveMrs=\{\(\) => open\("\/\(asm\)\/active-mrs"\)\}/);
+    assert.match(layout, /<Stack\.Screen name="active-mrs" \/>/);
+    assert.match(screen, /<AsmActiveMrsView \/>/);
+    for (const source of [screen, view]) {
+      for (const banned of ["router.push(", "useRouter", '"/(mr)', "/(mr)/"]) assert.equal(source.includes(banned), false, banned);
+    }
+    assert.match(view, /const open = useGuardedNavigate\(\);/);
+    assert.match(view, /showBack\s+backFallback="\/\(asm\)\/\(tabs\)"/);
+    assert.match(view, /useAsmHomeView\(\)/);
+    assert.match(view, /useUserRefresh\(/);
+    for (const banned of ["useQuery", "useTerritory", "endpoints", "/api/"]) assert.equal(view.includes(banned), false, banned);
+    const mrHref = "open(`/(asm)/messages/${";
+    assert.ok(teamToday.includes(mrHref) && view.includes(mrHref), "an MR row opens the same chat screen My Team Today opens");
+    assert.match(home, /<AsmVisitsSheet visible=\{visitsOpen\}/, "Visits Met keeps its sheet");
+  });
+
+  it("the Month to Date strip is the espresso card with ivory numbers, sand labels and a gold POB", () => {
+    const strip = read("features/asm/asm-mtd-strip.tsx");
+    const tokens = read("theme/tokens.ts");
+    assert.match(tokens, /espresso: "#1F1D1A"/);
+    assert.match(tokens, /onEspresso: "#FAF7F0"/);
+    assert.match(tokens, /onEspressoMuted: "#B8B0A2"/);
+    assert.match(tokens, /espressoGold: "#E5C158"/);
+    assert.match(strip, /backgroundColor: colors\.espresso,/);
+    assert.match(strip, /borderColor: colors\.espressoBorder/);
+    assert.match(strip, /eyebrow: \{ \.\.\.typography\.eyebrow, color: colors\.espressoGold \}/);
+    assert.match(strip, /label="MTD POB" sub=\{orders\} valueStyle=\{styles\.pobValue\}/);
+    assert.match(strip, /adjustsFontSizeToFit/);
   });
 
   it("Profile shows one Territory row instead of listing every area", () => {

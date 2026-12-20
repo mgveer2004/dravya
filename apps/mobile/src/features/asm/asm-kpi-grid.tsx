@@ -30,8 +30,8 @@ export function AsmKpiGrid({ view, onActiveMrs, onVisits, onApprovals, onEod }: 
         basis={tileBasis}
         icon="people-outline"
         label="Active MRs"
-        value={activeMrs ? ratio(activeMrs.started, activeMrs.total) : "—"}
-        caption="routes started today"
+        value={activeMrs ? ratio(activeMrs.onRoute, activeMrs.total) : "—"}
+        caption={activeMrs?.caption ?? "on route right now"}
         onPress={onActiveMrs}
       />
       <Tile

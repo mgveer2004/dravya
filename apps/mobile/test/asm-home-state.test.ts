@@ -125,10 +125,40 @@ describe("buildAsmHome: team status, Active MRs and EOD", () => {
     assert.deepEqual(byName, { "Asha Rao": "PLANNED", "Bharat Shah": "OFF_DAY", "Chitra Nair": "NO_ROUTE" });
   });
 
-  it("Active MRs is routes started today over the larger of mr_count and the roster", () => {
-    assert.deepEqual(buildAsmHome(asmSource(), NOW).kpi.activeMrs, { started: 2, total: 3 });
+  it("Active MRs counts only MRs on a route right now, over the larger of mr_count and the roster", () => {
+    assert.deepEqual(buildAsmHome(asmSource(), NOW).kpi.activeMrs, { onRoute: 1, ended: 1, total: 3, caption: "1 on field · 1 done" });
     const base = asmSource();
-    assert.deepEqual(buildAsmHome({ ...base, team_today: { ...base.team_today, mr_count: 5 } }, NOW).kpi.activeMrs, { started: 2, total: 5 });
+    assert.deepEqual(buildAsmHome({ ...base, team_today: { ...base.team_today, mr_count: 5 } }, NOW).kpi.activeMrs?.onRoute, 1);
+    assert.deepEqual(buildAsmHome({ ...base, team_today: { ...base.team_today, mr_count: 5 } }, NOW).kpi.activeMrs?.total, 5);
+  });
+
+  it("a finished route no longer counts as active: 0 / N with 'X finished today'", () => {
+    const base = asmSource();
+    const [a] = base.team_today.mrs;
+    assert.ok(a);
+    const finished = buildAsmHome(
+      asmSource({
+        team_today: { ...base.team_today, mr_count: 1, mrs: [a] },
+        routes_today: [{ mr_id: a.mr_id, day_type: "WORKDAY", published: true, route_started_at: "2026-12-07T03:00:00.000Z", route_ended_at: "2026-12-07T04:30:00.000Z", stop_total: 10, stop_completed: 10 }],
+      }),
+      NOW,
+    ).kpi.activeMrs;
+    assert.deepEqual(finished, { onRoute: 0, ended: 1, total: 1, caption: "1 finished today" });
+  });
+
+  it("Active MRs caption: on field, not started, or no MRs", () => {
+    const base = asmSource();
+    const allOut = base.routes_today.map((route) => ({ ...route, route_ended_at: null }));
+    assert.deepEqual(buildAsmHome({ ...base, routes_today: allOut }, NOW).kpi.activeMrs, { onRoute: 2, ended: 0, total: 3, caption: "On field right now" });
+    assert.equal(buildAsmHome(asmSource({ routes_today: [] }), NOW).kpi.activeMrs?.caption, "Not started yet");
+    const empty = asmSource({ team_today: { ...base.team_today, mr_count: 0, mrs: [] }, routes_today: [] });
+    assert.deepEqual(buildAsmHome(empty, NOW).kpi.activeMrs, { onRoute: 0, ended: 0, total: 0, caption: "No MRs assigned" });
+  });
+
+  it("an unpublished draft with a start time never counts as active", () => {
+    const base = asmSource();
+    const drafts = base.routes_today.map((route) => ({ ...route, published: false, route_ended_at: null }));
+    assert.equal(buildAsmHome({ ...base, routes_today: drafts }, NOW).kpi.activeMrs?.onRoute, 0);
   });
 
   it("EOD: an ended route is submitted, a planned or running route is pending, the rest owe none", () => {

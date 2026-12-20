@@ -87,6 +87,13 @@ export const colors = {
   heroTrack: "rgba(255, 255, 255, 0.14)",
   heroStrip: "rgba(255, 255, 255, 0.07)",
   heroStripLine: "rgba(255, 255, 255, 0.10)",
+  /** ASM Home Month to Date strip: deep warm espresso card, ivory numbers, sand labels, champagne-gold accents. */
+  espresso: "#1F1D1A",
+  onEspresso: "#FAF7F0",
+  onEspressoMuted: "#B8B0A2",
+  espressoGold: "#E5C158",
+  espressoBorder: "rgba(212, 175, 55, 0.24)",
+  espressoDivider: "rgba(212, 175, 55, 0.16)",
   inputFill: "#F7F7F5",
   tabActivePill: "#FBF3D5",
   /** Warm-gold shadow tint. */

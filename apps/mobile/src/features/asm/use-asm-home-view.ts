@@ -42,7 +42,7 @@ export function useAsmHomeView() {
     setNow(new Date());
   };
 
-  return { view, zone, loaded: asm.loaded, error: asm.error, refetch };
+  return { view, zone, territory: territoryData, loaded: asm.loaded, error: asm.error, refetch };
 }
 
 /** Approvals tab badge: profiles + links + today's ad-hoc stops, from the cached ASM Home entry (no extra request). */

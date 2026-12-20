@@ -60,7 +60,7 @@ export function AsmHomeHeader({ greeting, name, zone, dateLabel, unread, onOpenM
             <PressableScale
               accessibilityLabel={`Your territory: ${zone.pillLabel}. Tap to view assigned areas`}
               onPress={() => setAreasOpen(true)}
-              hitSlop={4}
+              hitSlop={6}
               containerStyle={styles.zonePillWrap}
               style={styles.zonePill}
             >

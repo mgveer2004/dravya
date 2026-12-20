@@ -76,7 +76,7 @@ export default function AsmHome() {
             <AsmMtdStrip mtd={view.kpi.mtd} />
             <AsmKpiGrid
               view={view}
-              onActiveMrs={() => open("/(asm)/(tabs)/team")}
+              onActiveMrs={() => open("/(asm)/active-mrs")}
               onVisits={() => setVisitsOpen(true)}
               onApprovals={openApprovals}
               onEod={() => open("/(asm)/eod-reports")}

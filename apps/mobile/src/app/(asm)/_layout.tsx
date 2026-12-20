@@ -17,6 +17,7 @@ export default function AsmLayout() {
       {/* An edge swipe would fight map panning; the top-bar Back (or Android back) leaves. */}
       <Stack.Screen name="live-map" options={{ gestureEnabled: false }} />
       <Stack.Screen name="profile" />
+      <Stack.Screen name="active-mrs" />
       <Stack.Screen name="directory" />
       <Stack.Screen name="territories" />
       <Stack.Screen name="eod-reports" />
