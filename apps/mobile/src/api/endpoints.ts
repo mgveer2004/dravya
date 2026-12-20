@@ -9,11 +9,13 @@ import {
   MrPerformanceResponseSchema,
   MrPerformanceUncomparedResponseSchema,
   MrPlannerResponseSchema,
+  MrProfileResponseSchema,
   MrSummaryResponseSchema,
   ProductListResponseSchema,
   SendDirectMessageResponseSchema,
   TeamSummaryResponseSchema,
   TrackingSettingsResponseSchema,
+  UpsertMrMonthlyTargetResponseSchema,
   VISIT_RECAP_MAX_LIMIT,
   type AlertListResponse,
   type ChemistVisitRecapsResponse,
@@ -25,11 +27,13 @@ import {
   type MrPerformanceResponse,
   type MrPerformanceUncomparedResponse,
   type MrPlannerResponse,
+  type MrProfileResponse,
   type MrSummaryResponse,
   type ProductListResponse,
   type SendDirectMessageResponse,
   type TeamSummaryResponse,
   type TrackingSettingsResponse,
+  type UpsertMrMonthlyTargetResponse,
 } from "@dravya/shared";
 import type { z } from "zod";
 import type { ApiClient } from "./client";
@@ -130,6 +134,24 @@ export function createEndpoints(api: Pick<ApiClient, "request">) {
     /** GET /api/reports/mr-summary?mrId&from&to. An MR with no `mrId` gets their own KPIs; a manager names one MR. */
     getMrSummary: (query: { from: string; to: string; mrId?: string }, signal?: AbortSignal): Promise<MrSummaryResponse> =>
       get(`/api/reports/mr-summary${buildQuery({ mrId: query.mrId, from: query.from, to: query.to })}`, MrSummaryResponseSchema, signal),
+
+    /**
+     * GET /api/mrs/:mrId/profile?from&to: one MR's identity, Areas, territory counts and KPIs over an inclusive IST
+     * range (both or neither; neither is the current IST month to date), plus that month's target when the range is one month.
+     */
+    getMrProfile: (query: { mrId: string; from?: string; to?: string }, signal?: AbortSignal): Promise<MrProfileResponse> =>
+      get(`/api/mrs/${encodeURIComponent(query.mrId)}/profile${buildQuery({ from: query.from, to: query.to })}`, MrProfileResponseSchema, signal),
+
+    /**
+     * PUT /api/asm/targets: sets or edits an MR's POB target for the current or next IST month. Call targets are omitted,
+     * so they are 0 on create and keep their stored value on edit.
+     */
+    upsertMrMonthlyTarget: (body: { mrUserId: string; monthYear: string; pobTarget: number }): Promise<UpsertMrMonthlyTargetResponse> =>
+      api.request("/api/asm/targets", {
+        method: "PUT",
+        body: { mrUserId: body.mrUserId, monthYear: body.monthYear, pobTarget: body.pobTarget },
+        schema: UpsertMrMonthlyTargetResponseSchema,
+      }),
 
     /** GET /api/reports/team-summary?from&to. Per-MR rows are keyset-paginated (limit <= 100). */
     getTeamSummary: (query: { from: string; to: string; limit?: number }, signal?: AbortSignal): Promise<TeamSummaryResponse> =>

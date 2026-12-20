@@ -198,6 +198,65 @@ describe("performance scorecard view", () => {
     assert.equal(FORBIDDEN.test(JSON.stringify(zeroTarget)), false);
   });
 
+  it("shows only the goals the ASM set: a POB-only target has one goal, one percent and a clean Today strip", () => {
+    const pobOnly = { ...target, pobTarget: 75000, doctorCallTarget: 0, chemistCallTarget: 0 };
+    const month = buildPerformanceView(response({ target: pobOnly, metrics: { ...metrics, totalPob: 30000 } }));
+    assert.equal(month.hero.kind, "month-target");
+    if (month.hero.kind !== "month-target") return;
+    assert.deepEqual(
+      month.hero.goals.map((goal) => goal.label),
+      ["POB Target"],
+    );
+    assert.equal(month.hero.goals[0]?.percent, 40);
+    assert.equal(month.hero.achievementPercent, 40, "the average covers only the POB goal");
+    assert.equal(month.hero.status, "Keep Pushing");
+    assert.doesNotMatch(JSON.stringify(month.hero), /Doctor Calls|Chemist Calls/);
+
+    const today = buildPerformanceView(response({ period: "today", target: pobOnly }));
+    assert.equal(today.hero.kind, "today");
+    if (today.hero.kind !== "today") return;
+    assert.match(today.hero.footnote ?? "", /^December 2026 target · ₹\s?75,000$/);
+    assert.doesNotMatch(today.hero.footnote ?? "", /doctor calls|chemist calls/);
+
+    const callsOnly = buildPerformanceView(response({ target: { ...target, pobTarget: 0, doctorCallTarget: 40, chemistCallTarget: 0 } }));
+    if (callsOnly.hero.kind !== "month-target") return assert.fail("calls-only target keeps the target hero");
+    assert.deepEqual(
+      callsOnly.hero.goals.map((goal) => goal.label),
+      ["Doctor Calls"],
+    );
+    assert.equal(callsOnly.hero.achievementPercent, 5);
+  });
+
+  it("keeps every goal bar and Today segment when all three targets are set", () => {
+    const full = { ...target, pobTarget: 75000, doctorCallTarget: 40, chemistCallTarget: 20 };
+    const month = buildPerformanceView(response({ target: full, metrics: { ...metrics, totalPob: 30000, doctorsMet: 20, chemistsMet: 5 } }));
+    if (month.hero.kind !== "month-target") return assert.fail("expected the target hero");
+    assert.deepEqual(
+      month.hero.goals.map((goal) => [goal.label, goal.percent]),
+      [
+        ["POB Target", 40],
+        ["Doctor Calls", 50],
+        ["Chemist Calls", 25],
+      ],
+    );
+    assert.equal(month.hero.achievementPercent, 38);
+
+    const today = buildPerformanceView(response({ period: "today", target: full }));
+    if (today.hero.kind !== "today") return assert.fail("expected the today hero");
+    assert.match(today.hero.footnote ?? "", /^December 2026 target · ₹\s?75,000 · 40 doctor calls · 20 chemist calls$/);
+  });
+
+  it("an all-zero target stays safe: no NaN, no percent, no empty goal list", () => {
+    const zero = { ...target, pobTarget: 0, doctorCallTarget: 0, chemistCallTarget: 0 };
+    const month = buildPerformanceView(response({ target: zero }));
+    if (month.hero.kind !== "month-target") return assert.fail("expected the target hero");
+    assert.equal(month.hero.goals.length, 3);
+    assert.equal(month.hero.achievementPercent, null);
+    assert.equal(month.hero.status, null);
+    const today = buildPerformanceView(response({ period: "today", target: zero }));
+    for (const view of [month, today]) assert.doesNotMatch(JSON.stringify(view), /NaN|Infinity/);
+  });
+
   it("renders the previous-month pill and stops the month bar at six IST months", () => {
     const badge = (trend: TrendBadge["tone"], percent: number | null, previousPob = 1000): MrPerformanceResponse["comparison"] => ({
       previousMonthYear: trend === "none" ? "2025-12" : "2026-11",

@@ -28,8 +28,7 @@ export function AsmTeamRosterView() {
   );
   const rows = useMemo(() => (roster ? filterTeamRoster(roster.rows, query) : []), [roster, query]);
   const trimmed = query.trim();
-  // Step 5.5C: switch to /(asm)/mr/${mrId}
-  const openMr = (mrId: string) => open(`/(asm)/messages/${mrId}`);
+  const openMr = (mrId: string) => open(`/(asm)/mr/${mrId}`);
   const messageMr = (mrId: string) => open(`/(asm)/messages/${mrId}`);
 
   return (
@@ -100,7 +99,7 @@ function RosterCard({ row, onPress, onMessage }: { row: TeamRosterRow; onPress: 
       <PressableScale
         accessibilityRole="button"
         accessibilityLabel={`${row.fullName}${row.employeeCode ? `, ${row.employeeCode}` : ""}. ${row.areaCodeLabel}. ${stats}.`}
-        accessibilityHint="Opens your chat with this MR"
+        accessibilityHint={`Opens ${row.fullName}'s profile`}
         onPress={onPress}
         containerStyle={styles.main}
         style={styles.mainInner}

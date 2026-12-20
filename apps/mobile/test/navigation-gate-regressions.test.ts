@@ -128,6 +128,7 @@ describe("ASM shell never stacks duplicate screens", () => {
       "eod-reports.tsx",
       "live-map.tsx",
       "messages/[peerId].tsx",
+      "mr/[mrId].tsx",
       "notifications.tsx",
       "planner.tsx",
       "products.tsx",
@@ -337,10 +338,60 @@ describe("ASM shell never stacks duplicate screens", () => {
     assert.match(view, /title="My Team"/);
     assert.match(view, /placeholder="Search by name, area code, or ID\.\.\."/);
     assert.match(view, /accessibilityLabel=\{`Message \$\{row\.fullName\}`\}/);
-    assert.match(view, /\/\/ Step 5\.5C: switch to \/\(asm\)\/mr\/\$\{mrId\}/);
-    assert.ok(view.includes("open(`/(asm)/messages/${"), "an MR card opens the same chat screen Active MRs opens");
+    assert.ok(view.includes("open(`/(asm)/messages/${"), "the Chat button opens the same chat screen Active MRs opens");
     for (const leftover of ["<FilterPills", "Vacant", "needsMr"]) assert.equal(view.includes(leftover), false, leftover);
     assert.match(read("components/page-screen.tsx"), /keyboardShouldPersistTaps="handled"/, "taps land on the first press with the keyboard open");
+  });
+
+  it("a Team card opens the MR Profile; its separate Chat button still opens the chat", () => {
+    const view = read("features/asm/asm-team-roster-view.tsx");
+    assert.match(view, /const openMr = \(mrId: string\) => open\(`\/\(asm\)\/mr\/\$\{mrId\}`\);/);
+    assert.match(view, /const messageMr = \(mrId: string\) => open\(`\/\(asm\)\/messages\/\$\{mrId\}`\);/);
+    assert.match(view, /onPress=\{\(\) => openMr\(row\.mrId\)\} onMessage=\{\(\) => messageMr\(row\.mrId\)\}/);
+    assert.match(view, /accessibilityHint=\{`Opens \$\{row\.fullName\}'s profile`\}/);
+    assert.match(view, /accessibilityLabel=\{`Message \$\{row\.fullName\}`\} onPress=\{onMessage\}/);
+    assert.equal(view.includes("Step 5.5C"), false, "the placeholder chat tap is gone");
+  });
+
+  it("MR Profile: guarded Back and navigation, typed endpoints only, espresso tokens and no hex colors", () => {
+    const route = read("app/(asm)/mr/[mrId].tsx");
+    const layout = read("app/(asm)/_layout.tsx");
+    const view = read("features/asm/asm-mr-profile-view.tsx");
+    const card = read("features/asm/asm-mr-month-card.tsx");
+    const model = read("features/asm/asm-mr-profile.ts");
+    const modal = read("features/asm/asm-pob-target-modal.tsx");
+    assert.match(layout, /<Stack\.Screen name="mr\/\[mrId\]" \/>/);
+    assert.match(route, /useLocalSearchParams/);
+    assert.match(route, /<AsmMrProfileView mrId=\{oneParam\(params\.mrId\)\} \/>/);
+    for (const [name, source] of Object.entries({ route, view, card, model, modal })) {
+      for (const banned of ["router.push(", "useRouter", '"/(mr)', "/(mr)/"]) assert.equal(source.includes(banned), false, `${name}: ${banned}`);
+      assert.equal(/(^|[^.\w])fetch\(/.test(source), false, `${name}: no direct fetch()`);
+      assert.equal(/["'`]\/api\//.test(source), false, `${name}: no direct /api/ path`);
+      assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(source), false, `${name}: no hardcoded hex colors`);
+      assert.equal(/rgba?\(/.test(source), false, `${name}: no inline rgba colors`);
+    }
+    assert.match(view, /title="MR Profile"/);
+    assert.match(view, /showBack\s+backFallback="\/\(asm\)\/\(tabs\)\/team"/);
+    assert.match(view, /const open = useGuardedNavigate\(\);/);
+    assert.match(view, /open\(`\/\(asm\)\/messages\/\$\{mrId\}`\)/);
+    assert.match(view, /\/\/ Step 5\.5D: switch to \/\(asm\)\/mr\/\$\{mrId\}\/eod/);
+    assert.match(view, /open\("\/\(asm\)\/eod-reports"\)/);
+    assert.match(view, /useAsmHomeView\(\)/, "today's EOD line comes from the cached Home snapshot");
+    assert.match(view, /queryKey: \[MR_PROFILE_QUERY_KEY, mrId, nav\.monthYear\]/);
+    assert.match(view, /placeholderData: keepPreviousData/);
+    assert.match(view, /endpoints\.getMrProfile\(/);
+    assert.match(modal, /endpoints\.upsertMrMonthlyTarget\(/);
+    assert.match(modal, /keyboardType="decimal-pad"/);
+    assert.match(modal, /<SheetModal/);
+    assert.match(model, /export const MR_PROFILE_QUERY_KEY = "asm-mr-profile";/);
+    for (const banned of ["react-native", "useQuery", "endpoints", "Date.now(", "new Date()"]) assert.equal(model.includes(banned), false, `pure model: ${banned}`);
+    for (const token of ["colors.espresso,", "colors.espressoBorder", "colors.espressoDivider", "colors.espressoGold", "colors.onEspresso,", "colors.onEspressoMuted"]) {
+      assert.ok(card.includes(token), token);
+    }
+    assert.match(card, /adjustsFontSizeToFit/);
+    assert.match(card, /disabled=\{!nav\.canGoOlder\}/);
+    assert.match(card, /disabled=\{!nav\.canGoNewer\}/);
+    assert.match(card, /width: touchTarget\.min,\s+height: touchTarget\.min,/);
   });
 
   it("My Team Today reads POB from the cached team rows: no per-MR mr-summary fan-out anywhere on ASM Home", () => {

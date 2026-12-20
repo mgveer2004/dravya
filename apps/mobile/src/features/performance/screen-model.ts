@@ -144,32 +144,58 @@ function averagePercent(values: readonly (number | null)[]): number | null {
   return Math.round(scored.reduce((sum, value) => sum + value, 0) / scored.length);
 }
 
-function monthTargetGoals(response: MrPerformanceResponse): GoalLine[] {
-  const { metrics, target } = response;
-  if (!target) return [];
-  return [
-    {
+type Target = NonNullable<MrPerformanceResponse["target"]>;
+type TargetGoal = { pick: (target: Target) => number; line: (response: MrPerformanceResponse, target: Target) => GoalLine; strip: (target: Target) => string };
+
+const TARGET_GOALS: readonly TargetGoal[] = [
+  {
+    pick: (target) => target.pobTarget,
+    line: ({ metrics }, target) => ({
       label: "POB Target",
       value: `${formatInr(metrics.totalPob)} / ${formatInr(target.pobTarget)}`,
       percent: progressPercent(metrics.totalPob, target.pobTarget),
-    },
-    {
+    }),
+    strip: (target) => formatInr(target.pobTarget),
+  },
+  {
+    pick: (target) => target.doctorCallTarget,
+    line: ({ metrics }, target) => ({
       label: "Doctor Calls",
       value: `${metrics.doctorsMet} / ${target.doctorCallTarget}`,
       percent: progressPercent(metrics.doctorsMet, target.doctorCallTarget),
-    },
-    {
+    }),
+    strip: (target) => `${target.doctorCallTarget} doctor calls`,
+  },
+  {
+    pick: (target) => target.chemistCallTarget,
+    line: ({ metrics }, target) => ({
       label: "Chemist Calls",
       value: `${metrics.chemistsMet} / ${target.chemistCallTarget}`,
       percent: progressPercent(metrics.chemistsMet, target.chemistCallTarget),
-    },
-  ];
+    }),
+    strip: (target) => `${target.chemistCallTarget} chemist calls`,
+  },
+];
+
+/**
+ * Only the goals the ASM actually set (> 0), so a POB-only target never shows `0 doctor calls`. An all-zero target
+ * keeps all three lines (each without a percent) so the scorecard never renders an empty goal list.
+ */
+function activeGoals(target: Target): readonly TargetGoal[] {
+  const active = TARGET_GOALS.filter((goal) => goal.pick(target) > 0);
+  return active.length > 0 ? active : TARGET_GOALS;
+}
+
+function monthTargetGoals(response: MrPerformanceResponse): GoalLine[] {
+  const { target } = response;
+  if (!target) return [];
+  return activeGoals(target).map((goal) => goal.line(response, target));
 }
 
 function monthlyTargetStrip(response: MrPerformanceResponse): string | null {
   const { target } = response;
   if (!target) return null;
-  return `${monthLabel(response.monthYear)} target · ${formatInr(target.pobTarget)} · ${target.doctorCallTarget} doctor calls · ${target.chemistCallTarget} chemist calls`;
+  return [`${monthLabel(response.monthYear)} target`, ...activeGoals(target).map((goal) => goal.strip(target))].join(" · ");
 }
 
 function kpisOf(metrics: MrPerformanceResponse["metrics"]): PerformanceKpi[] {
