@@ -12,6 +12,7 @@ import type { DbClient } from "../db/types.ts";
 import { HttpError, parseInput } from "../http/errors.ts";
 import { ALL_ROLES, type RouteSpec } from "../http/routes.ts";
 import { authOf } from "../middleware/require-auth.ts";
+import { rescore, scoringRunnerFor } from "../services/scoring-hooks.ts";
 import { likeContains, toPage, translateDbError, uuidCursor } from "./territory-common.ts";
 
 export type VisitDeps = { sessions: Sessions };
@@ -156,8 +157,9 @@ export function visitRoutes(deps: VisitDeps): RouteSpec[] {
   /**
    * The direct ASM approves or rejects an ad-hoc visit before 21:30 IST on the route date. Approval flips
    * deviation_status + counts_toward_kpi and fires visits_increment_visit_count (+1 only for a met ON_SITE /
-   * SUBMITTED_VIA_WATERMARK visit); rejection fires visits_reject_invalidates_form. The 0004 policy is the authority
-   * on the cutoff; the pre-checks only give precise, machine-readable errors.
+   * SUBMITTED_VIA_WATERMARK visit); rejection fires visits_reject_invalidates_form and (0026)
+   * visits_deviation_quarantine_forms. The 0004 policy is the authority on the cutoff; the pre-checks only give
+   * precise, machine-readable errors. The MR and doctor are rescored after COMMIT.
    */
   const decideAdHoc: RequestHandler = async (req, res) => {
     const actor = authOf(req);
@@ -168,10 +170,12 @@ export function visitRoutes(deps: VisitDeps): RouteSpec[] {
       const decided = await sessions.withSession(actor.userId, actor.role, async (client) => {
         const { rows } = await client.query<{
           route_plan_stop_id: string;
+          mr_user_id: string;
+          doctor_id: string | null;
           deviation_status: string | null;
           review_open: boolean;
         }>(
-          `SELECT v.route_plan_stop_id, v.deviation_status::text AS deviation_status,
+          `SELECT v.route_plan_stop_id, v.mr_user_id, v.doctor_id, v.deviation_status::text AS deviation_status,
                   (now() < ((p.plan_date + time '21:30') AT TIME ZONE 'Asia/Kolkata')) AS review_open
            FROM public.visits AS v
            JOIN public.users AS mr ON mr.id = v.mr_user_id
@@ -203,7 +207,11 @@ export function visitRoutes(deps: VisitDeps): RouteSpec[] {
 
         // Once every ad-hoc visit of the stop is decided (and nothing is still open), the stop mirrors the outcome.
         await settleStop(client, visit.route_plan_stop_id);
-        return row;
+        return { ...row, mr_user_id: visit.mr_user_id, doctor_id: visit.doctor_id };
+      });
+      await rescore(scoringRunnerFor(sessions, actor), {
+        mrIds: [decided.mr_user_id],
+        doctorIds: decided.doctor_id === null ? [] : [decided.doctor_id],
       });
       res.status(200).json({
         visit_id: id,

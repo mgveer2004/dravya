@@ -28,7 +28,8 @@ const istAt = (date: string, hhmmss: string) => new Date(`${date}T${hhmmss}+05:3
  *     STAGE_OUT_OF_SEQUENCE, and a batch runs its visits in device time order;
  *  2. after VISIT9_DISPUTE_CAP disputed Visit 9 logs the morning bundle reports stage 9 and Visit 10 is in sequence,
  *     while doctors.completed_visit_stage stays 8;
- *  3. quarantined logs and REJECTED / INVALIDATED ad-hoc visits are never contradiction history.
+ *  3. quarantined logs and REJECTED / INVALIDATED ad-hoc visits are never contradiction history (0026 also
+ *     quarantines those visits' forms and rolls the doctor's provisional stage back).
  */
 describe("visit stage sequence, Visit 9 dispute cap and clean contradiction history (HTTP + PGlite)", () => {
   let h: Harness;
@@ -268,6 +269,14 @@ describe("visit stage sequence, Visit 9 dispute cap and clean contradiction hist
       }
       const [visit] = await owner<{ s: string }>("SELECT deviation_status::text AS s FROM public.visits WHERE client_uuid = $1", [id]);
       assert.equal(visit!.s, decide ?? "UNAPPROVED_DEVIATION");
+      if (decide !== null) {
+        // 0026: the decision quarantines the ad-hoc form and rolls the provisional Visit 2 back. Re-seeding Visit 2
+        // keeps the honest Visit 3 below in sequence, so only the history rule is under test.
+        const log = await logOf(id);
+        assert.deepEqual([log.is_quarantined, log.quarantine_reasons], [true, [decide === "REJECTED" ? "AD_HOC_REJECTED" : "AD_HOC_INVALIDATED"]]);
+        assert.equal(await stageOf(key), 1);
+        await seedStage(key, 2);
+      }
     };
 
     it("CX_4: a REJECTED or INVALIDATED ad-hoc Visit 2 never halves Q on a later honest Visit 3; an undecided one still does", async () => {

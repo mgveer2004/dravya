@@ -137,7 +137,7 @@ describe("Pass A: offline field data protection (HTTP + PGlite)", () => {
       }
     });
 
-    it("a visit synced before the sweep closes its target; the sweep then marks every open target EOD_AUTO_DIVERT", async () => {
+    it("a visit synced before the sweep closes its target; the sweep diverts only PLANNED targets and rolls each stop up", async () => {
       accepted((await h.sync("MR1", [visitItem(await lateTarget("Gwm45"), {}, { occurred_at: istAt(yesterday, "10:00:00") })]))[0]!);
       const dlinked = visitItem(await lateTarget("Dlinked"), { arrived_at: istAt(yesterday, "10:55:00") }, { occurred_at: istAt(yesterday, "11:00:00") });
       accepted((await h.sync("MR1", [dlinked]))[0]!);
@@ -146,13 +146,17 @@ describe("Pass A: offline field data protection (HTTP + PGlite)", () => {
       // A fixed clock just after IST midnight: yesterday's route is due, today's never is, whenever the suite runs.
       const closed = await h.sessions.withAdminSession((db) => closeStaleOpenRoutes(db, new Date(`${h.today}T00:00:01+05:30`)));
       assert.equal(closed, 1);
-      for (const key of ["Gon20", "Chon", "Gon50", "Gfar", "Clnk"]) {
+      for (const key of ["Gon20", "Chon", "Gon50", "Gfar"]) {
         const row = await targetRow(await lateTarget(key));
         assert.deepEqual([row.status, row.stop_status], ["EOD_AUTO_DIVERT", "EOD_AUTO_DIVERT"], key);
       }
       assert.equal((await targetRow(await lateTarget("Gwm45"))).status, "ON_SITE");
-      // 0022 also overwrites a worked target of an unfinished stop; its visit row keeps the real outcome.
-      assert.equal((await targetRow(await lateTarget("Dlinked"))).status, "EOD_AUTO_DIVERT");
+      // 0026: the worked doctor of an unfinished stop keeps ON_SITE; only its PLANNED chemist sibling is diverted,
+      // and the stop rolls up to COMPLETED like refreshStops.
+      const dlinkedRow = await targetRow(await lateTarget("Dlinked"));
+      assert.deepEqual([dlinkedRow.status, dlinkedRow.stop_status], ["ON_SITE", "COMPLETED"]);
+      const clnkRow = await targetRow(await lateTarget("Clnk"));
+      assert.deepEqual([clnkRow.status, clnkRow.stop_status], ["EOD_AUTO_DIVERT", "COMPLETED"]);
       const [visits] = await owner<{ n: number }>("SELECT count(*)::int AS n FROM public.visits WHERE route_plan_id = $1", [lateRoute]);
       assert.equal(visits!.n, 2, "the auto-close writes no visit rows");
     });
@@ -236,7 +240,7 @@ describe("Pass A: offline field data protection (HTTP + PGlite)", () => {
       rejected((await h.sync("MR1", [visitItem(gfar, {}, { occurred_at: istAt(shiftDate(yesterday, -1), "23:00:00") })]))[0]!, "TARGET_ALREADY_CLOSED");
       assert.equal((await targetRow(gfar)).status, "EOD_AUTO_DIVERT");
 
-      // Worked before the sweep (ON_SITE), overwritten by the sweep (EOD_AUTO_DIVERT with a visit row), worked late.
+      // Worked before the sweep (Gwm45, and Dlinked on a stop the sweep closed), or worked late (Gon20).
       for (const key of ["Gwm45", "Dlinked", "Gon20"]) {
         rejected((await h.sync("MR1", [visitItem(await lateTarget(key), {}, { occurred_at: istAt(yesterday, "18:00:00") })]))[0]!, "TARGET_ALREADY_CLOSED");
       }

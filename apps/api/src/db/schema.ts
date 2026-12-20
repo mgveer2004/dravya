@@ -588,6 +588,9 @@ export const doctors = pgTable(
     index("doctors_normalized_name_idx").on(t.normalizedName).where(sql`status <> 'REJECTED'`),
     index("doctors_identity_group_idx").on(t.identityGroupId).where(sql`identity_group_id IS NOT NULL`),
     index("doctors_status_created_by_idx").on(t.status, t.createdBy),
+    // Keyset listings: ORDER BY created_at DESC, id DESC, optionally within one micro area (migration 0026).
+    index("doctors_micro_area_created_idx").on(t.microAreaId, t.createdAt.desc(), t.id.desc()),
+    index("doctors_created_id_idx").on(t.createdAt.desc(), t.id.desc()),
     index("doctors_main_gate_idx")
       .on(t.microAreaId)
       .where(sql`facility_type = 'MAIN_GATE' AND shared_pin_doctor_id IS NULL AND status = 'ACTIVE'`),
@@ -676,6 +679,9 @@ export const chemists = pgTable(
       .on(sql`(upper(btrim(drug_license_number)))`)
       .where(sql`status <> 'REJECTED' AND drug_license_number IS NOT NULL`),
     index("chemists_status_created_by_idx").on(t.status, t.createdBy),
+    // Keyset listings: ORDER BY created_at DESC, id DESC, optionally within one micro area (migration 0026).
+    index("chemists_micro_area_created_idx").on(t.microAreaId, t.createdAt.desc(), t.id.desc()),
+    index("chemists_created_id_idx").on(t.createdAt.desc(), t.id.desc()),
     ...pinChecks("chemists"),
     ...anchorChecks("chemists"),
     check("chemists_total_visit_count_non_negative", sql`total_visit_count >= 0`),
@@ -1132,6 +1138,7 @@ export const visits = pgTable(
     // Keyset listing across a subtree: ORDER BY occurred_at DESC, id DESC (migration 0011).
     index("visits_occurred_id_idx").on(t.occurredAt.desc(), t.id.desc()),
     index("visits_stop_idx").on(t.routePlanStopId),
+    index("visits_route_plan_occurred_idx").on(t.routePlanId, t.occurredAt, t.id),
     index("visits_doctor_idx").on(t.doctorId, t.occurredAt),
     index("visits_chemist_idx").on(t.chemistId, t.occurredAt),
     index("visits_unapproved_idx")
@@ -1321,6 +1328,7 @@ export const doctorVisitLogs = pgTable(
     index("doctor_visit_logs_mr_stage_idx").on(t.mrId, t.visitStage, t.formSubmittedAt),
     index("doctor_visit_logs_mr_created_idx").on(t.mrId, t.createdAt),
     index("doctor_visit_logs_route_plan_idx").on(t.routePlanId),
+    index("doctor_visit_logs_route_target_idx").on(t.routeTargetId),
     check(
       "doctor_visit_logs_asm_status_domain",
       sql`asm_verified_status IN ('NOT_APPLICABLE', 'PENDING_ASM', 'VERIFIED', 'ASM_AWAY_CONFIRMED', 'SOLO_FALLBACK', 'EXPIRED_SOLO', 'ASM_DISPUTED')`,
@@ -1583,6 +1591,8 @@ export const chemistVisitAudits = pgTable(
   (t) => [
     index("chemist_visit_audits_chemist_idx").on(t.chemistId, t.createdAt),
     index("chemist_visit_audits_mr_idx").on(t.mrId, t.createdAt),
+    index("chemist_visit_audits_route_target_idx").on(t.routeTargetId),
+    index("chemist_visit_audits_route_plan_idx").on(t.routePlanId),
     check("chemist_visit_audits_outcome_domain", sql`outcome IN ('MET', 'DID_NOT_MEET')`),
     check(
       "chemist_visit_audits_met_has_core_audit",
@@ -1909,6 +1919,7 @@ export const fieldAlerts = pgTable(
     index("field_alerts_type_occurred_idx").on(t.alertType, t.occurredAt.desc()),
     // Keyset listing across a subtree: ORDER BY occurred_at DESC, id DESC (migration 0011).
     index("field_alerts_occurred_id_idx").on(t.occurredAt.desc(), t.id.desc()),
+    index("field_alerts_route_stop_target_idx").on(t.routeStopTargetId),
     check(
       "field_alerts_visit_alert_has_target",
       sql`alert_type = 'DLP_INCIDENT' OR route_stop_target_id IS NOT NULL`,

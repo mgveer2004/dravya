@@ -90,7 +90,7 @@ export function visitRecapRoutes(deps: VisitRecapDeps): RouteSpec[] {
       if (!chemist) throw new HttpError(404, "CHEMIST_NOT_FOUND");
       const { rows } = await client.query<ChemistSummaryRow & RecapRowBase>(
         `SELECT r.visit_id, r.occurred_at, r.visit_status, r.dnm_reason_code, r.dnm_reason, r.shelf_stocks, r.rcpa,
-                r.mr_user_id, r.mr_name
+                r.pob_amount_inr, r.mr_user_id, r.mr_name
          FROM app.get_chemist_visit_recaps($1, $2) AS r`,
         [id, limit],
       );

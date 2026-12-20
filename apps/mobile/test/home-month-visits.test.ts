@@ -82,7 +82,7 @@ describe("Home Month Visits matches My Performance", () => {
     assert.equal(shown("chemists"), 2);
     assert.equal(homeMonthVisits, shown("doctors") + shown("chemists"));
     assert.deepEqual(calls, [
-      { period: "month", month: "2026-12", compare: true },
+      { period: "month", month: "2026-12", compare: false },
       { period: "today", month: "2026-12", compare: false },
     ]);
   });

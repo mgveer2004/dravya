@@ -565,9 +565,9 @@ describe("Pre-Gate 3: single-day EOD detail and territory-safe visit recaps (HTT
       assert.equal(
         clnk.recaps[0]!.audit_summary,
         "Another MR checked shelf stock for 2 products at Pharmacy Clnk. In stock: Paracetamol 650 (10 units). Out of stock: Cough Syrup. " +
-          "Chemist sees Dravya prescriptions regularly from Dr. Field Dlinked.",
+          "Chemist sees Dravya prescriptions regularly from Dr. Field Dlinked. POB recorded: ₹5,000.",
+        "0026: the handover recap prints the chemist POB exactly like the EOD report",
       );
-      assert.doesNotMatch(clnk.recaps[0]!.audit_summary, /POB/, "recaps carry no chemist POB, so they never claim one was not taken");
 
       const text = JSON.stringify([gon20, qz5, dnm, mocked, clnk]);
       assert.doesNotMatch(text, FORBIDDEN);

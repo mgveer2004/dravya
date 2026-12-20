@@ -179,10 +179,11 @@ describe("Home today KPI skips the month-over-month comparison", () => {
     assert.deepEqual(live.paths, [`/api/me/performance?period=month&month=${TODAY.slice(0, 7)}`]);
   });
 
-  it("Home's loader asks for today with compare=false and keeps the month call as is", () => {
+  it("Home's loader asks for both month and today with compare=false", () => {
     const loader = read("sync/home-data.ts");
     assert.match(loader, /getMyPerformanceUncompared\(\{ period: "today", month \}\)/);
-    assert.match(loader, /getMyPerformance\(\{ period: "month", month \}\)/);
+    assert.match(loader, /getMyPerformanceUncompared\(\{ period: "month", month \}\)/);
+    assert.doesNotMatch(loader, /getMyPerformance\(/);
   });
 });
 

@@ -160,9 +160,9 @@ describe("answer quality gates: AQ-1 clone groups + AQ-3 floors (HTTP + PGlite)"
         assert.deepEqual(visit, { status: "ON_SITE", kpi: true }, key);
       }
       assert.equal(await cloneCount(), 3);
-      // 0018 advances the stage only at insert (and never for a quarantined insert): the first two keep Visit 2, the
-      // third stays at its seeded Visit 1.
-      assert.deepEqual([(await doctorOf("Gon20")).stage, (await doctorOf("Gon50")).stage, (await doctorOf("Gwm45")).stage], [2, 2, 1]);
+      // 0026: quarantining the first two clean Visit 2 logs rolls their doctors back to Visit 1; the third was born
+      // quarantined and never left its seeded Visit 1.
+      assert.deepEqual([(await doctorOf("Gon20")).stage, (await doctorOf("Gon50")).stage, (await doctorOf("Gwm45")).stage], [1, 1, 1]);
     });
 
     it("all-NOT_OBSERVED forms, and 4/5 look-alikes with one NOT_OBSERVED, are never clones", async () => {

@@ -195,8 +195,8 @@ export function createHomeData(deps: HomeDataDeps) {
         const today = getCurrentIstDateString(now());
         const month = today.slice(0, 7);
         const [monthly, daily] = await Promise.all([
-          deps.endpoints.getMyPerformance({ period: "month", month }),
-          // Home only reads today's met counts, so the month-over-month comparison is skipped.
+          // Home only reads met counts, so the month-over-month comparison is skipped for both calls.
+          deps.endpoints.getMyPerformanceUncompared({ period: "month", month }),
           deps.endpoints.getMyPerformanceUncompared({ period: "today", month }),
         ]);
         return buildMrKpiSnapshot(monthly, daily, today);

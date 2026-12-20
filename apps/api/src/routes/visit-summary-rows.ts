@@ -37,8 +37,8 @@ export type ChemistSummaryRow = {
   dnm_reason: string | null;
   shelf_stocks: unknown;
   rcpa: unknown;
-  /** Selected by the EOD report only; the handover recaps leave it out, so their summaries skip the POB sentence. */
-  pob_amount_inr?: number | null;
+  /** The audit's POB; the EOD report and (since 0026) the handover recaps both print it. */
+  pob_amount_inr: number | null;
 };
 
 export type SampleRow = { product_id: string; product_name: string; units: number };
@@ -103,6 +103,6 @@ export function chemistSummaryInput(row: ChemistSummaryRow, chemistName: string 
       const writesDravya = oneOf<WritesDravya>(WRITES_DRAVYA_VALUES, r.writes_dravya);
       return writesDravya === null ? [] : [{ doctorName: typeof r.doctor_name === "string" ? r.doctor_name : null, writesDravya }];
     }),
-    ...(row.pob_amount_inr === undefined ? {} : { pobAmountInr: row.pob_amount_inr === null ? null : Number(row.pob_amount_inr) }),
+    pobAmountInr: row.pob_amount_inr === null ? null : Number(row.pob_amount_inr),
   };
 }

@@ -243,9 +243,9 @@ describe("visit execution: migration 0018, sync ingestion, quality gates, mornin
           assert.equal(Number(a.quality_multiplier_q), 0);
         }
       }
-      // The 0018 trigger only advances at insert: the first two keep Visit 2, the form that completed the group does not.
-      assert.equal(await stageOf("Gwmns"), 2);
-      assert.equal(await stageOf("Gdnm45"), 2);
+      // 0026: quarantining the first two clean Visit 2 logs rolls their doctors back to Visit 1.
+      assert.equal(await stageOf("Gwmns"), 1);
+      assert.equal(await stageOf("Gdnm45"), 1);
       assert.equal(await stageOf("Gdnmns"), 1, "the quarantined form never advanced past the seeded Visit 1");
     });
 
