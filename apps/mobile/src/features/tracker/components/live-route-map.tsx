@@ -1,6 +1,6 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import MaterialCommunityIcons from "@expo/vector-icons/MaterialCommunityIcons";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import MapView, { Circle, Marker } from "react-native-maps";
 import { colors, fontScale, radii, shadows, spacing, touchTarget, typography } from "../../../theme/tokens";
@@ -14,6 +14,8 @@ import { PIN_ICON } from "./pin-icons";
 import { PinPreviewCard } from "./pin-preview-card";
 
 type Props = {
+  /** False while the screen is still sliding in: a plain backdrop stands in for the native map until then. */
+  ready: boolean;
   pins: readonly MapPinDescriptor[];
   focus: readonly LatLng[];
   userFix: LatLng | null;
@@ -38,10 +40,11 @@ const toCoordinate = (point: LatLng) => ({ latitude: point.lat, longitude: point
  * a readable name pill on every pin. Only the active stop's pins are drawn armed with the arrival circle. Drawing only:
  * the arrival, doorstep and leave checks all run in the tracker engine from raw GPS fixes.
  */
-export function LiveRouteMap(props: Props) {
+export const LiveRouteMap = memo(function LiveRouteMap(props: Props) {
   if (!MAP_CHOICE.available) return <MapUnavailable {...props} />;
+  if (!props.ready) return <View style={styles.container} accessibilityLabel="Loading map" />;
   return <ConfiguredMap {...props} provider={MAP_CHOICE.provider} />;
-}
+});
 
 function MapUnavailable({ topInset }: Props) {
   return (
@@ -64,7 +67,8 @@ function ConfiguredMap({ pins, focus, userFix, activeStopId, topInset, bottomIns
   const [initialRegion] = useState(() => computeMapRegion(cameraPoints));
   const mapStyle = useMemo(() => mapStyleFor(layer), [layer]);
   const mapPadding = useMemo(() => ({ top: topInset, right: 0, bottom: bottomInset, left: 0 }), [topInset, bottomInset]);
-  const selected = pins.find((pin) => pin.key === selectedKey) ?? null;
+  const armedPins = useMemo(() => pins.filter((pin): pin is MapPinDescriptor & { radiusM: number } => pin.radiusM !== null), [pins]);
+  const selected = useMemo(() => pins.find((pin) => pin.key === selectedKey) ?? null, [pins, selectedKey]);
 
   const fit = useCallback(() => {
     const map = mapRef.current;
@@ -87,10 +91,13 @@ function ConfiguredMap({ pins, focus, userFix, activeStopId, topInset, bottomIns
     mapRef.current?.animateToRegion({ ...toCoordinate(userFix), latitudeDelta: RECENTER_DELTA, longitudeDelta: RECENTER_DELTA }, 450);
   }, [fit, userFix]);
 
-  const select = (key: string) => {
-    setSelectedKey(key);
-    onPinSelected?.();
-  };
+  const select = useCallback(
+    (key: string) => {
+      setSelection({ key, activeStopId });
+      onPinSelected?.();
+    },
+    [activeStopId, onPinSelected],
+  );
 
   return (
     <View style={styles.container}>
@@ -117,20 +124,18 @@ function ConfiguredMap({ pins, focus, userFix, activeStopId, topInset, bottomIns
         onPress={() => setSelectedKey(null)}
         accessibilityLabel="Live route map"
       >
-        {pins.map((pin) =>
-          pin.radiusM === null ? null : (
-            <Circle
-              key={`circle:${pin.key}`}
-              center={{ latitude: pin.latitude, longitude: pin.longitude }}
-              radius={pin.radiusM}
-              strokeColor={colors.geofenceStroke}
-              strokeWidth={2}
-              fillColor={colors.geofenceFill}
-            />
-          ),
-        )}
+        {armedPins.map((pin) => (
+          <Circle
+            key={`circle:${pin.key}`}
+            center={{ latitude: pin.latitude, longitude: pin.longitude }}
+            radius={pin.radiusM}
+            strokeColor={colors.geofenceStroke}
+            strokeWidth={2}
+            fillColor={colors.geofenceFill}
+          />
+        ))}
         {pins.map((pin) => (
-          <StopPinMarker key={pin.key} pin={pin} selected={pin.key === selectedKey} onPress={() => select(pin.key)} />
+          <StopPinMarker key={pin.key} pin={pin} selected={pin.key === selectedKey} onSelect={select} />
         ))}
       </MapView>
 
@@ -176,8 +181,23 @@ function lookOf(pin: MapPinDescriptor): PinLook {
   }
 }
 
+type MarkerProps = { pin: MapPinDescriptor; selected: boolean; onSelect: (key: string) => void };
+
+/** Only what the marker draws: a new GPS fix changes every pin's distance label, never its bitmap. */
+const sameMarker = (a: MarkerProps, b: MarkerProps): boolean =>
+  a.selected === b.selected &&
+  a.onSelect === b.onSelect &&
+  a.pin.key === b.pin.key &&
+  a.pin.kind === b.pin.kind &&
+  a.pin.category === b.pin.category &&
+  a.pin.tone === b.pin.tone &&
+  a.pin.label === b.pin.label &&
+  a.pin.sublabel === b.pin.sublabel &&
+  a.pin.latitude === b.pin.latitude &&
+  a.pin.longitude === b.pin.longitude;
+
 /** Name pill above a compact pin. The marker bitmap only re-renders briefly after mount or a look / selection change. */
-function StopPinMarker({ pin, selected, onPress }: { pin: MapPinDescriptor; selected: boolean; onPress: () => void }) {
+const StopPinMarker = memo(function StopPinMarker({ pin, selected, onSelect }: MarkerProps) {
   const renderKey = `${pin.category}|${pin.tone}|${pin.label}|${selected}`;
   const [settledKey, setSettledKey] = useState<string | null>(null);
   useEffect(() => {
@@ -194,7 +214,7 @@ function StopPinMarker({ pin, selected, onPress }: { pin: MapPinDescriptor; sele
       tracksViewChanges={settledKey !== renderKey}
       anchor={{ x: 0.5, y: 1 }}
       zIndex={selected ? 20 : active ? 10 : done ? 1 : 2}
-      onPress={onPress}
+      onPress={() => onSelect(pin.key)}
       accessibilityLabel={`${pin.label}, ${pin.sublabel}`}
     >
       <View style={styles.markerWrap}>
@@ -221,7 +241,7 @@ function StopPinMarker({ pin, selected, onPress }: { pin: MapPinDescriptor; sele
       </View>
     </Marker>
   );
-}
+}, sameMarker);
 
 const styles = StyleSheet.create({
   container: { flex: 1, overflow: "hidden", backgroundColor: colors.surfaceMuted },

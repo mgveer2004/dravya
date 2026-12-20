@@ -61,7 +61,8 @@ export function useTrackerView(): TrackerView {
 
 /**
  * While the Modal Hub is open, moves the doorstep clocks once a second so an indoor 60-second countdown keeps going
- * with dead GPS. Stops the moment the hub closes or unmounts; never queues a tick behind a slow one.
+ * with dead GPS. Stops the moment the hub closes or unmounts; never queues a tick behind a slow one. It never sets
+ * React state: a tick re-renders the screen only when the runtime publishes a real change (dwell unlock, alert).
  */
 export function useModalHubClockTick(isOpen: boolean): void {
   useEffect(() => {

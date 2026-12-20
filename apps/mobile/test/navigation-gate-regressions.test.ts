@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { guardedNavigator } from "../src/utils/guarded-navigate";
-import { createPressGate, navigationGate, SINGLE_PRESS_COOLDOWN_MS, type PressGate } from "../src/utils/press-gate";
+import { backGate, createPressGate, NAVIGATION_COOLDOWN_MS, navigationGate, SINGLE_PRESS_COOLDOWN_MS, type PressGate } from "../src/utils/press-gate";
 
 const root = fileURLToPath(new URL("../src", import.meta.url));
 const read = (path: string) => readFileSync(join(root, path), "utf8");
@@ -46,7 +46,7 @@ describe("Products cards open their detail screen exactly once", () => {
     list.tapCard("pneumafor");
     list.tapCard("other-brand");
     assert.deepEqual(list.navigated, ["/(mr)/product/pneumafor"]);
-    await new Promise((resolve) => setTimeout(resolve, SINGLE_PRESS_COOLDOWN_MS + 50));
+    await new Promise((resolve) => setTimeout(resolve, NAVIGATION_COOLDOWN_MS + 50));
     list.tapCard("other-brand");
     assert.deepEqual(list.navigated, ["/(mr)/product/pneumafor", "/(mr)/product/other-brand"]);
   });
@@ -100,6 +100,76 @@ describe("Home hero CTA and notification bell never stack duplicate screens", ()
     assert.match(start, /else router\.replace\("\/\(mr\)\/live-route"\);/);
     assert.equal(start.includes("navigationGate"), false, "useStartNavigation keeps its own gate, never the shared one");
     assert.match(preview, /useStartNavigation\(plan\)/);
+  });
+});
+
+describe("Back and forward navigation have separate 300 ms gates", () => {
+  function screens() {
+    const clock = fakeClock();
+    const stack: string[] = ["home"];
+    const forward = createPressGate({ cooldownMs: NAVIGATION_COOLDOWN_MS, now: clock.now });
+    const back = createPressGate({ cooldownMs: NAVIGATION_COOLDOWN_MS, now: clock.now });
+    const push = guardedNavigator((href: string) => stack.push(href), forward);
+    const pop = () => back.run(() => stack.pop());
+    return { clock, stack, push, pop };
+  }
+
+  it("navigation cools down for 300 ms, while submit buttons keep the 500 ms default", () => {
+    assert.equal(NAVIGATION_COOLDOWN_MS, 300);
+    assert.equal(SINGLE_PRESS_COOLDOWN_MS, 500);
+  });
+
+  it("a double tap on a row within 300 ms pushes one screen", () => {
+    const s = screens();
+    assert.equal(s.push("doctor/1"), true);
+    s.clock.advance(NAVIGATION_COOLDOWN_MS - 1);
+    assert.equal(s.push("doctor/1"), false);
+    assert.deepEqual(s.stack, ["home", "doctor/1"]);
+  });
+
+  it("a double tap on Back within 300 ms pops one screen", () => {
+    const s = screens();
+    s.push("doctor/1");
+    s.clock.advance(NAVIGATION_COOLDOWN_MS);
+    s.push("chemist/2");
+    s.clock.advance(NAVIGATION_COOLDOWN_MS);
+    assert.equal(s.pop(), true);
+    s.clock.advance(NAVIGATION_COOLDOWN_MS - 1);
+    assert.equal(s.pop(), false);
+    assert.deepEqual(s.stack, ["home", "doctor/1"]);
+  });
+
+  it("Push then Back, and Back then Push, within 150 ms both land on the first tap", () => {
+    const s = screens();
+    assert.equal(s.push("doctor/1"), true);
+    s.clock.advance(150);
+    assert.equal(s.pop(), true, "Back right after opening a screen");
+    s.clock.advance(150);
+    assert.equal(s.push("doctor/2"), true, "a row right after returning");
+    assert.deepEqual(s.stack, ["home", "doctor/2"]);
+  });
+
+  it("the app-wide navigationGate and backGate never lock each other", () => {
+    assert.notEqual(navigationGate, backGate);
+    navigationGate.run(() => undefined);
+    assert.equal(navigationGate.isLocked(), true);
+    assert.equal(backGate.isLocked(), false, "a push leaves Back open");
+    assert.equal(backGate.run(() => undefined), true);
+  });
+
+  it("every back arrow uses backGate, never navigationGate", () => {
+    const hooks = read("hooks/use-guarded-navigate.ts");
+    assert.match(hooks, /router\.replace\(fallback\)\), backGate\)/);
+    for (const file of ["features/directory/components/profile-chrome.tsx", "features/products/product-detail-screen.tsx"]) {
+      const source = read(file);
+      assert.match(source, /backGate\);/, file);
+      assert.equal(source.includes("navigationGate"), false, file);
+    }
+    const sources = (readdirSync(root, { recursive: true }) as string[])
+      .filter((file) => /\.tsx?$/.test(file))
+      .map((file) => ({ file, source: readFileSync(join(root, file), "utf8") }));
+    const backOnForwardGate = /useSinglePress\(\s*\(\)\s*=>[\s\S]{0,200}?router\.back\(\)[\s\S]{0,200}?,\s*navigationGate\)/;
+    assert.deepEqual(sources.filter(({ source }) => backOnForwardGate.test(source)).map(({ file }) => file), []);
   });
 });
 

@@ -5,7 +5,7 @@ import {
   type DoctorVisitExecution,
   type ProductCatalogItem,
 } from "@dravya/shared";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ScrollView, type ScrollViewInstance, StyleSheet, useWindowDimensions, View } from "react-native";
 import { Banner } from "../../../components/banner";
 import { Button } from "../../../components/button";
@@ -69,7 +69,7 @@ type Props = {
   onDone: () => void;
 };
 
-export function DoctorVisitForm({
+export const DoctorVisitForm = memo(function DoctorVisitForm({
   routePlanId,
   entityId,
   subjectId,
@@ -134,8 +134,34 @@ export function DoctorVisitForm({
   const visitStage = resolveDoctorNextVisitStage(meta.completedVisitStage);
   const profiling = visitStage <= PROFILING_VISIT_STAGE_MAX;
   const step = profiling ? state.step : 1;
-  useVisitDraftPersistence(routePlanId, entityId, ready, ready ? doctorFormToJson({ ...state, step }) : null);
+  const draftJson = useMemo(() => (ready ? doctorFormToJson({ ...state, step }) : null), [ready, state, step]);
+  useVisitDraftPersistence(routePlanId, entityId, ready, draftJson);
   const brands = useMemo(() => catalogBrands(products), [products]);
+
+  const patch = useCallback((partial: Partial<DoctorFormState>) => setState((current) => ({ ...current, ...partial })), []);
+  const on = useMemo(
+    () => ({
+      timeSpent: (timeSpent: DoctorFormState["timeSpent"]) => {
+        if (timeSpent) patch({ timeSpent });
+      },
+      evidenceLadder: (evidenceLadder: number) => patch({ evidenceLadder }),
+      productsDetailedIds: (productsDetailedIds: string[]) => patch({ productsDetailedIds }),
+      samplesChoice: (samplesChoice: DoctorFormState["samplesChoice"]) => patch({ samplesChoice }),
+      samples: (samples: DoctorFormState["samples"]) => patch({ samples }),
+      nextStepAgreed: (nextStepAgreed: DoctorFormState["nextStepAgreed"]) => {
+        if (nextStepAgreed) patch({ nextStepAgreed });
+      },
+      clinicStock: (clinicStock: DoctorFormState["clinicStock"]) => patch({ clinicStock }),
+      pobChoice: (pobChoice: DoctorFormState["pobChoice"]) => patch({ pobChoice }),
+      pobAmount: (pobAmount: string) => patch({ pobAmount: cleanAmount(pobAmount) }),
+      answer: (code: string, next: DoctorFormState["answers"][string]) =>
+        setState((current) => ({ ...current, answers: { ...current.answers, [code]: next } })),
+      visit9Choice: (visit9Choice: DoctorFormState["visit9Choice"]) => patch({ visit9Choice }),
+      visit9Reason: (visit9Reason: string) => patch({ visit9Reason }),
+      privateNote: (privateNote: string) => patch({ privateNote }),
+    }),
+    [patch],
+  );
 
   useEffect(() => {
     if (!ready) {
@@ -169,7 +195,6 @@ export function DoctorVisitForm({
     scrollRef.current?.scrollTo({ y: 0, animated: false });
   }, [step]);
 
-  const patch = (partial: Partial<DoctorFormState>) => setState((current) => ({ ...current, ...partial }));
   const finalStep = !profiling || step === 2;
   const watermarkPart = watermarkDistanceM !== null ? `Watermark ${formatDistance(watermarkDistanceM)}` : "Doorstep Verified";
   const verified = `✓ Arrived ${formatIstHourMinute(arrivedAtMs)} · ${watermarkPart} · ${
@@ -228,9 +253,7 @@ export function DoctorVisitForm({
                     layout="row"
                     options={TIME_SPENT_OPTIONS}
                     value={state.timeSpent}
-                    onChange={(timeSpent) => {
-                      if (timeSpent) patch({ timeSpent });
-                    }}
+                    onChange={on.timeSpent}
                     error={errors.timeSpent ?? null}
                   />
                   <CardDivider />
@@ -238,7 +261,7 @@ export function DoctorVisitForm({
                     label="Highest Doctor Action (Evidence Ladder 0–4) *"
                     options={EVIDENCE_OPTIONS}
                     value={state.evidenceLadder}
-                    onChange={(evidenceLadder) => patch({ evidenceLadder })}
+                    onChange={on.evidenceLadder}
                     error={errors.evidenceLadder ?? null}
                   />
                 </SectionCard>
@@ -249,7 +272,7 @@ export function DoctorVisitForm({
                     products={products}
                     selectedIds={state.productsDetailedIds}
                     max={PRODUCTS_DETAILED_MAX}
-                    onChange={(productsDetailedIds) => patch({ productsDetailedIds })}
+                    onChange={on.productsDetailedIds}
                     helper={productHelper}
                     error={errors.productsDetailedIds ?? null}
                   />
@@ -257,14 +280,14 @@ export function DoctorVisitForm({
                   <YesNo
                     label="Samples Given? *"
                     value={state.samplesChoice}
-                    onChange={(samplesChoice) => patch({ samplesChoice })}
+                    onChange={on.samplesChoice}
                     error={state.samplesChoice === "YES" ? null : (errors.samplesGiven ?? null)}
                   />
                   {state.samplesChoice === "YES" ? (
                     <SampleRows
                       products={products}
                       rows={state.samples}
-                      onChange={(samples) => patch({ samples })}
+                      onChange={on.samples}
                       error={errors.samplesGiven ?? null}
                     />
                   ) : null}
@@ -275,9 +298,7 @@ export function DoctorVisitForm({
                     label=""
                     options={NEXT_STEP_OPTIONS}
                     value={state.nextStepAgreed}
-                    onChange={(nextStepAgreed) => {
-                      if (nextStepAgreed) patch({ nextStepAgreed });
-                    }}
+                    onChange={on.nextStepAgreed}
                     error={errors.nextStepAgreed ?? null}
                   />
                 </SectionCard>
@@ -287,21 +308,21 @@ export function DoctorVisitForm({
                     <ShelfStockPicker
                       products={products}
                       rows={state.clinicStock}
-                      onChange={(clinicStock) => patch({ clinicStock })}
+                      onChange={on.clinicStock}
                       error={errors.dispensingClinicStock ?? null}
                     />
                     <CardDivider />
                     <YesNo
                       label="Personal Order Booking Today? *"
                       value={state.pobChoice}
-                      onChange={(pobChoice) => patch({ pobChoice })}
+                      onChange={on.pobChoice}
                       error={state.pobChoice === "YES" ? null : (errors.dispensingPobAmountInr ?? null)}
                     />
                     {state.pobChoice === "YES" ? (
                       <TextField
                         label="Amount (₹)"
                         value={state.pobAmount}
-                        onChangeText={(pobAmount) => patch({ pobAmount: cleanAmount(pobAmount) })}
+                        onChangeText={on.pobAmount}
                         keyboardType="decimal-pad"
                         placeholder="Optional"
                         error={errors.dispensingPobAmountInr ?? null}
@@ -315,12 +336,12 @@ export function DoctorVisitForm({
                 visitStage={visitStage}
                 brands={brands}
                 answers={state.answers}
-                onAnswer={(code, next) => patch({ answers: { ...state.answers, [code]: next } })}
+                onAnswer={on.answer}
                 hasWhatsappNumber={meta.hasWhatsappNumber}
                 visit9Choice={state.visit9Choice}
                 visit9Reason={state.visit9Reason}
-                onVisit9Choice={(visit9Choice) => patch({ visit9Choice })}
-                onVisit9Reason={(visit9Reason) => patch({ visit9Reason })}
+                onVisit9Choice={on.visit9Choice}
+                onVisit9Reason={on.visit9Reason}
                 errors={errors}
               />
             )}
@@ -329,7 +350,7 @@ export function DoctorVisitForm({
               <SectionCard>
                 <PrivateNoteField
                   value={state.privateNote}
-                  onChange={(privateNote) => patch({ privateNote })}
+                  onChange={on.privateNote}
                   error={errors.privateNote ?? null}
                 />
               </SectionCard>
@@ -378,7 +399,7 @@ export function DoctorVisitForm({
       ) : null}
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   root: { flexShrink: 1, backgroundColor: VISIT_CANVAS },

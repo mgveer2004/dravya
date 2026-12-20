@@ -3,8 +3,10 @@ import { AccountSuspendedError, ApiError, NetworkError, SessionExpiredError } fr
 import type { SqlDatabase } from "../storage/sql";
 import {
   calculateSyncJitterMs,
+  findOpenStopWork,
   getOutboxCounts,
   holdDependentsUntilStart,
+  holdRouteEndUntilStopWork,
   markOutboxInFlight,
   markOutboxResult,
   peekOutboxBatch,
@@ -143,8 +145,13 @@ export class OutboxFlusher {
 
         const peeked = await peekOutboxBatch(db, SYNC_BATCH_MAX_ITEMS, now());
         if (peeked.length === 0) return result;
-        const rows = holdDependentsUntilStart(peeked, await routePlansAwaitingStart(db));
-        // Dependents are waiting for a ROUTE_START that is not due yet. Leave them PENDING.
+        const startReady = holdDependentsUntilStart(peeked, await routePlansAwaitingStart(db));
+        const rows = startReady.some((row) => row.event_type === "ROUTE_ENDED")
+          ? holdRouteEndUntilStopWork(startReady, await findOpenStopWork(db))
+          : startReady;
+        // A held End Route goes on the next pass, as soon as the stop work in this batch has settled.
+        const routeEndHeld = rows.length < startReady.length;
+        // Dependents are waiting for a ROUTE_START that is not due yet, or End Route is waiting on stop work. Leave them PENDING.
         if (rows.length === 0) return result;
 
         const uuids = rows.map((r) => r.client_uuid);
@@ -211,7 +218,7 @@ export class OutboxFlusher {
           result.rejected += healable.length;
         }
 
-        if (rows.length < SYNC_BATCH_MAX_ITEMS) return result;
+        if (rows.length < SYNC_BATCH_MAX_ITEMS && !routeEndHeld) return result;
       }
     } finally {
       if (this.controller === controller) this.controller = null;

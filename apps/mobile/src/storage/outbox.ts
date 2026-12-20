@@ -246,6 +246,84 @@ export function holdDependentsUntilStart(rows: readonly OutboxRow[], awaiting: R
   });
 }
 
+/** Rejections that can succeed on a later send (the route start lands first; a server fault clears). */
+const RETRYABLE_REJECTIONS: ReadonlySet<string> = new Set(["ROUTE_NOT_STARTED", "INTERNAL_ERROR"]);
+
+export const isRetryableRejection = (code: string | null): boolean => code !== null && RETRYABLE_REJECTIONS.has(code);
+
+/**
+ * Stop work the server must apply before End Route: once ROUTE_ENDED lands it auto-diverts every stop still open,
+ * so a visit or divert that arrives after it (or fails beside it in the same batch) is lost to EOD_AUTO_DIVERT.
+ */
+export const ROUTE_END_PREREQUISITES: readonly SyncEventType[] = ["AD_HOC_STOP_ADDED", "VISIT_SUBMISSION", "MR_DIVERTED"];
+
+/** `plans`: routes with stop work still to land. `anyRoute`: an unsent row whose route this phone can no longer tell. */
+export type OpenStopWork = { plans: ReadonlySet<string>; anyRoute: boolean };
+
+/** Route-plan target id → route plan id, from the local tracker and today's cached plan. */
+async function targetRouteIndex(db: SqlDatabase): Promise<Map<string, string>> {
+  const index = new Map<string, string>();
+  const scope = await loadRouteScope(db);
+  if (scope) for (const id of scope.targetIds) index.set(id, scope.routePlanId);
+  const trackers = await db.getAllAsync<{ state_json: string }>("SELECT state_json FROM tracker_state", []);
+  for (const row of trackers) {
+    const tracker = trackerEntityIds(row.state_json);
+    if (tracker) for (const id of tracker.ids) index.set(id, tracker.routePlanId);
+  }
+  return index;
+}
+
+/**
+ * Routes whose End Route must wait: stop work for them is PENDING (backoff included), IN_FLIGHT, or FAILED with a
+ * retryable code. A rejection that can never succeed (NOT_FOUND…) does not count, so it cannot hold End Route forever.
+ */
+export async function findOpenStopWork(db: SqlDatabase): Promise<OpenStopWork> {
+  const rows = await db.getAllAsync<{ payload_json: string; sync_status: OutboxStatus }>(
+    `SELECT payload_json, sync_status FROM local_outbox_queue
+     WHERE event_type IN (${placeholders(ROUTE_END_PREREQUISITES.length)})
+       AND (sync_status IN ('PENDING', 'IN_FLIGHT')
+            OR (sync_status = 'FAILED' AND last_error IN (${placeholders(RETRYABLE_REJECTIONS.size)})))`,
+    [...ROUTE_END_PREREQUISITES, ...RETRYABLE_REJECTIONS],
+  );
+  const plans = new Set<string>();
+  let anyRoute = false;
+  if (rows.length === 0) return { plans, anyRoute };
+  const routeOf = await targetRouteIndex(db);
+  for (const row of rows) {
+    const targetId = payloadTargetId(row.payload_json);
+    const planId = payloadRoutePlanId(row.payload_json) ?? (targetId ? routeOf.get(targetId) : undefined);
+    if (planId) plans.add(planId);
+    // An old FAILED row from a route that is gone stays visible in Sync Issues but never holds today's End Route.
+    else if (row.sync_status !== "FAILED") anyRoute = true;
+  }
+  return { plans, anyRoute };
+}
+
+/** Drops ROUTE_ENDED while its route still has open stop work. It stays PENDING and goes on a later pass, alone. */
+export function holdRouteEndUntilStopWork(rows: readonly OutboxRow[], open: OpenStopWork): OutboxRow[] {
+  if (open.plans.size === 0 && !open.anyRoute) return [...rows];
+  return rows.filter((row) => {
+    if (row.event_type !== "ROUTE_ENDED") return true;
+    if (open.anyRoute) return false;
+    const planId = payloadRoutePlanId(row.payload_json);
+    return planId === null || !open.plans.has(planId);
+  });
+}
+
+/** End Route: every PENDING row of the route (its own plan id or one of its targets) is due now, not after its backoff. */
+export async function releaseRouteBackoff(db: SqlDatabase, routePlanId: string, targetIds: ReadonlySet<string>): Promise<void> {
+  const rows = await db.getAllAsync<{ client_uuid: string; payload_json: string }>(
+    "SELECT client_uuid, payload_json FROM local_outbox_queue WHERE sync_status = 'PENDING' AND next_retry_at IS NOT NULL",
+    [],
+  );
+  const due = rows.filter((row) => {
+    if (payloadRoutePlanId(row.payload_json) === routePlanId) return true;
+    const targetId = payloadTargetId(row.payload_json);
+    return targetId !== null && targetIds.has(targetId);
+  });
+  await releaseOutboxBackoff(db, due.map((row) => row.client_uuid));
+}
+
 /** Network / transport failure: the batch never reached a verdict, so it goes back to PENDING untouched. */
 export async function releaseOutboxInFlight(db: SqlDatabase, clientUuids: readonly string[], error: string): Promise<void> {
   if (clientUuids.length === 0) return;

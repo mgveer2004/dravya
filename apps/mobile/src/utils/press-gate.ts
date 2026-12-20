@@ -42,8 +42,17 @@ export function createPressGate({ cooldownMs = SINGLE_PRESS_COOLDOWN_MS, now = D
   };
 }
 
+/** Screen pushes and back arrows: long enough to swallow a double tap, short enough that a deliberate next tap lands. */
+export const NAVIGATION_COOLDOWN_MS = 300;
+
 /**
  * One gate for every screen push (Directory cards, profile link rows, map popovers, `+ Add` items): a double tap, or two
  * different cards tapped in the same instant, can never stack two screens on the router.
  */
-export const navigationGate: PressGate = createPressGate();
+export const navigationGate: PressGate = createPressGate({ cooldownMs: NAVIGATION_COOLDOWN_MS });
+
+/**
+ * One gate for every back arrow / `Go Back`: a double tap pops one screen, never two. Separate from `navigationGate`, so
+ * Back right after a push (or a push right after Back) is never swallowed by the other direction's cooldown.
+ */
+export const backGate: PressGate = createPressGate({ cooldownMs: NAVIGATION_COOLDOWN_MS });

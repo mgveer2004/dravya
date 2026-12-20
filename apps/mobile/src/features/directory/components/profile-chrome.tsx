@@ -8,13 +8,13 @@ import { Button } from "../../../components/button";
 import { PressableScale } from "../../../components/pressable-scale";
 import { useSinglePress } from "../../../hooks/use-single-press";
 import { colors, fontScale, getScreenPadding, radii, shadows, spacing, touchTarget, typography } from "../../../theme/tokens";
-import { navigationGate } from "../../../utils/press-gate";
+import { backGate } from "../../../utils/press-gate";
 import type { StatusPillView } from "../profile-view";
 
 /** Back arrow that returns to wherever the profile was opened from (Directory, map, or another profile). */
 function useBack(): () => void {
   const router = useRouter();
-  return useSinglePress(() => (router.canGoBack() ? router.back() : router.replace("/(mr)/directory")), navigationGate);
+  return useSinglePress(() => (router.canGoBack() ? router.back() : router.replace("/(mr)/directory")), backGate);
 }
 
 function StatusPill({ pill }: { pill: StatusPillView }) {

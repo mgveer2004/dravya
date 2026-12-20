@@ -1,6 +1,6 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { useRouter } from "expo-router";
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { Banner } from "../../components/banner";
@@ -15,6 +15,7 @@ import { TrackerInputError } from "../../features/tracker/engine";
 import { useLocationGate } from "../../features/tracker/use-location-gate";
 import { useTodayRoutePlan } from "../../features/tracker/use-today-route-plan";
 import { useTrackerEvents, useTrackerView } from "../../features/tracker/use-tracker-snapshot";
+import { useAfterTransition } from "../../hooks/use-after-transition";
 import { buildEndRouteSummary, buildLiveRouteViewModel, deriveTrackerFeedback, headingToCopy } from "../../features/tracker/view-models";
 import { trackerRuntime } from "../../services/runtime";
 import { colors, spacing, typography } from "../../theme/tokens";
@@ -32,7 +33,9 @@ export default function LiveRoute() {
   const [topInset, setTopInset] = useState(0);
   const [sheetHeight, setSheetHeight] = useState(0);
   const locationBlocked = useLocationGate(state?.status === "TRACKING");
+  const mapReady = useAfterTransition();
   const vm = useMemo(() => (state ? buildLiveRouteViewModel(state, config, nowMonotonicMs, plan) : null), [state, config, nowMonotonicMs, plan]);
+  const summary = useMemo(() => (state ? buildEndRouteSummary(state) : null), [state]);
 
   // A new target (or sheet mode) starts collapsed so the map shows where to go.
   const sheetKey = vm ? `${vm.sheetMode}:${vm.activeStop?.stopId ?? ""}` : "";
@@ -62,18 +65,22 @@ export default function LiveRoute() {
     setOverlay(null);
     if (message) toast.show(message, "info");
   };
-  const go = async (stopId: string, label: string) => {
-    try {
-      await trackerRuntime.selectActiveStop(stopId);
-      setOverlay(null);
-      setSheetExpanded(false);
-      toast.show(headingToCopy(label), "info");
-    } catch (err) {
-      toast.show(err instanceof TrackerInputError ? err.message : "Couldn't switch stops. Try again.", "danger");
-    }
-  };
+  const go = useCallback(
+    async (stopId: string, label: string) => {
+      try {
+        await trackerRuntime.selectActiveStop(stopId);
+        setOverlay(null);
+        setSheetExpanded(false);
+        toast.show(headingToCopy(label), "info");
+      } catch (err) {
+        toast.show(err instanceof TrackerInputError ? err.message : "Couldn't switch stops. Try again.", "danger");
+      }
+    },
+    [toast],
+  );
+  const collapseSheet = useCallback(() => setSheetExpanded(false), []);
 
-  if (!hydrated || !state || !vm) {
+  if (!hydrated || !state || !vm || !summary) {
     return (
       <SafeAreaView style={styles.safe} edges={["top", "left", "right", "bottom"]}>
         <View style={styles.center}>
@@ -100,6 +107,7 @@ export default function LiveRoute() {
   return (
     <View style={styles.safe}>
       <LiveRouteMap
+        ready={mapReady}
         pins={vm.pins}
         focus={vm.focus}
         userFix={vm.userFix}
@@ -107,7 +115,7 @@ export default function LiveRoute() {
         topInset={topInset}
         bottomInset={sheetHeight}
         onGo={go}
-        onPinSelected={() => setSheetExpanded(false)}
+        onPinSelected={collapseSheet}
       />
 
       <View
@@ -132,7 +140,7 @@ export default function LiveRoute() {
 
       <ActiveStopSheet
         vm={vm}
-        summary={buildEndRouteSummary(state)}
+        summary={summary}
         expanded={sheetExpanded}
         onExpandedChange={setSheetExpanded}
         onCollapsedHeightChange={setSheetHeight}

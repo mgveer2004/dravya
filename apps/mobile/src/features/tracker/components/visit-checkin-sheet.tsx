@@ -1,4 +1,5 @@
 import type { ChemistAuditExecution, DoctorVisitExecution } from "@dravya/shared";
+import { memo } from "react";
 import { ChemistAuditForm } from "../../visits/components/ChemistAuditForm";
 import { DoctorVisitForm } from "../../visits/components/DoctorVisitForm";
 import type { VisitSheetChrome } from "../../visits/components/visit-form-ui";
@@ -27,7 +28,7 @@ type Props = {
  * Log Visit page of the Modal Hub. The doctor form and the chemist audit each own their draft, validation,
  * scroll body, sticky footer, and Sniper Ping. `row.entityId` is the route-plan target id the draft is saved under.
  */
-export function VisitCheckInSheet({
+export const VisitCheckInSheet = memo(function VisitCheckInSheet({
   row,
   routePlanId,
   subjectId,
@@ -83,4 +84,4 @@ export function VisitCheckInSheet({
       onDone={onDone}
     />
   );
-}
+});

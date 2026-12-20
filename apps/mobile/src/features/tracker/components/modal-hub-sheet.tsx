@@ -1,6 +1,6 @@
 import type { ChemistAuditExecution, DidNotMeetDetails, DoctorVisitExecution } from "@dravya/shared";
 import Ionicons from "@expo/vector-icons/Ionicons";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   KeyboardAvoidingView,
   Modal,
@@ -33,7 +33,7 @@ import {
 } from "../view-models";
 import { DidNotMeetSheet } from "./did-not-meet-sheet";
 import { FormalDivertForm } from "./formal-divert-sheet";
-import { HubEntityRow } from "./hub-entity-row";
+import { HubEntityList } from "./hub-entity-list";
 import { VisitCheckInSheet } from "./visit-checkin-sheet";
 
 type Page = { kind: "LIST" } | { kind: "VISIT"; row: HubRow } | { kind: "DID_NOT_MEET"; row: HubRow } | { kind: "DIVERT" };
@@ -80,7 +80,8 @@ function entityVisitContext(state: TrackerState, entityId: string) {
 /**
  * Check-in hub for the arrived stop. Visit, Did Not Meet and Divert Remaining open as pages inside this one sheet
  * with a single unified top header bar and slim emerald progress indicator. Mounted only while open, so its 1-second
- * doorstep clock stops on close.
+ * doorstep clock stops on close. That clock re-renders nothing by itself: the visible countdown ticks inside
+ * HubEntityList, and the sheet re-renders only when the tracker publishes a real change.
  */
 export function ModalHubSheet({ state, config, nowMonotonicMs, plan, onClose, onStopFinished }: Props) {
   useModalHubClockTick(true);
@@ -94,7 +95,7 @@ export function ModalHubSheet({ state, config, nowMonotonicMs, plan, onClose, on
   const [openedStopId] = useState(state.activeStopId);
   const finishedListener = useRef(onStopFinished);
   const reported = useRef(false);
-  const hub = buildModalHubViewModel(state, config, nowMonotonicMs, plan);
+  const hub = useMemo(() => buildModalHubViewModel(state, config, nowMonotonicMs, plan), [state, config, nowMonotonicMs, plan]);
   const stopFinished = state.status !== "TRACKING" || state.activeStopId !== openedStopId;
 
   useEffect(() => {
@@ -108,10 +109,12 @@ export function ModalHubSheet({ state, config, nowMonotonicMs, plan, onClose, on
     finishedListener.current(openedStopId ? buildStopAdvanceMessage(state, openedStopId, plan) : null);
   }, [page.kind, stopFinished, state, openedStopId, plan]);
 
-  const toList = () => {
+  const toList = useCallback(() => {
     setVisitChrome(EMPTY_CHROME);
     setPage({ kind: "LIST" });
-  };
+  }, []);
+  const openVisit = useCallback((row: HubRow) => setPage({ kind: "VISIT", row }), []);
+  const openDidNotMeet = useCallback((row: HubRow) => setPage({ kind: "DID_NOT_MEET", row }), []);
 
   const handleHeaderBack = useSinglePress(() => {
     if (busy) return;
@@ -157,13 +160,20 @@ export function ModalHubSheet({ state, config, nowMonotonicMs, plan, onClose, on
   const expanded = page.kind === "VISIT" || page.kind === "DID_NOT_MEET";
   const showBack = page.kind !== "LIST";
 
-  const visit = page.kind === "VISIT" || page.kind === "DID_NOT_MEET" ? entityVisitContext(state, page.row.entityId) : null;
-  const commitDoctor = (entityId: string, run: PassedSniperRun, doctorVisitExecution: DoctorVisitExecution) =>
-    commitVisitResolution(trackerRuntime, expoDeviceClock, { entityId, outcome: run.evaluation.mode, run, doctorVisitExecution });
-  const commitChemist = (entityId: string, run: PassedSniperRun, chemistAuditExecution: ChemistAuditExecution) =>
-    commitVisitResolution(trackerRuntime, expoDeviceClock, { entityId, outcome: run.evaluation.mode, run, chemistAuditExecution });
-  const commitDidNotMeet = (entityId: string, run: PassedSniperRun, didNotMeetDetails: DidNotMeetDetails) =>
-    commitVisitResolution(trackerRuntime, expoDeviceClock, { entityId, outcome: "DID_NOT_MEET", run, didNotMeetDetails });
+  const visitEntityId = page.kind === "VISIT" || page.kind === "DID_NOT_MEET" ? page.row.entityId : null;
+  const visit = useMemo(() => (visitEntityId ? entityVisitContext(state, visitEntityId) : null), [state, visitEntityId]);
+  const commit = useMemo(() => {
+    if (!visitEntityId) return null;
+    const entityId = visitEntityId;
+    return {
+      doctor: (run: PassedSniperRun, doctorVisitExecution: DoctorVisitExecution) =>
+        commitVisitResolution(trackerRuntime, expoDeviceClock, { entityId, outcome: run.evaluation.mode, run, doctorVisitExecution }),
+      chemist: (run: PassedSniperRun, chemistAuditExecution: ChemistAuditExecution) =>
+        commitVisitResolution(trackerRuntime, expoDeviceClock, { entityId, outcome: run.evaluation.mode, run, chemistAuditExecution }),
+      didNotMeet: (run: PassedSniperRun, didNotMeetDetails: DidNotMeetDetails) =>
+        commitVisitResolution(trackerRuntime, expoDeviceClock, { entityId, outcome: "DID_NOT_MEET", run, didNotMeetDetails }),
+    };
+  }, [visitEntityId]);
 
   return (
     <Modal visible transparent animationType="fade" onRequestClose={handleHardwareBack} statusBarTranslucent>
@@ -216,7 +226,7 @@ export function ModalHubSheet({ state, config, nowMonotonicMs, plan, onClose, on
             )}
           </View>
 
-          {page.kind === "VISIT" && visit ? (
+          {page.kind === "VISIT" && visit && commit ? (
             <VisitCheckInSheet
               row={page.row}
               routePlanId={state.routePlanId}
@@ -226,18 +236,18 @@ export function ModalHubSheet({ state, config, nowMonotonicMs, plan, onClose, on
               jointVisit={plan?.is_joint_visit_day === true}
               isLinkedChemist={visit.isLinkedChemist}
               stopDoctors={visit.stopDoctors}
-              onCommitDoctor={(run, payload) => commitDoctor(page.row.entityId, run, payload)}
-              onCommitChemist={(run, payload) => commitChemist(page.row.entityId, run, payload)}
+              onCommitDoctor={commit.doctor}
+              onCommitChemist={commit.chemist}
               onBusyChange={setBusy}
               onChromeChange={setVisitChrome}
               onDone={toList}
             />
           ) : null}
 
-          {page.kind === "DID_NOT_MEET" ? (
+          {page.kind === "DID_NOT_MEET" && commit ? (
             <DidNotMeetSheet
               row={page.row}
-              onCommit={(run, details) => commitDidNotMeet(page.row.entityId, run, details)}
+              onCommit={commit.didNotMeet}
               onBusyChange={setBusy}
               onDone={toList}
             />
@@ -251,14 +261,7 @@ export function ModalHubSheet({ state, config, nowMonotonicMs, plan, onClose, on
                 keyboardShouldPersistTaps="handled"
                 showsVerticalScrollIndicator={false}
               >
-                {hub.rows.map((row) => (
-                  <HubEntityRow
-                    key={row.entityId}
-                    row={row}
-                    onLogVisit={(selected) => setPage({ kind: "VISIT", row: selected })}
-                    onDidNotMeet={(selected) => setPage({ kind: "DID_NOT_MEET", row: selected })}
-                  />
-                ))}
+                <HubEntityList state={state} config={config} plan={plan} onLogVisit={openVisit} onDidNotMeet={openDidNotMeet} />
               </ScrollView>
               {hub.hasUnresolvedEntities ? (
                 <StickyFooter>

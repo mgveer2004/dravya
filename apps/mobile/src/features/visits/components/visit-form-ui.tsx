@@ -1,6 +1,6 @@
 import { PRIVATE_NOTE_MAX_LENGTH } from "@dravya/shared";
 import Ionicons from "@expo/vector-icons/Ionicons";
-import type { ReactNode } from "react";
+import { memo, useCallback, type ReactNode } from "react";
 import { Pressable, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { TextField } from "../../../components/text-field";
@@ -135,7 +135,7 @@ export function TrustHeader({
 
 type ChipLayout = "wrap" | "row" | "grid2";
 
-export function ChoiceChips<T extends string>({
+function ChoiceChipsView<T extends string>({
   label,
   options,
   value,
@@ -177,9 +177,8 @@ export function ChoiceChips<T extends string>({
         <Text
           style={[styles.chipText, isRow && styles.chipTextCompact, selected && styles.chipTextOn]}
           maxFontSizeMultiplier={fontScale.header}
-          numberOfLines={isRow ? 1 : undefined}
-          adjustsFontSizeToFit={isRow}
-          minimumFontScale={isRow ? 0.82 : undefined}
+          numberOfLines={isRow ? 2 : undefined}
+          ellipsizeMode="tail"
         >
           {option.label}
         </Text>
@@ -232,11 +231,13 @@ export function ChoiceChips<T extends string>({
   );
 }
 
+export const ChoiceChips = memo(ChoiceChipsView) as typeof ChoiceChipsView;
+
 /**
  * Grouped radio list for Evidence Ladder 0–4: crisp number pill badge (`0`..`4`) on the left,
  * description cleanly aligned on the right, subtle emerald highlight on the active row.
  */
-export function EvidenceLadderList({
+export const EvidenceLadderList = memo(function EvidenceLadderList({
   label,
   options,
   value,
@@ -292,9 +293,9 @@ export function EvidenceLadderList({
       {error ? <FieldError message={error} /> : null}
     </View>
   );
-}
+});
 
-export function MultiChips({
+export const MultiChips = memo(function MultiChips({
   label,
   options,
   values,
@@ -338,9 +339,14 @@ export function MultiChips({
       {error ? <FieldError message={error} /> : null}
     </View>
   );
-}
+});
 
-export function YesNo({
+const YES_NO_OPTIONS: readonly { value: "NO" | "YES"; label: string }[] = [
+  { value: "NO", label: "No" },
+  { value: "YES", label: "Yes" },
+];
+
+export const YesNo = memo(function YesNo({
   label,
   value,
   onChange,
@@ -351,22 +357,14 @@ export function YesNo({
   onChange: (value: "NO" | "YES") => void;
   error?: string | null;
 }) {
-  return (
-    <ChoiceChips
-      label={label}
-      layout="grid2"
-      options={[
-        { value: "NO", label: "No" },
-        { value: "YES", label: "Yes" },
-      ]}
-      value={value}
-      onChange={(next) => {
-        if (next) onChange(next);
-      }}
-      error={error}
-    />
+  const pick = useCallback(
+    (next: "NO" | "YES" | null) => {
+      if (next) onChange(next);
+    },
+    [onChange],
   );
-}
+  return <ChoiceChips label={label} layout="grid2" options={YES_NO_OPTIONS} value={value} onChange={pick} error={error} />;
+});
 
 export function PrivateNoteField({ value, onChange, error }: { value: string; onChange: (value: string) => void; error?: string | null }) {
   return (

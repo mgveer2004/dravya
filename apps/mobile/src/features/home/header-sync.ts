@@ -1,4 +1,5 @@
 import type { FlushStopReason } from "../../sync/outbox-flusher";
+import { isRetryableFailure } from "../sync/sync-issues-model";
 
 export type HeaderSyncInput = {
   /** Every unsent outbox row (business records + GPS telemetry). */
@@ -82,11 +83,15 @@ export function resolveHeaderSync(input: HeaderSyncInput): HeaderSyncState {
     };
   }
   if (failed > 0) {
-    const named = input.failedCode ? ` (${input.failedCode})` : "";
+    const code = input.failedCode ?? null;
+    const named = code ? ` (${code})` : "";
+    const records = plural(failed, "record", "records");
     return {
       label: failed === 1 ? "Sync failed" : `Sync failed · ${failed}`,
       tone: "warning",
-      detail: `${plural(failed, "record", "records")} could not be sent${named}. Tap Refresh Now to retry.`,
+      detail: isRetryableFailure(code)
+        ? `${records} could not be sent${named}. Tap Refresh Now to retry.`
+        : `${records} rejected by the server${named}. Open Sync Status to inspect, or tap Refresh Now to update today's route.`,
       ...counts,
     };
   }

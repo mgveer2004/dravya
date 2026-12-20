@@ -1,6 +1,6 @@
 import { SAMPLE_UNITS_MAX, type ProductCatalogItem } from "@dravya/shared";
 import Ionicons from "@expo/vector-icons/Ionicons";
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { Button } from "../../../components/button";
 import { colors, radii, spacing, tabularNums, typography } from "../../../theme/tokens";
@@ -8,7 +8,7 @@ import type { SampleDraft } from "../doctor-form-model";
 import { ProductPickerModal } from "./ProductPickerModal";
 import { FieldError, VISIT_CARD_BORDER, VISIT_MUTED_SLATE, VISIT_SELECTED_BG } from "./visit-form-ui";
 
-export function SampleRows({
+export const SampleRows = memo(function SampleRows({
   products,
   rows,
   onChange,
@@ -102,7 +102,7 @@ export function SampleRows({
       {error ? <FieldError message={error} /> : null}
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   box: { gap: spacing.xs },

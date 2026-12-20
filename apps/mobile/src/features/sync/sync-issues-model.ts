@@ -1,4 +1,5 @@
 import { SYNC_ERROR_CODES } from "@dravya/shared";
+import { isRetryableRejection } from "../../storage/outbox";
 import type { OutboxInspection, OutboxInspectRow } from "../../storage/outbox-inspect";
 import { formatIstDateTime, formatIstTime } from "../../utils/ist-date";
 import { describeCreateErrorCode } from "../directory/submit-errors";
@@ -52,10 +53,8 @@ export const QUEUED_HEADLINE = "Saved on this phone — waiting to upload";
 /** Never itemized: automatic records the MR did not create by hand. */
 const BACKGROUND_EVENTS: ReadonlySet<string> = new Set(["DLP_INCIDENT", "YELLOW_ALERT", "LEFT_WITHOUT_SUBMIT"]);
 
-/** Rejections that can succeed on a later send (the route start lands first; a server fault clears). */
-const RETRYABLE_FAILURES: ReadonlySet<string> = new Set(["ROUTE_NOT_STARTED", "INTERNAL_ERROR"]);
-
-export const isRetryableFailure = (code: string | null): boolean => code !== null && RETRYABLE_FAILURES.has(code);
+/** Rejections that can succeed on a later send; the same rule holds End Route behind stop work in the flusher. */
+export const isRetryableFailure = isRetryableRejection;
 
 const EVENT_LABEL: Record<string, string> = {
   ROUTE_START: "Start Route",

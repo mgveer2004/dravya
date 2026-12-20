@@ -6,7 +6,7 @@ import { AmbientScreenBackdrop } from "../../components/ambient-screen-backdrop"
 import { PressableScale } from "../../components/pressable-scale";
 import { useSinglePress } from "../../hooks/use-single-press";
 import { colors, fontScale, getScreenPadding, radii, shadows, spacing, touchTarget, typography } from "../../theme/tokens";
-import { navigationGate } from "../../utils/press-gate";
+import { backGate } from "../../utils/press-gate";
 import { highlightTone, usageSteps, type CatalogView, type HighlightTone } from "./catalog";
 import { PackVisual } from "./product-visual";
 import { useProductCatalog } from "./use-product-catalog";
@@ -25,7 +25,7 @@ export function ProductDetailScreen({ id }: { id: string }) {
   const back = useSinglePress(() => {
     if (router.canGoBack()) router.back();
     else router.replace("/(mr)/(tabs)/products" as Href);
-  }, navigationGate);
+  }, backGate);
 
   return (
     <AmbientScreenBackdrop>

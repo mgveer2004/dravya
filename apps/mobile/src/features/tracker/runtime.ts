@@ -1,7 +1,7 @@
 import { isPastIstRouteDate, type DevicePlatform } from "@dravya/shared";
 import type { RoutePlan } from "../../api/read-models";
 import { loadMorningPrefetch } from "../../storage/home-cache";
-import type { NewOutboxItem, OutboxClock } from "../../storage/outbox";
+import { releaseRouteBackoff, type NewOutboxItem, type OutboxClock } from "../../storage/outbox";
 import type { SqlDatabase } from "../../storage/sql";
 import { clearTrackerState, commitTrackerStep, loadTrackerConfig, loadTrackerState, type TrackerCommitEffect } from "../../storage/tracker-state";
 import { ensureRouteStartQueued } from "../../sync/route-start-recovery";
@@ -107,6 +107,15 @@ const chain = (first: TrackerStep, second: TrackerStep): TrackerStep => ({
   nextState: second.nextState,
   events: [...first.events, ...second.events],
 });
+
+const withoutClock = (state: TrackerState): string => JSON.stringify({ ...state, clock: null });
+
+/** True when a step changed more than the clock's own bookkeeping (elapsed time and its last readings). */
+const changedBeyondClock = (before: TrackerState, after: TrackerState): boolean =>
+  before !== after && withoutClock(before) !== withoutClock(after);
+
+const routeTargetIds = (state: TrackerState): Set<string> =>
+  new Set(state.stops.flatMap((stop) => stop.entities.map((entity) => entity.entityId)));
 
 async function settle<T>(work: () => Promise<T>, fallback: T): Promise<T> {
   try {
@@ -314,10 +323,13 @@ export class TrackerRuntime {
         this.publish(ctx?.state ?? null, ctx?.config ?? this.snapshot.config, []);
         return { outcome: "ALREADY_ENDED" };
       }
-      const step = engine.endRoute(ctx.state, this.deps.clock.now().timestampMs, eodNote);
+      const ended = ctx.state;
+      const step = engine.endRoute(ended, this.deps.clock.now().timestampMs, eodNote);
       await this.commit(ctx, step);
       await this.stopHardware();
       this.publish(ctx.state, ctx.config, this.snapshot.lastEvents);
+      // A visit backing off after a failed send must reach the server before ROUTE_ENDED auto-diverts its stop.
+      await settle(() => releaseRouteBackoff(ctx.db, ended.routePlanId, routeTargetIds(ended)), undefined);
       await this.flushIfOnline();
       return { outcome: "ENDED" };
     });
@@ -345,11 +357,18 @@ export class TrackerRuntime {
     });
   }
 
-  /** Time passing with no fix (dead indoor GPS, UI countdown): only the dwell / yellow / red clocks move. */
+  /**
+   * Time passing with no fix (dead indoor GPS, the Modal Hub's 1-second tick): only the dwell / yellow / red clocks
+   * move. A tick where nothing came due writes nothing and publishes nothing; the next step re-derives the elapsed time
+   * from the last committed clock reading.
+   */
   handleClockTick(): Promise<void> {
     return this.enqueue(async () => {
       const ctx = await this.openRoute();
-      if (ctx) await this.commit(ctx, engine.processClockTick(ctx.state, this.deps.clock.now(), ctx.config));
+      if (!ctx) return;
+      const step = engine.processClockTick(ctx.state, this.deps.clock.now(), ctx.config);
+      if (step.events.length === 0 && !changedBeyondClock(ctx.state, step.nextState)) return;
+      await this.commit(ctx, step);
     });
   }
 
