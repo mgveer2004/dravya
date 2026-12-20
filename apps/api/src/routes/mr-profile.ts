@@ -1,8 +1,10 @@
 import {
+  MAX_MR_TARGET_EDITS,
   MrProfileParamsSchema,
   MrProfileQuerySchema,
   type MrProfileArea,
   type MrProfileResponse,
+  type MrProfileTarget,
   type Role,
   type UserStatus,
 } from "@dravya/shared";
@@ -75,6 +77,40 @@ const JOINT_VISITS_SQL = `
   JOIN public.route_plans AS p ON p.id = j.route_plan_id
   WHERE j.mr_user_id = $1 AND j.status = 'JOINT_VISIT' AND p.plan_date BETWEEN $2::date AND $3::date`;
 
+/** The setter is always on the MR's management chain, so users RLS (related ids) shows their name. */
+const TARGET_SQL = `
+  SELECT t.month_year, t.pob_target::float8 AS pob_target, t.doctor_call_target, t.chemist_call_target, t.edit_count,
+         u.full_name AS set_by_name, t.updated_at
+  FROM public.mr_monthly_targets AS t
+  LEFT JOIN public.users AS u ON u.id = t.set_by_user_id
+  WHERE t.mr_user_id = $1 AND t.month_year = $2`;
+
+type TargetRow = {
+  month_year: string;
+  pob_target: number | string;
+  doctor_call_target: number;
+  chemist_call_target: number;
+  edit_count: number;
+  set_by_name: string | null;
+  updated_at: Date | string;
+};
+
+function targetOf(row: TargetRow | undefined): MrProfileTarget | null {
+  if (!row) return null;
+  const editCount = Number(row.edit_count);
+  return {
+    month_year: row.month_year,
+    pob_target: Math.round(Number(row.pob_target) * 100) / 100,
+    doctor_call_target: Number(row.doctor_call_target),
+    chemist_call_target: Number(row.chemist_call_target),
+    edit_count: editCount,
+    max_edits: MAX_MR_TARGET_EDITS,
+    edits_remaining: Math.max(0, MAX_MR_TARGET_EDITS - editCount),
+    set_by_name: row.set_by_name?.trim() ?? "",
+    updated_at: isoOf(row.updated_at),
+  };
+}
+
 /** Both bounds omitted: the current IST month, the 1st through today. The schema refuses only one bound. */
 function resolveProfileRange(query: { from?: string | undefined; to?: string | undefined }): { from: string; to: string } {
   if (query.from !== undefined && query.to !== undefined) return { from: query.from, to: query.to };
@@ -119,6 +155,11 @@ export function mrProfileRoutes(deps: MrProfileDeps): RouteSpec[] {
       const joint = JOINT_VISIT_SILO.includes(role)
         ? ((await client.query<{ n: number }>(JOINT_VISITS_SQL, [mrId, period.from, period.to])).rows[0]?.n ?? 0)
         : null;
+      const targetMonth = period.from.slice(0, 7);
+      const target =
+        targetMonth === period.to.slice(0, 7)
+          ? targetOf((await client.query<TargetRow>(TARGET_SQL, [mrId, targetMonth])).rows[0])
+          : null;
 
       const m = monthly[0];
       const doctorsMet = Number(m?.doctors_met ?? 0);
@@ -146,6 +187,7 @@ export function mrProfileRoutes(deps: MrProfileDeps): RouteSpec[] {
           pob_orders_count: Number(m?.pob_orders_count ?? 0),
           joint_visits_count: joint === null ? null : Number(joint),
         },
+        target,
       };
     });
     res.set("Cache-Control", "no-store");

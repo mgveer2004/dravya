@@ -879,7 +879,7 @@ async function main(): Promise<void> {
     const asmProbe = await probe("SET LOCAL ROLE app_request; SELECT asm_verified_status FROM public.doctor_visit_logs LIMIT 1");
     record("live probe: app_request SELECT doctor_visit_logs.asm_verified_status is denied", asmProbe !== null, asmProbe ?? "allowed");
 
-    // 6g. MR monthly targets (migration 0021).
+    // 6g. MR monthly targets (migrations 0021, 0027).
     const [targetShape] = await rows<{
       forced: boolean;
       policies: number;
@@ -888,6 +888,9 @@ async function main(): Promise<void> {
       request_select: boolean;
       no_delete: boolean;
       key_locked: boolean;
+      edit_count_update: boolean;
+      edit_count_no_insert: boolean;
+      edit_count_capped: boolean;
       closed: boolean;
     }>(`
       SELECT (SELECT c.relrowsecurity AND c.relforcerowsecurity FROM pg_class AS c
@@ -904,11 +907,16 @@ async function main(): Promise<void> {
              has_table_privilege('app_request', 'public.mr_monthly_targets', 'SELECT') AS request_select,
              NOT has_table_privilege('app_request', 'public.mr_monthly_targets', 'DELETE') AS no_delete,
              NOT has_column_privilege('app_request', 'public.mr_monthly_targets', 'mr_user_id', 'UPDATE') AS key_locked,
+             has_column_privilege('app_request', 'public.mr_monthly_targets', 'edit_count', 'UPDATE') AS edit_count_update,
+             NOT has_column_privilege('app_request', 'public.mr_monthly_targets', 'edit_count', 'INSERT') AS edit_count_no_insert,
+             EXISTS (SELECT 1 FROM pg_constraint
+                     WHERE conrelid = 'public.mr_monthly_targets'::regclass
+                       AND conname = 'mr_monthly_targets_edit_count_check' AND contype = 'c') AS edit_count_capped,
              NOT (has_table_privilege('app_reporting', 'public.mr_monthly_targets', 'SELECT')
                   OR has_table_privilege('app_import_matcher', 'public.mr_monthly_targets', 'SELECT')
                   OR has_table_privilege('app_admin', 'public.mr_monthly_targets', 'SELECT')) AS closed`);
     record(
-      "mr monthly targets: FORCE RLS; an MR reads only their own row; managers write subtree MRs; the key is not updatable; no other grantee",
+      "mr monthly targets: FORCE RLS; an MR reads only their own row; managers write subtree MRs; the key is not updatable; edit_count is UPDATE-only (0..3); no other grantee",
       !!targetShape &&
         targetShape.forced &&
         targetShape.policies === 4 &&
@@ -917,6 +925,9 @@ async function main(): Promise<void> {
         targetShape.request_select &&
         targetShape.no_delete &&
         targetShape.key_locked &&
+        targetShape.edit_count_update &&
+        targetShape.edit_count_no_insert &&
+        targetShape.edit_count_capped &&
         targetShape.closed,
       targetShape,
     );

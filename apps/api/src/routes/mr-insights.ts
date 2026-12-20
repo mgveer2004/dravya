@@ -8,6 +8,7 @@ import {
   UpsertMrMonthlyTargetResponseSchema,
   buildPerformanceComparison,
   isPerformanceMonthAllowed,
+  MAX_MR_TARGET_EDITS,
   shiftMonthYear,
   type MrPerformanceComparison,
   type Role,
@@ -52,6 +53,8 @@ type TargetRow = {
   chemist_call_target: unknown;
   set_by_name: string;
 };
+
+type SavedTargetRow = TargetRow & { mr_user_id: string; edit_count: unknown };
 
 type PlannerRow = {
   plan_date: string;
@@ -295,31 +298,58 @@ WHERE p.mr_user_id = $1::uuid
 ORDER BY p.plan_date ASC, p.id ASC
 `;
 
-const UPSERT_TARGET_SQL = `
-INSERT INTO public.mr_monthly_targets (
-  mr_user_id, month_year, pob_target, doctor_call_target, chemist_call_target, set_by_user_id
-)
-SELECT $1::uuid, $2::text, $3::numeric, $4::int, $5::int, $6::uuid
-WHERE EXISTS (
-  SELECT 1 FROM public.users AS u
-  WHERE u.id = $1::uuid
-    AND u.role = 'MR'
-    AND u.status = 'ACTIVE'
-    AND u.id IN (SELECT app.my_subtree_user_ids())
-)
-ON CONFLICT ON CONSTRAINT mr_monthly_targets_mr_month_key DO UPDATE
-SET pob_target = EXCLUDED.pob_target,
-    doctor_call_target = EXCLUDED.doctor_call_target,
-    chemist_call_target = EXCLUDED.chemist_call_target,
-    set_by_user_id = EXCLUDED.set_by_user_id,
-    updated_at = now()
+const TARGET_MR_ELIGIBLE_SQL = `
+SELECT 1 FROM public.users AS u
+WHERE u.id = $1::uuid
+  AND u.role = 'MR'
+  AND u.status = 'ACTIVE'
+  AND u.id IN (SELECT app.my_subtree_user_ids())
+`;
+
+const SAVED_TARGET_COLUMNS = `
 RETURNING mr_user_id,
           month_year,
           pob_target::float8 AS pob_target,
           doctor_call_target,
           chemist_call_target,
+          edit_count,
           (SELECT u.full_name FROM public.users AS u WHERE u.id = mr_monthly_targets.set_by_user_id) AS set_by_name
 `;
+
+/** edit_count is never inserted (no INSERT grant): a new row always starts at 0. A concurrent insert makes this a no-op. */
+const INSERT_TARGET_SQL = `
+INSERT INTO public.mr_monthly_targets (
+  mr_user_id, month_year, pob_target, doctor_call_target, chemist_call_target, set_by_user_id
+)
+VALUES ($1::uuid, $2::text, $3::numeric, $4::int, $5::int, $6::uuid)
+ON CONFLICT ON CONSTRAINT mr_monthly_targets_mr_month_key DO NOTHING
+${SAVED_TARGET_COLUMNS}`;
+
+const LOCK_TARGET_SQL = `
+SELECT t.mr_user_id,
+       t.month_year,
+       t.pob_target::float8 AS pob_target,
+       t.doctor_call_target,
+       t.chemist_call_target,
+       t.edit_count,
+       u.full_name AS set_by_name
+FROM public.mr_monthly_targets AS t
+JOIN public.users AS u ON u.id = t.set_by_user_id
+WHERE t.mr_user_id = $1::uuid AND t.month_year = $2
+FOR UPDATE OF t
+`;
+
+/** The edit_count guard holds even without the row lock, so concurrent edits can never pass the cap. */
+const EDIT_TARGET_SQL = `
+UPDATE public.mr_monthly_targets
+SET pob_target = $3::numeric,
+    doctor_call_target = $4::int,
+    chemist_call_target = $5::int,
+    set_by_user_id = $6::uuid,
+    updated_at = now(),
+    edit_count = edit_count + 1
+WHERE mr_user_id = $1::uuid AND month_year = $2 AND edit_count < $7::int
+${SAVED_TARGET_COLUMNS}`;
 
 function monthBounds(monthYear: string): { from: string; to: string } {
   const year = Number(monthYear.slice(0, 4));
@@ -364,6 +394,18 @@ async function performanceRow(client: DbClient, userId: string, from: string, to
   const row = metrics.rows[0];
   if (!row) throw new Error("performance metrics returned no row");
   return row;
+}
+
+function savedTargetDto(row: SavedTargetRow) {
+  return {
+    mrUserId: row.mr_user_id,
+    monthYear: row.month_year,
+    pobTarget: asMoney(row.pob_target, "pobTarget"),
+    doctorCallTarget: asInt(row.doctor_call_target, "doctorCallTarget"),
+    chemistCallTarget: asInt(row.chemist_call_target, "chemistCallTarget"),
+    setByName: row.set_by_name.trim(),
+    editCount: asInt(row.edit_count, "editCount"),
+  };
 }
 
 function performanceSnapshot(row: PerformanceRow): { totalPob: number; doctorsMet: number; chemistsMet: number } {
@@ -510,30 +552,62 @@ export function mrInsightRoutes(deps: MrInsightDeps): RouteSpec[] {
   const upsertTarget: RequestHandler = async (req, res) => {
     const { userId, role } = authOf(req);
     const body = parseInput(UpsertMrMonthlyTargetRequestSchema, req.body);
+    const currentMonth = istToday().slice(0, 7);
+    const nextMonth = shiftMonthYear(currentMonth, 1);
+    if (body.monthYear !== currentMonth && body.monthYear !== nextMonth) {
+      throw new HttpError(400, "TARGET_MONTH_NOT_EDITABLE", {
+        message: "Targets can only be set or edited for the current or next month.",
+        editable_months: [currentMonth, nextMonth],
+      });
+    }
     const pobTarget = Math.round(body.pobTarget * 100) / 100;
 
     try {
       const saved = await sessions.withSession(userId, role, async (client) => {
-        const { rows } = await client.query<TargetRow & { mr_user_id: string }>(UPSERT_TARGET_SQL, [
+        const eligible = await client.query(TARGET_MR_ELIGIBLE_SQL, [body.mrUserId]);
+        if (eligible.rows.length === 0) throw new HttpError(403, "FORBIDDEN");
+
+        const inserted = await client.query<SavedTargetRow>(INSERT_TARGET_SQL, [
           body.mrUserId,
           body.monthYear,
           pobTarget,
-          body.doctorCallTarget,
-          body.chemistCallTarget,
+          body.doctorCallTarget ?? 0,
+          body.chemistCallTarget ?? 0,
           userId,
         ]);
-        const row = rows[0];
-        if (!row) throw new HttpError(403, "FORBIDDEN");
-        return {
-          target: {
-            mrUserId: row.mr_user_id,
-            monthYear: row.month_year,
-            pobTarget: asMoney(row.pob_target, "pobTarget"),
-            doctorCallTarget: asInt(row.doctor_call_target, "doctorCallTarget"),
-            chemistCallTarget: asInt(row.chemist_call_target, "chemistCallTarget"),
-            setByName: row.set_by_name.trim(),
-          },
+        if (inserted.rows[0]) return { target: savedTargetDto(inserted.rows[0]) };
+
+        const { rows: locked } = await client.query<SavedTargetRow>(LOCK_TARGET_SQL, [body.mrUserId, body.monthYear]);
+        const existing = locked[0];
+        if (!existing) throw new HttpError(403, "FORBIDDEN");
+        const current = savedTargetDto(existing);
+        const next = {
+          pobTarget,
+          doctorCallTarget: body.doctorCallTarget ?? current.doctorCallTarget,
+          chemistCallTarget: body.chemistCallTarget ?? current.chemistCallTarget,
         };
+        const unchanged =
+          Math.round(next.pobTarget * 100) === Math.round(current.pobTarget * 100) &&
+          next.doctorCallTarget === current.doctorCallTarget &&
+          next.chemistCallTarget === current.chemistCallTarget;
+        if (unchanged) return { target: current };
+
+        const { rows: edited } = await client.query<SavedTargetRow>(EDIT_TARGET_SQL, [
+          body.mrUserId,
+          body.monthYear,
+          next.pobTarget,
+          next.doctorCallTarget,
+          next.chemistCallTarget,
+          userId,
+          MAX_MR_TARGET_EDITS,
+        ]);
+        if (!edited[0]) {
+          throw new HttpError(409, "TARGET_EDIT_LIMIT_REACHED", {
+            message: `Monthly target can only be edited up to ${MAX_MR_TARGET_EDITS} times.`,
+            max_edits: MAX_MR_TARGET_EDITS,
+          });
+        }
+        return { target: savedTargetDto(edited[0]) };
       });
       res.status(200).json(requireContract(UpsertMrMonthlyTargetResponseSchema.safeParse(saved), "target"));
     } catch (err) {

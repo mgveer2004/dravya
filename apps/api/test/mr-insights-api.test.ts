@@ -189,6 +189,7 @@ describe("MR planner and performance (HTTP + PGlite)", () => {
     assert.equal(saved.target.doctorCallTarget, 80);
     assert.equal(saved.target.chemistCallTarget, 40);
     assert.equal(saved.target.setByName, "ASM1");
+    assert.equal(saved.target.editCount, 0);
 
     h.fails(
       await h.call("ASM1", "PUT", "/api/asm/targets", {
@@ -214,12 +215,15 @@ describe("MR planner and performance (HTTP + PGlite)", () => {
     );
     assert.equal(updated.target.pobTarget, 125000.5);
     assert.equal(updated.target.setByName, "ASM1");
+    assert.equal(updated.target.editCount, 1);
 
     const after = h.ok(await h.call("MR1", "GET", `/api/me/performance?period=month&month=${month}`));
+    assert.equal(MrPerformanceResponseSchema.safeParse(after).success, true);
     assert.equal(after.target.pobTarget, 125000.5);
     assert.equal(after.target.doctorCallTarget, 90);
     assert.equal(after.target.chemistCallTarget, 45);
     assert.equal(after.target.setByName, "ASM1");
+    assert.equal("editCount" in after.target, false, "MR payload stays parseable by installed apps with a strict target schema");
     assert.equal(after.metrics.doctorsMet, 2);
     assert.equal(after.metrics.totalPob, 8000);
     assert.equal(after.metrics.samplesDistributed, 10);
@@ -228,6 +232,126 @@ describe("MR planner and performance (HTTP + PGlite)", () => {
     const [rows] = await h.owner<{ n: number }>("SELECT count(*)::int AS n FROM public.mr_monthly_targets WHERE mr_user_id = $1", [h.uid("MR1")]);
     assert.equal(rows!.n, 1);
     h.fails(await h.call("ASM1", "GET", `/api/me/performance?period=month&month=${month}`), 403, "FORBIDDEN");
+  });
+
+  it("targets: POB-only create / edit, free no-op saves, a shared 3-edit cap, and only the current or next IST month", async () => {
+    const month = h.today.slice(0, 7);
+    const next = shiftMonth(month, 1);
+    const put = (who: string, body: Record<string, unknown>) => h.call(who, "PUT", "/api/asm/targets", body);
+    const stored = async (mr: string, monthYear: string) =>
+      (await h.owner<{ pob: number; doc: number; chem: number; edits: number; setter: string }>(
+        `SELECT pob_target::float8 AS pob, doctor_call_target AS doc, chemist_call_target AS chem, edit_count AS edits, set_by_user_id AS setter
+         FROM public.mr_monthly_targets WHERE mr_user_id = $1 AND month_year = $2`,
+        [h.uid(mr), monthYear],
+      ))[0];
+
+    // POB-only create: call targets default to 0, the row starts at editCount 0.
+    const created = h.ok(await put("ASM1", { mrUserId: h.uid("MR2"), monthYear: month, pobTarget: 50000 }));
+    assert.deepEqual(created.target, {
+      mrUserId: h.uid("MR2"),
+      monthYear: month,
+      pobTarget: 50000,
+      doctorCallTarget: 0,
+      chemistCallTarget: 0,
+      setByName: "ASM1",
+      editCount: 0,
+    });
+
+    // Identical values (also sub-paisa noise and explicit zeros) never spend an edit.
+    for (const body of [
+      { pobTarget: 50000 },
+      { pobTarget: 50000.004 },
+      { pobTarget: 50000, doctorCallTarget: 0, chemistCallTarget: 0 },
+    ]) {
+      const same = h.ok(await put("ASM1", { mrUserId: h.uid("MR2"), monthYear: month, ...body }));
+      assert.equal(same.target.editCount, 0, JSON.stringify(body));
+      assert.equal(same.target.pobTarget, 50000);
+    }
+    assert.equal((await stored("MR2", month))!.edits, 0);
+
+    // Next month: full create, then a POB-only edit keeps the stored call targets.
+    h.ok(await put("ASM1", { mrUserId: h.uid("MR2"), monthYear: next, pobTarget: 75000, doctorCallTarget: 40, chemistCallTarget: 20 }));
+    const edit1 = h.ok(await put("ASM1", { mrUserId: h.uid("MR2"), monthYear: next, pobTarget: 80000 }));
+    assert.deepEqual(
+      [edit1.target.pobTarget, edit1.target.doctorCallTarget, edit1.target.chemistCallTarget, edit1.target.editCount],
+      [80000, 40, 20, 1],
+    );
+    const edit2 = h.ok(await put("ASM1", { mrUserId: h.uid("MR2"), monthYear: next, pobTarget: 80000, doctorCallTarget: 45 }));
+    assert.deepEqual([edit2.target.doctorCallTarget, edit2.target.chemistCallTarget, edit2.target.editCount], [45, 20, 2]);
+    const edit3 = h.ok(await put("RBM1", { mrUserId: h.uid("MR2"), monthYear: next, pobTarget: 90000 }));
+    assert.deepEqual([edit3.target.pobTarget, edit3.target.setByName, edit3.target.editCount], [90000, "RBM1", 3]);
+
+    // At the cap: an identical save is still a free 200; any change by any manager is 409.
+    const capNoop = h.ok(await put("ASM1", { mrUserId: h.uid("MR2"), monthYear: next, pobTarget: 90000, doctorCallTarget: 45 }));
+    assert.deepEqual([capNoop.target.editCount, capNoop.target.setByName], [3, "RBM1"]);
+    const limit = h.fails(await put("ASM1", { mrUserId: h.uid("MR2"), monthYear: next, pobTarget: 95000 }), 409, "TARGET_EDIT_LIMIT_REACHED");
+    assert.equal(limit.details.message, "Monthly target can only be edited up to 3 times.");
+    h.fails(await put("CEO", { mrUserId: h.uid("MR2"), monthYear: next, pobTarget: 90000, chemistCallTarget: 21 }), 409, "TARGET_EDIT_LIMIT_REACHED");
+    assert.deepEqual(await stored("MR2", next), { pob: 90000, doc: 45, chem: 20, edits: 3, setter: h.uid("RBM1") });
+
+    // Concurrent edits can never pass the cap.
+    h.ok(await put("ASM1", { mrUserId: h.uid("MR4"), monthYear: month, pobTarget: 1000 }));
+    const racers = await Promise.all(
+      ["ASM1", "RBM1", "SM", "CEO", "ASM1"].map((who, i) => put(who, { mrUserId: h.uid("MR4"), monthYear: month, pobTarget: 2000 + i })),
+    );
+    const won = racers.filter((r) => r.status === 200).map((r) => r.body.target.editCount).sort();
+    assert.deepEqual(won, [1, 2, 3]);
+    const lost = racers.filter((r) => r.status !== 200);
+    assert.equal(lost.length, 2);
+    for (const r of lost) h.fails(r, 409, "TARGET_EDIT_LIMIT_REACHED");
+    assert.equal((await stored("MR4", month))!.edits, 3);
+
+    // Month window.
+    for (const monthYear of [shiftMonth(month, -1), shiftMonth(month, 2), shiftMonth(month, -12)]) {
+      const refused = h.fails(await put("ASM1", { mrUserId: h.uid("MR2"), monthYear, pobTarget: 1 }), 400, "TARGET_MONTH_NOT_EDITABLE");
+      assert.equal(refused.details.message, "Targets can only be set or edited for the current or next month.");
+      assert.equal(await stored("MR2", monthYear), undefined);
+    }
+
+    // RBAC + RLS unchanged; clients still cannot name protected columns.
+    h.fails(await put("ASM2", { mrUserId: h.uid("MR2"), monthYear: next, pobTarget: 1 }), 403, "FORBIDDEN");
+    h.fails(await put("ASM1", { mrUserId: h.uid("MR3"), monthYear: next, pobTarget: 1 }), 403, "FORBIDDEN");
+    h.fails(await put("MR2", { mrUserId: h.uid("MR2"), monthYear: next, pobTarget: 1 }), 403, "FORBIDDEN");
+    h.fails(await put("ASM1", { mrUserId: h.uid("MR2"), monthYear: month, pobTarget: 1, editCount: 0 }), 400, "VALIDATION_ERROR");
+    h.fails(await put("ASM1", { mrUserId: h.uid("MR2"), monthYear: month, pobTarget: 1, doctorCallTarget: -1 }), 400, "VALIDATION_ERROR");
+    assert.equal(await stored("MR3", next), undefined);
+  });
+
+  it("app_request cannot INSERT edit_count and the database caps it at 3", async () => {
+    const month = h.today.slice(0, 7);
+    await h.dbRejects(
+      h.as("ASM1", (c) =>
+        c.query(
+          `INSERT INTO public.mr_monthly_targets (mr_user_id, month_year, pob_target, set_by_user_id, edit_count)
+           VALUES ($1, $2, 1, $3, 0)`,
+          [h.uid("MR2"), shiftMonth(month, 1), h.uid("ASM1")],
+        ),
+      ),
+      "42501",
+      /permission denied/,
+    );
+    await h.dbRejects(
+      h.as("ASM1", (c) =>
+        c.query("UPDATE public.mr_monthly_targets SET edit_count = 4, set_by_user_id = $3 WHERE mr_user_id = $1 AND month_year = $2", [
+          h.uid("MR2"),
+          month,
+          h.uid("ASM1"),
+        ]),
+      ),
+      "23514",
+      /mr_monthly_targets_edit_count_check/,
+    );
+    await h.dbRejects(
+      h.as("ASM1", (c) => c.query("DELETE FROM public.mr_monthly_targets WHERE mr_user_id = $1", [h.uid("MR2")])),
+      "42501",
+      /permission denied/,
+    );
+    const [privileges] = await h.owner<{ upd: boolean; ins: boolean; policies: number }>(
+      `SELECT has_column_privilege('app_request', 'public.mr_monthly_targets', 'edit_count', 'UPDATE') AS upd,
+              has_column_privilege('app_request', 'public.mr_monthly_targets', 'edit_count', 'INSERT') AS ins,
+              (SELECT count(*)::int FROM pg_policies WHERE schemaname = 'public' AND tablename = 'mr_monthly_targets') AS policies`,
+    );
+    assert.deepEqual(privileges, { upd: true, ins: false, policies: 4 });
   });
 
   it("returns the MR's assigned routes with previews and the joint-visit flag", async () => {

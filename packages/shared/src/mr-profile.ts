@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { UserStatusSchema } from "./enums.ts";
+import { MAX_MR_TARGET_EDITS, MonthYearSchema } from "./mr-insights.ts";
 import { rangeRefinements } from "./reports.ts";
 
 /**
@@ -55,6 +56,22 @@ export const MrProfileMonthlySchema = z.object({
 });
 export type MrProfileMonthly = z.infer<typeof MrProfileMonthlySchema>;
 
+const editCount = z.number().int().min(0).max(MAX_MR_TARGET_EDITS);
+
+/** The `mr_monthly_targets` row of the period's month. `edits_remaining` = max(0, max_edits - edit_count). */
+export const MrProfileTargetSchema = z.object({
+  month_year: MonthYearSchema,
+  pob_target: z.number().nonnegative(),
+  doctor_call_target: count,
+  chemist_call_target: count,
+  edit_count: editCount,
+  max_edits: z.number().int().positive(),
+  edits_remaining: editCount,
+  set_by_name: z.string(),
+  updated_at: z.string(),
+});
+export type MrProfileTarget = z.infer<typeof MrProfileTargetSchema>;
+
 export const MrProfileResponseSchema = z.object({
   mr: z.object({
     id: z.uuid(),
@@ -71,5 +88,10 @@ export const MrProfileResponseSchema = z.object({
   territory_counts: z.object({ doctors_count: count, chemists_count: count }),
   period: z.object({ from: z.iso.date(), to: z.iso.date() }),
   monthly: MrProfileMonthlySchema,
+  /**
+   * Set when `from` and `to` fall in the same `YYYY-MM` (any month, including next month): that month's target or
+   * null. A period spanning months is always null. Optional so fixtures that predate it still parse.
+   */
+  target: MrProfileTargetSchema.nullable().optional(),
 });
 export type MrProfileResponse = z.infer<typeof MrProfileResponseSchema>;

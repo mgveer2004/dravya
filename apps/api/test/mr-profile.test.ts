@@ -198,7 +198,8 @@ describe("GET /api/mrs/:mrId/profile (HTTP + PGlite)", () => {
     // Chon + Clnk + Adrej; INACTIVE Chdnm does not count.
     assert.deepEqual(body.territory_counts, { doctors_count: 24, chemists_count: 3 });
     assert.deepEqual(body.period, { from: `${h.today.slice(0, 8)}01`, to: h.today });
-    assert.equal(Object.keys(body).sort().join(","), "areas,monthly,mr,period,territory_counts");
+    assert.equal(Object.keys(body).sort().join(","), "areas,monthly,mr,period,target,territory_counts");
+    assert.equal(body.target, null, "no target set yet");
     assert.equal("push_token" in body.mr || "manager_id" in body.mr, false);
   });
 
@@ -309,5 +310,68 @@ describe("GET /api/mrs/:mrId/profile (HTTP + PGlite)", () => {
       h.fails(await h.call("ASM1", "GET", `/api/mrs/${mr}/profile?${query}`), 400, "VALIDATION_ERROR");
     }
     assert.equal(MrProfileQuerySchema.safeParse({ from: "2025-12-01", to: "2026-12-01" }).success, true, "366 days is allowed");
+  });
+
+  it("target: the period month's row (current, next, or a read-only past month), null when unset or spanning months", async () => {
+    const month = h.today.slice(0, 7);
+    const nextDay = monthsBack(h.today, -1);
+    const nextMonth = nextDay.slice(0, 7);
+    const nextRange = `?from=${nextMonth}-01&to=${monthEnd(nextDay)}`;
+
+    assert.equal((await profile("ASM1", "MR1")).target, null);
+    h.ok(await h.call("ASM1", "PUT", "/api/asm/targets", { mrUserId: h.uid("MR1"), monthYear: month, pobTarget: 60000 }));
+    const set = (await profile("ASM1", "MR1")).target;
+    assert.ok(!Number.isNaN(Date.parse(set.updated_at)));
+    assert.deepEqual({ ...set, updated_at: "" }, {
+      month_year: month,
+      pob_target: 60000,
+      doctor_call_target: 0,
+      chemist_call_target: 0,
+      edit_count: 0,
+      max_edits: 3,
+      edits_remaining: 3,
+      set_by_name: "ASM1",
+      updated_at: "",
+    });
+    h.ok(await h.call("RBM1", "PUT", "/api/asm/targets", { mrUserId: h.uid("MR1"), monthYear: month, pobTarget: 65000.5, doctorCallTarget: 30 }));
+    const edited = (await profile("ASM1", "MR1")).target;
+    assert.deepEqual(
+      [edited.pob_target, edited.doctor_call_target, edited.edit_count, edited.edits_remaining, edited.set_by_name],
+      [65000.5, 30, 1, 2, "RBM1"],
+    );
+    assert.equal((await profile("CEO", "MR1")).target.edit_count, 1);
+
+    // Next month: zero actuals, its own target (null until set).
+    const before = await profile("ASM1", "MR1", nextRange);
+    assert.equal(before.target, null);
+    assert.equal(before.monthly.total_visits_met, 0);
+    assert.equal(before.monthly.pob_total_inr, 0);
+    h.ok(await h.call("ASM1", "PUT", "/api/asm/targets", { mrUserId: h.uid("MR1"), monthYear: nextMonth, pobTarget: 70000 }));
+    const upcoming = await profile("ASM1", "MR1", nextRange);
+    assert.deepEqual([upcoming.target.month_year, upcoming.target.pob_target, upcoming.target.edit_count], [nextMonth, 70000, 0]);
+    assert.deepEqual(upcoming.period, { from: `${nextMonth}-01`, to: monthEnd(nextDay) });
+    assert.equal(upcoming.monthly.planned_targets, 0);
+
+    // A historical month (seeded as table owner) reads back, but is no longer writable.
+    const pastMonth = pastDate.slice(0, 7);
+    await owner(
+      `INSERT INTO public.mr_monthly_targets (mr_user_id, month_year, pob_target, doctor_call_target, chemist_call_target, set_by_user_id, edit_count)
+       VALUES ($1, $2, 3000, 12, 6, $3, 3)`,
+      [h.uid("MR3"), pastMonth, h.uid("ASM2")],
+    );
+    const past = (await profile("ASM2", "MR3", pastRange)).target;
+    assert.deepEqual(
+      [past.month_year, past.pob_target, past.doctor_call_target, past.chemist_call_target, past.edit_count, past.edits_remaining, past.set_by_name],
+      [pastMonth, 3000, 12, 6, 3, 0, "ASM2"],
+    );
+    h.fails(
+      await h.call("ASM2", "PUT", "/api/asm/targets", { mrUserId: h.uid("MR3"), monthYear: pastMonth, pobTarget: 3000 }),
+      400,
+      "TARGET_MONTH_NOT_EDITABLE",
+    );
+
+    // A period across two months never carries a target; RLS still hides other teams' targets.
+    assert.equal((await profile("ASM1", "MR1", `?from=${month}-01&to=${nextMonth}-01`)).target, null);
+    h.fails(await h.call("ASM2", "GET", `/api/mrs/${h.uid("MR1")}/profile`), 404, "MR_NOT_FOUND");
   });
 });

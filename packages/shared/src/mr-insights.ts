@@ -3,7 +3,7 @@ import { z } from "zod";
 /**
  * Step 4.6 MR field insights.
  * GET /api/me/performance, GET /api/me/planner, PUT /api/asm/targets.
- * Every object is strict: unknown keys are rejected.
+ * Every object is strict (unknown keys are rejected) except the target objects, which strip unknown keys.
  */
 
 export const PLANNER_MAX_SPAN_DAYS = 62;
@@ -30,13 +30,23 @@ const countSchema = z.number().int().nonnegative();
 const inclusiveSpanDays = (from: string, to: string) =>
   Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / DAY_MS) + 1;
 
-/** The monthly target an ASM (or a manager above them) set for one MR. Null when none exists. */
-export const MrMonthlyTargetSchema = z.strictObject({
+/** A target is set once, then changed at most this many times (all manager writers share the budget). */
+export const MAX_MR_TARGET_EDITS = 3;
+
+const editCountSchema = z.number().int().min(0).max(MAX_MR_TARGET_EDITS);
+
+/**
+ * The monthly target an ASM (or a manager above them) set for one MR. Null when none exists.
+ * `z.object` (unknown keys stripped) so installed apps keep parsing additive fields; `editCount` is optional for
+ * clients and fixtures that predate it.
+ */
+export const MrMonthlyTargetSchema = z.object({
   monthYear: MonthYearSchema,
   pobTarget: moneySchema,
   doctorCallTarget: countSchema,
   chemistCallTarget: countSchema,
   setByName: z.string().trim().min(1),
+  editCount: editCountSchema.optional(),
 });
 export type MrMonthlyTarget = z.output<typeof MrMonthlyTargetSchema>;
 
@@ -160,24 +170,30 @@ export const MrPlannerResponseSchema = z.strictObject({
 });
 export type MrPlannerResponse = z.output<typeof MrPlannerResponseSchema>;
 
-/** PUT /api/asm/targets. The setter is the caller; clients cannot name them. */
+/**
+ * PUT /api/asm/targets. The setter is the caller; clients cannot name them.
+ * Only the current or next IST month is writable (400 TARGET_MONTH_NOT_EDITABLE). Omitted call targets are 0 on
+ * create and keep the stored value on edit. Saving identical values is a free no-op; each real change spends one of
+ * MAX_MR_TARGET_EDITS edits, after which a change is 409 TARGET_EDIT_LIMIT_REACHED.
+ */
 export const UpsertMrMonthlyTargetRequestSchema = z.strictObject({
   mrUserId: z.uuid(),
   monthYear: MonthYearSchema,
   pobTarget: z.number().min(0).max(9_999_999_999.99),
-  doctorCallTarget: z.number().int().min(0).max(1_000_000),
-  chemistCallTarget: z.number().int().min(0).max(1_000_000),
+  doctorCallTarget: z.number().int().min(0).max(1_000_000).optional(),
+  chemistCallTarget: z.number().int().min(0).max(1_000_000).optional(),
 });
 export type UpsertMrMonthlyTargetRequest = z.output<typeof UpsertMrMonthlyTargetRequestSchema>;
 
-export const UpsertMrMonthlyTargetResponseSchema = z.strictObject({
-  target: z.strictObject({
+export const UpsertMrMonthlyTargetResponseSchema = z.object({
+  target: z.object({
     mrUserId: z.uuid(),
     monthYear: MonthYearSchema,
     pobTarget: moneySchema,
     doctorCallTarget: countSchema,
     chemistCallTarget: countSchema,
     setByName: z.string().trim().min(1),
+    editCount: editCountSchema.optional(),
   }),
 });
 export type UpsertMrMonthlyTargetResponse = z.output<typeof UpsertMrMonthlyTargetResponseSchema>;

@@ -990,11 +990,14 @@ export const mrMonthlyTargets = pgTable(
     setByUserId: uuid("set_by_user_id")
       .notNull()
       .references(() => users.id),
+    /** Changes after the first set (migration 0027). app_request may UPDATE but never INSERT it. */
+    editCount: smallint("edit_count").notNull().default(0),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
   (t) => [
     unique("mr_monthly_targets_mr_month_key").on(t.mrUserId, t.monthYear),
+    check("mr_monthly_targets_edit_count_check", sql`edit_count BETWEEN 0 AND 3`),
     check("mr_monthly_targets_month_year_format", sql`month_year ~ '^\\d{4}-(0[1-9]|1[0-2])$'`),
     check("mr_monthly_targets_pob_non_negative", sql`pob_target >= 0`),
     check("mr_monthly_targets_doctor_calls_non_negative", sql`doctor_call_target >= 0`),
