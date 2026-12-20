@@ -317,6 +317,32 @@ describe("ASM shell never stacks duplicate screens", () => {
     assert.ok(visitsMet.includes(mrHref) && view.includes(mrHref), "an MR row opens the same chat screen Visits Met opens");
   });
 
+  it("the Team tab is the searchable My Team roster: cached Home snapshot only, guarded navigation, no pills or vacant Areas", () => {
+    const tab = read("app/(asm)/(tabs)/team.tsx");
+    const view = read("features/asm/asm-team-roster-view.tsx");
+    const model = read("features/asm/asm-team-roster.ts");
+    assert.match(tab, /<AsmTeamRosterView \/>/);
+    assert.equal(tab.includes("ComingSoon"), false, "the Team tab is no longer a placeholder");
+    for (const source of [tab, view, model]) {
+      for (const banned of ["router.push(", "useRouter", '"/(mr)', "/(mr)/", "useQuery", "useTerritory", "endpoints", "mr-summary", "/api/my-territories"]) {
+        assert.equal(source.includes(banned), false, banned);
+      }
+      assert.equal(/(^|[^.\w])fetch\(/.test(source), false, "no direct fetch() (home.refetch() is the shared Home query)");
+      assert.equal(/["'`]\/api\//.test(source), false, "no direct /api/ path");
+      assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(source), false, "no hardcoded hex colors");
+    }
+    assert.match(view, /const open = useGuardedNavigate\(\);/);
+    assert.match(view, /useAsmHomeView\(\)/);
+    assert.match(view, /useUserRefresh\(/);
+    assert.match(view, /title="My Team"/);
+    assert.match(view, /placeholder="Search by name, area code, or ID\.\.\."/);
+    assert.match(view, /accessibilityLabel=\{`Message \$\{row\.fullName\}`\}/);
+    assert.match(view, /\/\/ Step 5\.5C: switch to \/\(asm\)\/mr\/\$\{mrId\}/);
+    assert.ok(view.includes("open(`/(asm)/messages/${"), "an MR card opens the same chat screen Active MRs opens");
+    for (const leftover of ["<FilterPills", "Vacant", "needsMr"]) assert.equal(view.includes(leftover), false, leftover);
+    assert.match(read("components/page-screen.tsx"), /keyboardShouldPersistTaps="handled"/, "taps land on the first press with the keyboard open");
+  });
+
   it("My Team Today reads POB from the cached team rows: no per-MR mr-summary fan-out anywhere on ASM Home", () => {
     assert.equal(asmFeatureFiles.some(({ file }) => file.replace(/\\/g, "/") === "features/asm/team-pob.ts"), false, "team-pob.ts is gone");
     const homeSurface = [
