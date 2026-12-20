@@ -432,20 +432,23 @@ export function reportRoutes(deps: ReportDeps): RouteSpec[] {
       }
       const prefix = `
         WITH mrs AS (
-          SELECT u.id, u.full_name, u.employee_code, u.manager_id FROM public.users AS u
+          SELECT u.id, u.full_name, u.employee_code, u.manager_id, u.status FROM public.users AS u
           WHERE u.role = 'MR' AND u.id IN (SELECT app.my_subtree_user_ids()) AND ($1::uuid IS NULL OR u.manager_id = $1::uuid)
         ),${TARGETS_CTE},${PER_MR_CTE}`;
       const base = [query.asmId ?? null, range.from, range.to];
 
       // last_active_at deliberately ignores from / to: it is the MR's most recent sign of life on any day.
       // Computed for the page rows only (two index probes per MR), never for the whole scope.
+      // Exited MRs leave the roster only; their logged work stays in `totals` and the ASM rollups.
       const page = await client.query<
         KpiRow & ChemistRow & MixPobRow & PersonRow & { manager_id: string | null; area_count: number; last_active_at: Date | string | null }
       >(
         `${prefix},
          page AS (
            SELECT pm.* FROM per_mr AS pm
-           WHERE $4::uuid IS NULL OR (pm.full_name, pm.id) > (SELECT x.full_name, x.id FROM public.users AS x WHERE x.id = $4::uuid)
+           JOIN mrs AS m ON m.id = pm.id
+           WHERE m.status <> 'EXITED'
+             AND ($4::uuid IS NULL OR (pm.full_name, pm.id) > (SELECT x.full_name, x.id FROM public.users AS x WHERE x.id = $4::uuid))
            ORDER BY pm.full_name ASC, pm.id ASC
            LIMIT $5
          )

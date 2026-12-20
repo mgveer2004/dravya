@@ -12,7 +12,7 @@ import {
 import type { RequestHandler } from "express";
 import { generateTemporaryPassword, hashPassword } from "../auth/password.ts";
 import type { Sessions } from "../db/session.ts";
-import { isPgError } from "../db/types.ts";
+import { isPgError, type DbClient } from "../db/types.ts";
 import { HttpError, parseInput } from "../http/errors.ts";
 import { ALL_ROLES, type RouteSpec } from "../http/routes.ts";
 import { authOf } from "../middleware/require-auth.ts";
@@ -30,6 +30,14 @@ const MANAGER_ROLES: readonly Role[] = ["CEO", "SENIOR_MANAGER", "RBM", "ASM"];
 
 /** Seniority for the suspension lock: a status set by a higher tier cannot be undone by a lower one. */
 const ROLE_RANK: Readonly<Record<Role, number>> = { MR: 1, ASM: 2, RBM: 3, SENIOR_MANAGER: 4, CEO: 5 };
+
+async function isAncestor(client: DbClient, ancestorId: string, descendantId: string): Promise<boolean> {
+  const { rows } = await client.query(
+    "SELECT 1 FROM public.user_hierarchy_closure WHERE ancestor_id = $1 AND descendant_id = $2 AND depth > 0",
+    [ancestorId, descendantId],
+  );
+  return rows.length > 0;
+}
 
 export function userRoutes(deps: UserRouteDeps): RouteSpec[] {
   const { sessions } = deps;
@@ -111,6 +119,11 @@ export function userRoutes(deps: UserRouteDeps): RouteSpec[] {
     const { id } = parseInput(UserIdParamsSchema, req.params);
     const { status } = parseInput(UpdateUserStatusRequestSchema, req.body);
     if (id === actor.userId) throw new HttpError(403, "CANNOT_MODIFY_SELF");
+    if (status === "EXITED" && ROLE_RANK[actor.role] < ROLE_RANK.RBM) {
+      throw new HttpError(403, "EXIT_REQUIRES_HIGHER_ROLE", {
+        message: "Only RBM or above can mark an MR as exited. You can suspend the MR instead.",
+      });
+    }
 
     const row = await sessions.withActorAdminSession(actor, async (client) => {
       const { rows: targets } = await client.query<{
@@ -121,8 +134,13 @@ export function userRoutes(deps: UserRouteDeps): RouteSpec[] {
       }>("SELECT role, status, manager_id, status_changed_by_role FROM public.users WHERE id = $1 FOR UPDATE", [id]);
       const target = targets[0];
 
+      // Suspend / reactivate is the direct manager's call; an exit may come from anyone above the user in the hierarchy.
+      const inScope =
+        actor.role === "CEO" ||
+        target?.manager_id === actor.userId ||
+        (status === "EXITED" && target !== undefined && (await isAncestor(client, actor.userId, id)));
       // Non-CEO callers get the same 403 for "not yours" and "does not exist" (no IDOR oracle).
-      if (actor.role !== "CEO" && target?.manager_id !== actor.userId) throw new HttpError(403, "NOT_DIRECT_MANAGER");
+      if (!inScope) throw new HttpError(403, "NOT_DIRECT_MANAGER");
       if (!target) throw new HttpError(404, "NOT_FOUND");
       if (target.role === "CEO") throw new HttpError(403, "CANNOT_MODIFY_CEO");
       if (target.status === "EXITED" && status !== "EXITED") throw new HttpError(409, "USER_ALREADY_EXITED");
@@ -146,6 +164,13 @@ export function userRoutes(deps: UserRouteDeps): RouteSpec[] {
          RETURNING ${SAFE_USER_COLUMNS}`,
         [id, status, stamp, actor.userId, actor.role],
       );
+      // An exited MR's Areas go back to "Needs MR" at once; the assignment history (and every visit) stays.
+      if (status === "EXITED") {
+        await client.query(
+          "UPDATE public.area_assignments SET unassigned_at = now(), unassigned_by = $2 WHERE mr_user_id = $1 AND unassigned_at IS NULL",
+          [id, actor.userId],
+        );
+      }
       return rows[0];
     });
     if (!row) throw new Error("UPDATE ... RETURNING produced no row");
