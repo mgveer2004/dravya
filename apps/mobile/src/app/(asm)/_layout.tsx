@@ -1,17 +1,22 @@
-import { Tabs } from "expo-router/js-tabs";
-import { tabIcon, TAB_BAR_SCREEN_OPTIONS } from "../../components/tab-options";
+import { Stack } from "expo-router";
+import { colors } from "../../theme/tokens";
 
-/** ASM 4-tab shell: Home | Approvals | Routes | Planner. Notifications, Directory and Add are reached from Home. */
+/** Land on the tab bar; chat, Alerts, the live map and the profile push above it. */
+export const unstable_settings = { anchor: "(tabs)" };
+
+/**
+ * ASM shell: a Stack whose root screen is the 5-tab bar (`(tabs)`). Everything that is not a tab is a Stack screen, so
+ * opening it never triggers the Tabs "hidden route -> redirect to Home" behaviour, and Back returns to the tab it came from.
+ */
 export default function AsmLayout() {
   return (
-    <Tabs screenOptions={TAB_BAR_SCREEN_OPTIONS}>
-      <Tabs.Screen name="index" options={{ title: "Home", tabBarIcon: tabIcon("home", "home-outline") }} />
-      <Tabs.Screen name="approvals" options={{ title: "Approvals", tabBarIcon: tabIcon("checkmark-done-circle", "checkmark-done-circle-outline") }} />
-      <Tabs.Screen name="routes" options={{ title: "Routes", tabBarIcon: tabIcon("map", "map-outline") }} />
-      <Tabs.Screen name="planner" options={{ title: "Planner", tabBarIcon: tabIcon("calendar", "calendar-outline") }} />
-      <Tabs.Screen name="notifications" options={{ href: null }} />
-      <Tabs.Screen name="directory" options={{ href: null }} />
-      <Tabs.Screen name="add-entity" options={{ href: null }} />
-    </Tabs>
+    <Stack screenOptions={{ headerShown: false, animation: "slide_from_right", contentStyle: { backgroundColor: colors.background } }}>
+      <Stack.Screen name="(tabs)" />
+      <Stack.Screen name="messages/[peerId]" />
+      <Stack.Screen name="notifications" />
+      {/* An edge swipe would fight map panning; the top-bar Back (or Android back) leaves. */}
+      <Stack.Screen name="live-map" options={{ gestureEnabled: false }} />
+      <Stack.Screen name="profile" />
+    </Stack>
   );
 }

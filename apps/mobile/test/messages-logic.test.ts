@@ -7,13 +7,18 @@ import { fileURLToPath } from "node:url";
 import { ApiError, NetworkError } from "../src/api/errors";
 import {
   afterSendFailure,
+  chatEmptyText,
   clearThreadUnread,
+  composerPlaceholder,
+  describeLoadError,
   describeSendError,
   formatBubbleTimestamp,
   formatThreadTimestamp,
   hasUnreadIncomingMessages,
   initialsOf,
   markIncomingRead,
+  MESSAGES_ROLE_CONFIG,
+  messageThreadHref,
   mergeMessages,
   OFFLINE_SEND_MESSAGE,
   onDraftChanged,
@@ -228,9 +233,66 @@ describe("Bell (Alerts) vs Messages tab split", () => {
     const list = read("features/messages/messages-list-screen.tsx");
     const card = read("features/messages/components/thread-card.tsx");
     assert.match(list, /const open = useGuardedNavigate\(\);/);
-    assert.match(list, /open\(`\/\(mr\)\/messages\/\$\{item\.peer\.id\}` as Href\)/);
+    assert.match(list, /open\(messageThreadHref\(threadBasePath, item\.peer\.id\) as Href\)/);
+    assert.match(list, /role = "MR", threadBasePath = MESSAGES_ROLE_CONFIG\[role\]\.threadBasePath/);
+    assert.equal(messageThreadHref(MESSAGES_ROLE_CONFIG.MR.threadBasePath, ASM), `/(mr)/messages/${ASM}`);
     assert.match(card, /onPress=\{onPress\}/);
     assert.equal(card.includes("useSinglePress("), false);
+  });
+});
+
+describe("one Messages feature for MR and ASM", () => {
+  it("MR keeps its original copy, routes and composer hint by default", () => {
+    const mr = MESSAGES_ROLE_CONFIG.MR;
+    assert.equal(mr.listSubtitle, "Direct chat with your ASM");
+    assert.equal(mr.emptyTitle, "No assigned ASM found yet");
+    assert.equal(mr.emptyMessage, "Once you are assigned to an Area Sales Manager, you can chat with them here.");
+    assert.equal(mr.chatBackFallback, "/(mr)/(tabs)/messages");
+    assert.equal(mr.peerFallbackName, "Your ASM");
+    assert.equal(mr.peerFallbackRole, "ASM");
+    assert.equal(chatEmptyText("MR", undefined), "Say hi to your ASM — messages here are private between you and your ASM.");
+    assert.equal(chatEmptyText("MR", "Asha Mehta"), "Say hi to Asha Mehta — messages here are private between you and your ASM.");
+    assert.equal(composerPlaceholder("MR", "Asha Mehta"), "Message your ASM...");
+  });
+
+  it("the MR routes still render the screens with no props", () => {
+    assert.match(read("app/(mr)/(tabs)/messages.tsx"), /<MessagesListScreen \/>/);
+    assert.match(read("app/(mr)/messages/[peerId].tsx"), /<ChatScreen peerId=\{oneParam\(params\.peerId\)\} \/>/);
+    assert.match(read("features/messages/chat-screen.tsx"), /role = "MR", backFallback = MESSAGES_ROLE_CONFIG\[role\]\.chatBackFallback/);
+    assert.match(read("features/messages/components/chat-composer.tsx"), /placeholder = "Message your ASM\.\.\."/);
+  });
+
+  it("ASM gets team copy and /(asm) chat routes", () => {
+    const asm = MESSAGES_ROLE_CONFIG.ASM;
+    assert.equal(asm.listSubtitle, "Direct chat with your team");
+    assert.equal(`${asm.emptyTitle}. ${asm.emptyMessage}`, "No assigned MRs found yet. Once MRs are assigned to your area, you can message them here.");
+    assert.equal(messageThreadHref(asm.threadBasePath, MR), `/(asm)/messages/${MR}`);
+    assert.equal(asm.chatBackFallback, "/(asm)/(tabs)/messages");
+    assert.equal(asm.peerFallbackName, "Your MR");
+    assert.equal(asm.peerFallbackRole, "MR");
+    assert.equal(chatEmptyText("ASM", undefined), "Say hi to your MR — Messages here are private between you and this MR.");
+    assert.equal(composerPlaceholder("ASM", "Ravi Kumar"), "Message Ravi Kumar...");
+    assert.equal(composerPlaceholder("ASM", null), "Message your MR...");
+  });
+
+  it("the ASM routes pass role, thread base path and back fallback", () => {
+    assert.match(read("app/(asm)/(tabs)/messages.tsx"), /<MessagesListScreen role="ASM" threadBasePath="\/\(asm\)\/messages" \/>/);
+    assert.match(read("app/(asm)/messages/[peerId].tsx"), /<ChatScreen peerId=\{oneParam\(params\.peerId\)\} role="ASM" backFallback="\/\(asm\)\/\(tabs\)\/messages" \/>/);
+  });
+
+  it("ASM Messages is the center tab with the DM unread badge", () => {
+    const layout = read("app/(asm)/(tabs)/_layout.tsx");
+    const order = [...layout.matchAll(/name="(\w+)"/g)].map((m) => m[1]);
+    assert.deepEqual(order, ["index", "routes", "messages", "approvals", "team"]);
+    assert.match(layout, /const dmUnread = useDmUnreadCount\(\);/);
+    assert.match(layout, /tabBarBadge: dmUnread > 0/);
+    assert.equal(layout.includes("useUnreadCount"), false);
+  });
+
+  it("pair / inactive errors are role-neutral", () => {
+    assert.equal(describeSendError(new ApiError(404, "DM_PEER_NOT_FOUND")), "This team member is no longer active. Your message was not sent.");
+    assert.equal(describeSendError(new ApiError(403, "DM_PEER_NOT_ALLOWED")), "You can only message your direct reporting manager or team members.");
+    assert.equal(describeLoadError(new ApiError(403, "DM_PEER_NOT_ALLOWED")), "You can only message your direct reporting manager or team members.");
   });
 });
 

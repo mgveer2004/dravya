@@ -41,7 +41,8 @@ export type GateState =
 /**
  * The single source of truth for where the app may be. Order is the non-bypassable gate priority:
  * hydrate → sign in → web-only role block → temporary password → DPDP notice → always-on location →
- * Android battery guide → role home.
+ * Android battery guide → role home. Location and the battery guide exist for MR field tracking only; an ASM goes
+ * straight from the DPDP notice to the ASM app.
  */
 export function resolveAppRoute(state: GateState): AppRoute {
   if (state.phase === "hydrating") return APP_ROUTES.loading;
@@ -50,8 +51,9 @@ export function resolveAppRoute(state: GateState): AppRoute {
   if (WEB_ONLY_ROLES.has(state.role) || !isMobileRole(state.role)) return APP_ROUTES.webOnlyRole;
   if (state.mustChangePassword) return APP_ROUTES.changePassword;
   if (!state.dpdpAccepted) return APP_ROUTES.dpdpConsent;
+  if (state.role !== "MR") return APP_ROUTES.asmHome;
   if (state.location === null) return APP_ROUTES.loading;
   if (!state.location.foreground || !state.location.background) return APP_ROUTES.locationPermission;
   if (state.platform === "android" && !state.batteryGuideCompleted) return APP_ROUTES.batteryGuide;
-  return state.role === "MR" ? APP_ROUTES.mrHome : APP_ROUTES.asmHome;
+  return APP_ROUTES.mrHome;
 }

@@ -60,4 +60,30 @@ describe("resolveAppRoute", () => {
     assert.equal(resolveAppRoute(ready({ role: "ASM" })), APP_ROUTES.asmHome);
     assert.equal(resolveAppRoute(ready({ role: "ASM", platform: "ios", batteryGuideCompleted: false })), APP_ROUTES.asmHome);
   });
+
+  it("walks an MR through DPDP, background location and the Android battery guide in order", () => {
+    const fresh = { role: "MR", dpdpAccepted: false, location: { foreground: false, background: false }, batteryGuideCompleted: false } as const;
+    assert.equal(resolveAppRoute(ready(fresh)), APP_ROUTES.dpdpConsent);
+    assert.equal(resolveAppRoute(ready({ ...fresh, dpdpAccepted: true })), APP_ROUTES.locationPermission);
+    assert.equal(resolveAppRoute(ready({ ...fresh, dpdpAccepted: true, location: { foreground: true, background: false } })), APP_ROUTES.locationPermission);
+    assert.equal(resolveAppRoute(ready({ ...fresh, dpdpAccepted: true, location: { foreground: true, background: true } })), APP_ROUTES.batteryGuide);
+    assert.equal(
+      resolveAppRoute(ready({ ...fresh, dpdpAccepted: true, location: { foreground: true, background: true }, batteryGuideCompleted: true })),
+      APP_ROUTES.mrHome,
+    );
+  });
+
+  it("still forces an ASM through the temporary password change, then the DPDP notice", () => {
+    const fresh = { role: "ASM", mustChangePassword: true, dpdpAccepted: false, location: { foreground: false, background: false }, batteryGuideCompleted: false } as const;
+    assert.equal(resolveAppRoute(ready(fresh)), APP_ROUTES.changePassword);
+    assert.equal(resolveAppRoute(ready({ ...fresh, mustChangePassword: false })), APP_ROUTES.dpdpConsent);
+  });
+
+  it("skips background location and the battery guide for an ASM, straight into the ASM app", () => {
+    const afterDpdp = { role: "ASM", mustChangePassword: false, dpdpAccepted: true } as const;
+    assert.equal(resolveAppRoute(ready({ ...afterDpdp, location: { foreground: false, background: false }, batteryGuideCompleted: false })), APP_ROUTES.asmHome);
+    assert.equal(resolveAppRoute(ready({ ...afterDpdp, location: { foreground: true, background: false } })), APP_ROUTES.asmHome);
+    assert.equal(resolveAppRoute(ready({ ...afterDpdp, platform: "android", batteryGuideCompleted: false })), APP_ROUTES.asmHome);
+    assert.equal(resolveAppRoute(ready({ ...afterDpdp, location: null })), APP_ROUTES.asmHome, "an unread location permission never holds an ASM on the splash");
+  });
 });

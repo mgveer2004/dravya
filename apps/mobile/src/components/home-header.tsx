@@ -1,5 +1,4 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
-import { useRouter } from "expo-router";
 import { useState } from "react";
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -7,6 +6,7 @@ import type { MyTerritoriesResponse } from "../api/read-models";
 import { resolveSyncPill } from "../home/sync-pill";
 import { firstName, resolveTerritoryLabel } from "../home/territory-label";
 import { useIsOnline, useTerritory, useUnreadCount } from "../home/use-home-data";
+import { useGuardedNavigate } from "../hooks/use-guarded-navigate";
 import type { MobileRole } from "../session/onboarding-gate";
 import { useSession } from "../session/session-context";
 import { useSignOut } from "../session/use-sign-out";
@@ -21,7 +21,7 @@ const ROLE_LABEL: Record<MobileRole, string> = { MR: "Medical Representative", A
 
 /** Sticky top bar for both Home screens: greeting, territory, sync status, notification bell and profile sheet. */
 export function HomeHeader({ role }: { role: MobileRole }) {
-  const router = useRouter();
+  const open = useGuardedNavigate();
   const toast = useToast();
   const { state } = useSession();
   const isOnline = useIsOnline();
@@ -76,7 +76,7 @@ export function HomeHeader({ role }: { role: MobileRole }) {
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={unread > 0 ? `Notifications, ${unread} unread` : "Notifications"}
-          onPress={() => router.push(role === "MR" ? "/(mr)/notifications" : "/(asm)/notifications")}
+          onPress={() => open(role === "MR" ? "/(mr)/notifications" : "/(asm)/notifications")}
           style={styles.iconButton}
         >
           <Ionicons name={unread > 0 ? "notifications" : "notifications-outline"} size={26} color={colors.brand} />
@@ -127,8 +127,14 @@ function ProfileSheet({
 }) {
   const { state } = useSession();
   const insets = useSafeAreaInsets();
+  const open = useGuardedNavigate();
   const { confirmSignOut, signingOut, signOutDialog } = useSignOut();
   const user = state.authUser;
+
+  const openProfile = () => {
+    onClose();
+    open("/(asm)/profile");
+  };
 
   const territoryLines: string[] =
     territory?.role === "MR"
@@ -167,6 +173,7 @@ function ProfileSheet({
             </View>
 
             <View style={styles.sheetActions}>
+              {role === "ASM" ? <Button label="Profile & Menu" variant="secondary" leadingIcon="person-circle-outline" onPress={openProfile} /> : null}
               <Button label="Sign Out" variant="secondary" onPress={confirmSignOut} loading={signingOut} />
               <Button label="Close" variant="link" onPress={onClose} />
             </View>

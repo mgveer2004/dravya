@@ -103,6 +103,62 @@ describe("Home hero CTA and notification bell never stack duplicate screens", ()
   });
 });
 
+describe("ASM shell never stacks duplicate screens", () => {
+  const asmFiles = (readdirSync(join(root, "app", "(asm)"), { recursive: true }) as string[])
+    .filter((file) => /\.tsx?$/.test(file))
+    .map((file) => ({ file, source: read(join("app", "(asm)", file)) }));
+
+  it("has the Stack-around-tabs layout with every expected screen", () => {
+    const files = asmFiles.map(({ file }) => file.replace(/\\/g, "/")).sort();
+    assert.deepEqual(files, [
+      "(tabs)/_layout.tsx",
+      "(tabs)/approvals.tsx",
+      "(tabs)/index.tsx",
+      "(tabs)/messages.tsx",
+      "(tabs)/routes.tsx",
+      "(tabs)/team.tsx",
+      "_layout.tsx",
+      "live-map.tsx",
+      "messages/[peerId].tsx",
+      "notifications.tsx",
+      "profile.tsx",
+    ]);
+    assert.match(read("app/(asm)/_layout.tsx"), /export const unstable_settings = \{ anchor: "\(tabs\)" \};/);
+  });
+
+  it("no (asm) screen calls router.push", () => {
+    assert.deepEqual(asmFiles.filter(({ source }) => source.includes("router.push(")).map(({ file }) => file), []);
+  });
+
+  it("ASM Home and the shared header open screens through useGuardedNavigate", () => {
+    const home = read("app/(asm)/(tabs)/index.tsx");
+    const header = read("components/home-header.tsx");
+    for (const source of [home, header]) {
+      assert.equal(source.includes("router.push("), false);
+      assert.equal(source.includes("useRouter"), false);
+      assert.match(source, /const open = useGuardedNavigate\(\);/);
+    }
+    assert.match(home, /open\("\/\(asm\)\/notifications"\)/);
+    assert.match(header, /open\(role === "MR" \? "\/\(mr\)\/notifications" : "\/\(asm\)\/notifications"\)/);
+  });
+
+  it("every ASM stack screen has a guarded Back that falls back into the ASM tabs", () => {
+    assert.match(read("app/(asm)/live-map.tsx"), /showBack\s+backFallback="\/\(asm\)\/\(tabs\)"/);
+    assert.match(read("app/(asm)/profile.tsx"), /<PageScreen title="Profile" showBack backFallback="\/\(asm\)\/\(tabs\)">/);
+    assert.match(read("app/(asm)/notifications.tsx"), /<NotificationsView showBack \/>/);
+    assert.match(read("app/(asm)/messages/[peerId].tsx"), /backFallback="\/\(asm\)\/\(tabs\)\/messages"/);
+    assert.match(read("components/coming-soon.tsx"), /useGuardedBack\(backFallback\)/);
+    assert.match(read("components/page-screen.tsx"), /useGuardedBack\(backFallback\)/);
+    assert.match(read("features/messages/chat-screen.tsx"), /useGuardedBack\(backFallback as Href\)/);
+  });
+
+  it("the ASM profile signs out through the shared ConfirmModal hook", () => {
+    const profile = read("app/(asm)/profile.tsx");
+    assert.match(profile, /useSignOut\(\)/);
+    assert.match(profile, /\{signOutDialog\}/);
+  });
+});
+
 describe("Back and forward navigation have separate 300 ms gates", () => {
   function screens() {
     const clock = fakeClock();

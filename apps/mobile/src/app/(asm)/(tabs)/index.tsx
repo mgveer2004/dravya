@@ -1,17 +1,17 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
-import { useRouter } from "expo-router";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ActivityIndicator, Modal, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
-import { Banner } from "../../components/banner";
-import { Button } from "../../components/button";
-import { HomeHeader } from "../../components/home-header";
-import { ActionTile, Badge, Card, Grid, ProgressBar, SectionTitle, StatCard, type Tone } from "../../components/home-ui";
-import { formatRate, formatRatio } from "../../home/kpi";
-import { buildAsmHome, type BellCardView, type TeamMrRow, type TeamRouteStatus } from "../../home/asm-home-state";
-import { useAsmHome, useNotificationsSnapshot, useTerritory, useUnreadCount } from "../../home/use-home-data";
-import { useSession } from "../../session/session-context";
-import { colors, radii, spacing, touchTarget, typography } from "../../theme/tokens";
+import { Banner } from "../../../components/banner";
+import { Button } from "../../../components/button";
+import { HomeHeader } from "../../../components/home-header";
+import { ActionTile, Badge, Card, Grid, ProgressBar, SectionTitle, StatCard, type Tone } from "../../../components/home-ui";
+import { formatRate, formatRatio } from "../../../home/kpi";
+import { buildAsmHome, type BellCardView, type TeamMrRow, type TeamRouteStatus } from "../../../home/asm-home-state";
+import { useAsmHome, useNotificationsSnapshot, useTerritory, useUnreadCount } from "../../../home/use-home-data";
+import { useGuardedNavigate } from "../../../hooks/use-guarded-navigate";
+import { useSession } from "../../../session/session-context";
+import { colors, radii, spacing, touchTarget, typography } from "../../../theme/tokens";
 
 const BELL_TICK_MS = 15_000;
 
@@ -26,7 +26,7 @@ const TEAM_STATUS: Record<TeamRouteStatus, { label: string; tone: Tone }> = {
 
 /** ASM Home: team management and joint visits only. ASMs do not run solo routes, so there is no "own route" card. */
 export default function AsmHome() {
-  const router = useRouter();
+  const open = useGuardedNavigate();
   const { actions } = useSession();
   const asm = useAsmHome();
   const territory = useTerritory();
@@ -57,7 +57,7 @@ export default function AsmHome() {
     }
   }, [actions, asm, territory, notifications]);
 
-  const openApprovals = () => router.push("/(asm)/approvals");
+  const openApprovals = () => open("/(asm)/(tabs)/approvals");
 
   return (
     <SafeAreaView style={styles.safe} edges={["top", "left", "right"]}>
@@ -150,11 +150,10 @@ export default function AsmHome() {
         <View style={styles.section}>
           <SectionTitle>Shortcuts</SectionTitle>
           <Grid>
-            <ActionTile label="Route Planner" icon="map-outline" onPress={() => router.push("/(asm)/routes")} />
-            <ActionTile label="Add Doctor / Chemist" icon="add-circle-outline" onPress={() => router.push("/(asm)/add-entity")} />
-            <ActionTile label="Directory" icon="people-outline" onPress={() => router.push("/(asm)/directory")} />
-            <ActionTile label="My Planner" icon="calendar-outline" onPress={() => router.push("/(asm)/planner")} />
-            <ActionTile label="Notifications" icon="notifications-outline" badge={unread} onPress={() => router.push("/(asm)/notifications")} />
+            <ActionTile label="Route Planner" icon="map-outline" onPress={() => open("/(asm)/(tabs)/routes")} />
+            <ActionTile label="Live MR Map" icon="navigate-outline" onPress={() => open("/(asm)/live-map")} />
+            <ActionTile label="My Team" icon="people-outline" onPress={() => open("/(asm)/(tabs)/team")} />
+            <ActionTile label="Notifications" icon="notifications-outline" badge={unread} onPress={() => open("/(asm)/notifications")} />
           </Grid>
         </View>
       </ScrollView>

@@ -1,5 +1,6 @@
 import type { DirectMessage } from "@dravya/shared";
 import Ionicons from "@expo/vector-icons/Ionicons";
+import type { Href } from "expo-router";
 import { useCallback, useState, type ReactNode } from "react";
 import { FlatList, KeyboardAvoidingView, Platform, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
@@ -14,21 +15,30 @@ import { ActivityStateCard } from "../activity-logs/components/activity-state-ca
 import { ChatComposer } from "./components/chat-composer";
 import { MessageBubble } from "./components/message-bubble";
 import { PeerAvatar } from "./components/peer-avatar";
+import { chatEmptyText, composerPlaceholder, MESSAGES_ROLE_CONFIG, type MessagesRole } from "./messages-model";
 import { messagesPalette } from "./messages-palette";
 import { useMessageThread, useSendDirectMessage } from "./use-messages";
 
-/** 1-on-1 conversation with the MR's ASM: newest at the bottom (inverted list), composer pinned above the keyboard. */
-export function ChatScreen({ peerId }: { peerId: string }) {
+type ChatScreenProps = {
+  peerId: string;
+  role?: MessagesRole;
+  /** Where Back goes when the chat was opened without a screen beneath it (e.g. a deep link). */
+  backFallback?: string;
+};
+
+/** 1-on-1 conversation (MR ↔ their ASM): newest at the bottom (inverted list), composer pinned above the keyboard. */
+export function ChatScreen({ peerId, role = "MR", backFallback = MESSAGES_ROLE_CONFIG[role].chatBackFallback }: ChatScreenProps) {
   const userId = useUserId();
   const toast = useToast();
   const insets = useSafeAreaInsets();
-  const goBack = useGuardedBack("/(mr)/(tabs)/messages");
+  const goBack = useGuardedBack(backFallback as Href);
   const thread = useMessageThread(peerId);
   const sender = useSendDirectMessage(peerId);
   const [draft, setDraft] = useState("");
+  const copy = MESSAGES_ROLE_CONFIG[role];
 
-  const peerName = thread.peer?.full_name ?? "Your ASM";
-  const peerRole = thread.peer?.role ?? "ASM";
+  const peerName = thread.peer?.full_name ?? copy.peerFallbackName;
+  const peerRole = thread.peer?.role ?? copy.peerFallbackRole;
 
   const onChangeDraft = (text: string) => {
     setDraft(text);
@@ -87,9 +97,7 @@ export function ChatScreen({ peerId }: { peerId: string }) {
       <View style={styles.center}>
         <View style={styles.empty}>
           <PeerAvatar name={peerName} size={56} />
-          <Text style={styles.emptyText}>
-            Say hi to {thread.peer?.full_name ?? "your ASM"} — messages here are private between you and your ASM.
-          </Text>
+          <Text style={styles.emptyText}>{chatEmptyText(role, thread.peer?.full_name)}</Text>
         </View>
       </View>
     );
@@ -129,6 +137,7 @@ export function ChatScreen({ peerId }: { peerId: string }) {
           error={sender.error}
           onDismissError={sender.clearError}
           bottomInset={insets.bottom}
+          placeholder={composerPlaceholder(role, thread.peer?.full_name)}
         />
       </KeyboardAvoidingView>
     </SafeAreaView>

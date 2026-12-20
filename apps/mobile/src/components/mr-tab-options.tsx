@@ -7,10 +7,10 @@ import { getMrTabBarMetrics } from "./tab-bar-metrics";
 type IconName = keyof typeof Ionicons.glyphMap;
 
 /**
- * Icon-only 5-tab bar: white elevated surface, hairline top border, five equal 44dp+ touch targets, active icon inside a
- * soft champagne pill (48 x 36) in burnished gold, inactive icons in muted slate.
+ * Icon-only 5-tab bar shared by the MR and ASM shells: white elevated surface, hairline top border, five equal 44dp+ touch
+ * targets, active icon inside a soft champagne pill (48 x 36) in burnished gold, inactive icons in muted slate.
  */
-export function getMrTabScreenOptions(bottomInset: number): TabsScreenOptions {
+export function getPillTabScreenOptions(bottomInset: number): TabsScreenOptions {
   const { height, paddingBottom } = getMrTabBarMetrics(bottomInset);
   return {
     headerShown: false,
@@ -31,6 +31,8 @@ export function getMrTabScreenOptions(bottomInset: number): TabsScreenOptions {
     tabBarBadgeStyle: { backgroundColor: colors.status.error.fg, color: colors.textInverse, fontSize: 11, fontWeight: "700" },
   };
 }
+
+export const getMrTabScreenOptions = getPillTabScreenOptions;
 
 /** Outline icon when idle, filled icon on the champagne pill when focused. */
 export function pillTabIcon(active: IconName, inactive: IconName) {

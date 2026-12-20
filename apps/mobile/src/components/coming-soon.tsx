@@ -1,4 +1,5 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
+import type { Href } from "expo-router";
 import { StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useGuardedBack } from "../hooks/use-guarded-navigate";
@@ -14,11 +15,13 @@ export type ComingSoonProps = {
   icon?: keyof typeof Ionicons.glyphMap;
   /** Show a Back button (for screens opened from a shortcut rather than from the tab bar). */
   showBack?: boolean;
+  /** Where Go Back lands when there is no screen beneath this one. */
+  backFallback?: Href;
 };
 
 /** Reusable placeholder so a tab or shortcut that belongs to a later step never dead-ends or crashes. */
-export function ComingSoon({ title, step, description, icon = "construct-outline", showBack = false }: ComingSoonProps) {
-  const goBack = useGuardedBack("/");
+export function ComingSoon({ title, step, description, icon = "construct-outline", showBack = false, backFallback = "/" }: ComingSoonProps) {
+  const goBack = useGuardedBack(backFallback);
   return (
     <AmbientGoldCanvas>
       <SafeAreaView style={styles.safe} edges={["top", "left", "right"]}>

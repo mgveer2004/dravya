@@ -1,4 +1,5 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
+import type { Href } from "expo-router";
 import type { ReactNode } from "react";
 import { KeyboardAvoidingView, Platform, RefreshControl, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
@@ -12,14 +13,16 @@ type PageScreenProps = {
   subtitle?: string;
   /** Show a back arrow (screens opened from a shortcut rather than from the tab bar). */
   showBack?: boolean;
+  /** Where Back lands when there is no screen beneath this one. */
+  backFallback?: Href;
   refreshing?: boolean;
   onRefresh?: () => void;
   children: ReactNode;
 };
 
 /** Scrollable themed page on the ambient canvas with a title row; clears the bottom tab bar. */
-export function PageScreen({ title, subtitle, showBack = false, refreshing = false, onRefresh, children }: PageScreenProps) {
-  const goBack = useGuardedBack("/(mr)");
+export function PageScreen({ title, subtitle, showBack = false, backFallback = "/(mr)", refreshing = false, onRefresh, children }: PageScreenProps) {
+  const goBack = useGuardedBack(backFallback);
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const gutter = getScreenPadding(width);

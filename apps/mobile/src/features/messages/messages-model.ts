@@ -7,6 +7,51 @@ export const MESSAGE_PAGE_SIZE = 50;
 /** Live poll interval while the conversation is focused and online. */
 export const THREAD_POLL_MS = 6_000;
 
+export type MessagesRole = "MR" | "ASM";
+
+/** Per-role copy and routes for the shared Messages screens; the MR values are the original MR-only strings. */
+export const MESSAGES_ROLE_CONFIG = {
+  MR: {
+    listSubtitle: "Direct chat with your ASM",
+    emptyTitle: "No assigned ASM found yet",
+    emptyMessage: "Once you are assigned to an Area Sales Manager, you can chat with them here.",
+    threadBasePath: "/(mr)/messages",
+    chatBackFallback: "/(mr)/(tabs)/messages",
+    peerFallbackName: "Your ASM",
+    peerFallbackRole: "ASM",
+    emptyChatPeer: "your ASM",
+    privacyNote: "messages here are private between you and your ASM.",
+  },
+  ASM: {
+    listSubtitle: "Direct chat with your team",
+    emptyTitle: "No assigned MRs found yet",
+    emptyMessage: "Once MRs are assigned to your area, you can message them here.",
+    threadBasePath: "/(asm)/messages",
+    chatBackFallback: "/(asm)/(tabs)/messages",
+    peerFallbackName: "Your MR",
+    peerFallbackRole: "MR",
+    emptyChatPeer: "your MR",
+    privacyNote: "Messages here are private between you and this MR.",
+  },
+} as const satisfies Record<MessagesRole, Record<string, string>>;
+
+/** The chat route for one peer under the role's thread base path. */
+export function messageThreadHref(threadBasePath: string, peerId: string): string {
+  return `${threadBasePath}/${peerId}`;
+}
+
+/** Empty-conversation line: who to greet and the privacy note. */
+export function chatEmptyText(role: MessagesRole, peerFullName: string | null | undefined): string {
+  const config = MESSAGES_ROLE_CONFIG[role];
+  return `Say hi to ${peerFullName ?? config.emptyChatPeer} — ${config.privacyNote}`;
+}
+
+/** Composer hint: the MR always writes to their ASM; an ASM sees which MR the message goes to. */
+export function composerPlaceholder(role: MessagesRole, peerFullName: string | null | undefined): string {
+  if (role === "MR") return "Message your ASM...";
+  return peerFullName ? `Message ${peerFullName}...` : "Message your MR...";
+}
+
 export const messagesQueryKeys = {
   threads: (userId: string | null) => ["messages", "threads", userId] as const,
   thread: (userId: string | null, peerId: string) => ["messages", "thread", userId, peerId] as const,
@@ -119,9 +164,9 @@ export function describeSendError(err: unknown): string {
   if (err instanceof ApiError) {
     switch (err.code) {
       case "DM_PEER_NOT_FOUND":
-        return "This ASM is no longer active. Your message was not sent.";
+        return "This team member is no longer active. Your message was not sent.";
       case "DM_PEER_NOT_ALLOWED":
-        return "You can only message the ASM you report to.";
+        return "You can only message your direct reporting manager or team members.";
     }
     if (err.status === 429) return "Too many messages in a short time. Wait a moment, then tap Send.";
     if (err.status === 400) return "Message not sent. Check the text and try again.";
@@ -133,6 +178,6 @@ export function describeSendError(err: unknown): string {
 export function describeLoadError(err: unknown): string {
   if (err instanceof NetworkError) return "No internet connection. Messages need a connection — reconnect and tap Retry.";
   if (err instanceof ApiError && err.code === "DM_PEER_NOT_FOUND") return "This conversation is no longer available.";
-  if (err instanceof ApiError && err.code === "DM_PEER_NOT_ALLOWED") return "You can only message the ASM you report to.";
+  if (err instanceof ApiError && err.code === "DM_PEER_NOT_ALLOWED") return "You can only message your direct reporting manager or team members.";
   return "Couldn't load messages. Tap Retry.";
 }

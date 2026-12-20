@@ -17,6 +17,7 @@ type ChatComposerProps = {
   error: string | null;
   onDismissError: () => void;
   bottomInset: number;
+  placeholder?: string;
 };
 
 /** True while the software keyboard is up (the gesture-bar inset is then covered by the keyboard). */
@@ -36,7 +37,7 @@ function useKeyboardVisible(): boolean {
 }
 
 /** Bottom bar: dismissible send-error banner, multiline input, Send (disabled while empty or sending). */
-export function ChatComposer({ value, onChangeText, onSend, sending, error, onDismissError, bottomInset }: ChatComposerProps) {
+export function ChatComposer({ value, onChangeText, onSend, sending, error, onDismissError, bottomInset, placeholder = "Message your ASM..." }: ChatComposerProps) {
   const keyboardVisible = useKeyboardVisible();
   const canSend = value.trim().length > 0 && !sending;
   const paddingBottom = keyboardVisible ? spacing.xs : Math.max(bottomInset, spacing.xs);
@@ -57,7 +58,7 @@ export function ChatComposer({ value, onChangeText, onSend, sending, error, onDi
           <TextInput
             value={value}
             onChangeText={onChangeText}
-            placeholder="Message your ASM..."
+            placeholder={placeholder}
             placeholderTextColor={colors.placeholder}
             multiline
             maxLength={DIRECT_MESSAGE_MAX_LENGTH}

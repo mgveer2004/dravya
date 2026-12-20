@@ -10,7 +10,7 @@ import { colors, fontScale, getScreenPadding, spacing, touchTarget, typography }
 import { ActivityStateCard } from "../activity-logs/components/activity-state-card";
 import { MessagesWatermark } from "./components/messages-watermark";
 import { ThreadCard } from "./components/thread-card";
-import { describeLoadError } from "./messages-model";
+import { describeLoadError, MESSAGES_ROLE_CONFIG, messageThreadHref, type MessagesRole } from "./messages-model";
 import { messagesPalette } from "./messages-palette";
 import { useMessageThreadsOnFocus } from "./use-messages";
 
@@ -19,8 +19,14 @@ const BOTTOM_CLEARANCE = 96;
 /** The logo watermark only fills the empty space below a short thread list. */
 const WATERMARK_MAX_THREADS = 2;
 
-/** Messages tab: the MR's direct conversations (their assigned ASM). Online-only; refreshed on every focus. */
-export function MessagesListScreen() {
+type MessagesListScreenProps = {
+  role?: MessagesRole;
+  /** Chat routes are `${threadBasePath}/${peerId}`. */
+  threadBasePath?: string;
+};
+
+/** Messages tab: the caller's direct conversations (an MR's ASM, or an ASM's MRs). Online-only; refreshed on every focus. */
+export function MessagesListScreen({ role = "MR", threadBasePath = MESSAGES_ROLE_CONFIG[role].threadBasePath }: MessagesListScreenProps = {}) {
   const open = useGuardedNavigate();
   const userId = useUserId();
   const insets = useSafeAreaInsets();
@@ -28,6 +34,7 @@ export function MessagesListScreen() {
   const gutter = getScreenPadding(width);
   const threads = useMessageThreadsOnFocus();
   const [refreshing, setRefreshing] = useState(false);
+  const copy = MESSAGES_ROLE_CONFIG[role];
   const items = threads.data?.items ?? [];
   const showWatermark = items.length <= WATERMARK_MAX_THREADS;
 
@@ -45,7 +52,7 @@ export function MessagesListScreen() {
   ) : threads.error && !threads.data ? (
     <ActivityStateCard kind="error" message={describeLoadError(threads.error)} onRetry={() => void threads.refetch()} />
   ) : (
-    <ActivityStateCard kind="empty" title="No assigned ASM found yet" message="Once you are assigned to an Area Sales Manager, you can chat with them here." />
+    <ActivityStateCard kind="empty" title={copy.emptyTitle} message={copy.emptyMessage} />
   );
 
   return (
@@ -56,14 +63,14 @@ export function MessagesListScreen() {
             Messages
           </Text>
           <Text style={styles.subtitle} numberOfLines={1} maxFontSizeMultiplier={fontScale.header}>
-            Direct chat with your ASM
+            {copy.listSubtitle}
           </Text>
         </View>
         <FlatList
           style={styles.flex}
           data={items}
           keyExtractor={(thread) => thread.peer.id}
-          renderItem={({ item }) => <ThreadCard thread={item} myUserId={userId} onPress={() => open(`/(mr)/messages/${item.peer.id}` as Href)} />}
+          renderItem={({ item }) => <ThreadCard thread={item} myUserId={userId} onPress={() => open(messageThreadHref(threadBasePath, item.peer.id) as Href)} />}
           ItemSeparatorComponent={Separator}
           ListHeaderComponent={
             threads.error && threads.data ? <Banner tone="warning" message="Couldn't refresh. Showing the last loaded conversations." /> : undefined
