@@ -1,23 +1,27 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
+import { useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import { DravyaLogo } from "../../components/dravya-logo";
 import { PressableScale } from "../../components/pressable-scale";
 import { useGuardedNavigate } from "../../hooks/use-guarded-navigate";
 import { colors, fontScale, radii, spacing, touchTarget, typography } from "../../theme/tokens";
+import type { AsmZoneSummary } from "./asm-areas";
+import { AsmAreasDropdown } from "./asm-areas-dropdown";
 
 type AsmHomeHeaderProps = {
   greeting: string;
   name: string;
-  /** `Dev Jayanagar · +2 areas`; null hides the pill. */
-  areaSummary: string | null;
+  /** Zone pill + Assigned Areas sheet; null (territory not known yet) hides the pill. */
+  zone: AsmZoneSummary | null;
   dateLabel: string;
   unread: number;
   onOpenMenu: () => void;
 };
 
 /** MR-style top bar on the golden band: brand on the left; Live Map, Alerts and Menu on the right; then the greeting. */
-export function AsmHomeHeader({ greeting, name, areaSummary, dateLabel, unread, onOpenMenu }: AsmHomeHeaderProps) {
+export function AsmHomeHeader({ greeting, name, zone, dateLabel, unread, onOpenMenu }: AsmHomeHeaderProps) {
   const open = useGuardedNavigate();
+  const [areasOpen, setAreasOpen] = useState(false);
   return (
     <View style={styles.root}>
       <View style={styles.bar}>
@@ -40,23 +44,40 @@ export function AsmHomeHeader({ greeting, name, areaSummary, dateLabel, unread, 
       </View>
 
       <View style={styles.greetingBlock}>
-        <Text style={styles.greeting} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8} maxFontSizeMultiplier={fontScale.header} accessibilityRole="header">
-          {name ? `${greeting}, ${name}` : greeting}
-        </Text>
+        <View>
+          <Text style={styles.greeting} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8} maxFontSizeMultiplier={fontScale.header} accessibilityRole="header">
+            {name ? `${greeting}, ${name}` : greeting}
+          </Text>
+          <View style={styles.taglineRow}>
+            <View style={styles.accentBar} />
+            <Text style={styles.tagline} numberOfLines={1} maxFontSizeMultiplier={fontScale.header}>
+              Focused on Better Health.
+            </Text>
+          </View>
+        </View>
         <View style={styles.metaRow}>
-          {areaSummary ? (
-            <View style={styles.areaPill} accessible accessibilityLabel={`Your areas: ${areaSummary}`}>
-              <Ionicons name="location-outline" size={13} color={colors.status.info.fg} />
-              <Text style={styles.areaText} numberOfLines={1} maxFontSizeMultiplier={fontScale.header}>
-                {areaSummary}
+          {zone ? (
+            <PressableScale
+              accessibilityLabel={`Your territory: ${zone.pillLabel}. Tap to view assigned areas`}
+              onPress={() => setAreasOpen(true)}
+              hitSlop={4}
+              containerStyle={styles.zonePillWrap}
+              style={styles.zonePill}
+            >
+              <Ionicons name="location-outline" size={14} color={colors.goldText} />
+              <Text style={styles.zoneText} numberOfLines={1} maxFontSizeMultiplier={fontScale.header}>
+                {zone.pillLabel}
               </Text>
-            </View>
+              <Ionicons name="chevron-down" size={14} color={colors.goldText} />
+            </PressableScale>
           ) : null}
           <Text style={styles.date} numberOfLines={1} maxFontSizeMultiplier={fontScale.header}>
             {dateLabel}
           </Text>
         </View>
       </View>
+
+      {zone ? <AsmAreasDropdown visible={areasOpen} zone={zone} onClose={() => setAreasOpen(false)} /> : null}
     </View>
   );
 }
@@ -100,19 +121,23 @@ const styles = StyleSheet.create({
   badgeText: { fontSize: 10, lineHeight: 12, fontWeight: "800", color: colors.textInverse },
   greetingBlock: { gap: spacing.xs },
   greeting: { ...typography.display, color: colors.text },
+  taglineRow: { flexDirection: "row", alignItems: "center" },
+  /** Crimson bar tying the motto to the crimson triangles of the logo (same as MR Home). */
+  accentBar: { width: 2.5, height: 14, borderRadius: 2, marginRight: 8, backgroundColor: colors.medallionCrimson },
+  tagline: { flexShrink: 1, fontSize: 13, lineHeight: 18, fontWeight: "500", fontStyle: "italic", color: colors.textSecondary },
   metaRow: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: spacing.xs },
-  areaPill: {
+  zonePillWrap: { maxWidth: "78%" },
+  zonePill: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 4,
-    maxWidth: "70%",
-    height: 28,
-    paddingHorizontal: spacing.xs,
+    gap: 6,
+    minHeight: 40,
+    paddingHorizontal: spacing.sm,
     borderRadius: radii.pill,
-    backgroundColor: colors.status.info.bg,
+    backgroundColor: colors.goldBadge,
     borderWidth: 1,
-    borderColor: colors.status.info.border,
+    borderColor: colors.goldBorder,
   },
-  areaText: { fontSize: 12, lineHeight: 16, fontWeight: "700", color: colors.status.info.fg, flexShrink: 1 },
+  zoneText: { ...typography.label, fontWeight: "700", color: colors.goldText, flexShrink: 1 },
   date: { ...typography.caption, color: colors.textSecondary },
 });

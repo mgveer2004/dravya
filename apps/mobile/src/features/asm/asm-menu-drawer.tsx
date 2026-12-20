@@ -27,7 +27,7 @@ type AsmMenuDrawerProps = {
   visible: boolean;
   onClose: () => void;
   fullName: string;
-  /** Readable zone / Area line under the role pill (never raw codes when names exist). */
+  /** The Home zone pill text under the role pill (`BLR-ZONE-1 · 3 areas`); null hides it. */
   subtitle: string | null;
 };
 

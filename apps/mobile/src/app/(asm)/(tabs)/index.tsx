@@ -4,7 +4,6 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Banner } from "../../../components/banner";
 import { GoldenHeaderBand } from "../../../components/golden-header-band";
 import { StatusBarScrim } from "../../../components/status-bar-scrim";
-import { asmAreaSummary } from "../../../features/asm/asm-areas";
 import { AsmFieldAlerts } from "../../../features/asm/asm-field-alerts";
 import { AsmHomeHeader } from "../../../features/asm/asm-home-header";
 import { AsmKpiGrid } from "../../../features/asm/asm-kpi-grid";
@@ -39,7 +38,6 @@ export default function AsmHome() {
 
   const { view } = home;
   const fullName = state.authUser?.full_name ?? "";
-  const areaSummary = asmAreaSummary(home.areas);
   const unreadItems = useMemo(() => (notifications.loaded?.data.items ?? []).filter((item) => item.read_at === null), [notifications.loaded]);
   const openApprovals = () => open("/(asm)/(tabs)/approvals");
 
@@ -58,7 +56,7 @@ export default function AsmHome() {
         <AsmHomeHeader
           greeting={getIstGreeting()}
           name={firstName(fullName)}
-          areaSummary={areaSummary}
+          zone={home.zone}
           dateLabel={formatIstDateLabel(getCurrentIstDateString())}
           unread={unread}
           onOpenMenu={() => setMenuOpen(true)}
@@ -75,6 +73,7 @@ export default function AsmHome() {
         ) : (
           <>
             <AsmUrgentStrip bellCards={view.bellCards} adHocPending={view.approvals.adHoc} onOpenApprovals={openApprovals} />
+            <AsmMtdStrip mtd={view.kpi.mtd} />
             <AsmKpiGrid
               view={view}
               onActiveMrs={() => open("/(asm)/(tabs)/team")}
@@ -82,7 +81,6 @@ export default function AsmHome() {
               onApprovals={openApprovals}
               onEod={() => open("/(asm)/eod-reports")}
             />
-            <AsmMtdStrip mtd={view.kpi.mtd} />
             <AsmTeamToday team={view.team} stale={view.stale} truncated={view.teamTruncated} />
             <AsmFieldAlerts alerts={view.fieldAlerts} unreadNotifications={unreadItems} onViewAll={() => open("/(asm)/notifications")} />
             <AsmUpcoming events={view.upcoming} onOpenPlanner={() => open("/(asm)/planner")} />
@@ -91,7 +89,7 @@ export default function AsmHome() {
         )}
       </ScrollView>
       <StatusBarScrim />
-      <AsmMenuDrawer visible={menuOpen} onClose={() => setMenuOpen(false)} fullName={fullName} subtitle={areaSummary} />
+      <AsmMenuDrawer visible={menuOpen} onClose={() => setMenuOpen(false)} fullName={fullName} subtitle={home.zone?.pillLabel ?? null} />
     </View>
   );
 }

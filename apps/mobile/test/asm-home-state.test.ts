@@ -4,13 +4,13 @@ import type { MrSummaryResponse } from "@dravya/shared";
 import type { z } from "zod";
 import type { ApiClient } from "../src/api/client";
 import { createEndpoints } from "../src/api/endpoints";
-import type { BellCard, MyTerritoriesResponse } from "../src/api/read-models";
-import { areaLabel, asmAreaSummary, asmAreas, mrAreasFromTerritory } from "../src/features/asm/asm-areas";
+import type { BellCard } from "../src/api/read-models";
 import { alertSentence } from "../src/features/asm/asm-labels";
 import { pobFromSummary, pobRequestIds, teamPobByMr } from "../src/features/asm/team-pob";
 import { buildAsmHome, JOINT_VISIT_WINDOW_MINUTES, rankTeam, resolveBellCards, splitEod, visitRate } from "../src/home/asm-home-state";
 import { runMigrations } from "../src/storage/database";
 import { createHomeData, toBellCard } from "../src/sync/home-data";
+import { formatIstDateTime } from "../src/utils/ist-date";
 import { createTempSqliteDriver } from "./support/fakes";
 import { asmMrAreas, asmSource, TODAY, USER_ID, uuid } from "./support/home-fixtures";
 
@@ -188,8 +188,44 @@ describe("Visits Met: rate and consistent totals", () => {
   });
 
   it("MTD is met / planned targets month to date, plus did-not-meet", () => {
-    assert.deepEqual(buildAsmHome(asmSource(), NOW).kpi.mtd, { met: 90, planned: 120, rate: 75, didNotMeet: 10 });
+    assert.deepEqual(buildAsmHome(asmSource(), NOW).kpi.mtd, { met: 90, planned: 120, rate: 75, didNotMeet: 10, pobTotalInr: null, pobOrdersCount: null });
     assert.equal(buildAsmHome({ ...asmSource(), ist_date: "2026-11-30" }, NOW).kpi.mtd, null);
+  });
+
+  it("MTD POB comes from team_mtd: a real ₹0 stays 0, an older cache without it is null (shown as —)", () => {
+    const base = asmSource();
+    const withPob = buildAsmHome(asmSource({ team_mtd: { ...base.team_mtd, pob_total_inr: 6900, pob_orders_count: 3 } }), NOW).kpi.mtd;
+    assert.deepEqual([withPob?.pobTotalInr, withPob?.pobOrdersCount], [6900, 3]);
+    const zero = buildAsmHome(asmSource({ team_mtd: { ...base.team_mtd, pob_total_inr: 0, pob_orders_count: 0 } }), NOW).kpi.mtd;
+    assert.deepEqual([zero?.pobTotalInr, zero?.pobOrdersCount], [0, 0]);
+    const legacy = buildAsmHome(base, NOW).kpi.mtd;
+    assert.deepEqual([legacy?.pobTotalInr, legacy?.pobOrdersCount], [null, null]);
+  });
+});
+
+describe("Field alerts from an older snapshot", () => {
+  const alert = {
+    id: uuid(),
+    alert_type: "RED_ALERT" as const,
+    subject_user_id: uuid(),
+    subject_name: "Asha Rao",
+    target_name: "Dr. Mehta",
+    distance_meters: 120,
+    occurred_at: "2026-12-06T18:16:00.000Z",
+  };
+
+  it("today's snapshot passes its alerts through", () => {
+    assert.deepEqual(buildAsmHome(asmSource({ field_alerts: [alert] }), NOW).fieldAlerts, [alert]);
+  });
+
+  it("alert cards carry the full IST date and time", () => {
+    assert.equal(formatIstDateTime("2026-12-17T18:16:00.000Z"), "17 Dec, 11:46 PM");
+  });
+
+  it("a prior-day cache never shows yesterday's alerts as today's: unavailable (null), not an empty 'no alerts'", () => {
+    const view = buildAsmHome(asmSource({ ist_date: "2026-12-06", field_alerts: [alert] }), NOW);
+    assert.equal(view.stale, true);
+    assert.equal(view.fieldAlerts, null);
   });
 });
 
@@ -230,33 +266,6 @@ describe("My Team Today ranking", () => {
     const summary = { eod_detail: { bag_rollup: { samples: [], pob: { doctor_total_inr: 500, chemist_total_inr: 2055 } } } } as unknown as MrSummaryResponse;
     assert.equal(pobFromSummary(summary), 2555);
     assert.equal(pobFromSummary({} as MrSummaryResponse), null);
-  });
-});
-
-describe("ASM Area labels", () => {
-  const territory: MyTerritoriesResponse = {
-    role: "ASM",
-    zones: [
-      {
-        id: uuid(),
-        name: "Dev South",
-        region: { id: uuid(), code: "BLR", name: "Bengaluru" },
-        areas: [
-          { id: uuid(), code: "DEV-TST-01", name: "Dev Jayanagar", micro_areas: [], mr: { id: USER_ID, full_name: "Asha Rao", employee_code: null }, needs_mr: false },
-          { id: uuid(), code: "DEV-TST-02", name: "Dev Basavanagudi", micro_areas: [], mr: { id: USER_ID, full_name: "Asha Rao", employee_code: null }, needs_mr: false },
-          { id: uuid(), code: "DEV-TST-03", name: " ", micro_areas: [], mr: null, needs_mr: true },
-        ],
-      },
-    ],
-  };
-
-  it("shows readable names, never raw codes when a name exists", () => {
-    const areas = asmAreas(territory, []);
-    assert.equal(asmAreaSummary(areas), "Dev Jayanagar · +2 areas");
-    assert.equal(asmAreaSummary(areas.slice(0, 2)), "Dev Jayanagar · +1 area");
-    assert.equal(asmAreaSummary([]), null);
-    assert.equal(areaLabel({ code: "DEV-TST-03", name: " " }), "DEV-TST-03");
-    assert.deepEqual(mrAreasFromTerritory(territory), { [USER_ID]: ["Dev Jayanagar", "Dev Basavanagudi"] });
   });
 });
 

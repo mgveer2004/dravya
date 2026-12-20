@@ -3,9 +3,8 @@ import { useEffect, useMemo, useState } from "react";
 import { buildAsmHome, type TeamMrRow } from "../../home/asm-home-state";
 import { useAsmHome, useTerritory, useUserId } from "../../home/use-home-data";
 import { endpoints } from "../../services/runtime";
-import { useSession } from "../../session/session-context";
 import { getCurrentIstDateString } from "../../utils/ist-date";
-import { asmAreas, mrAreasFromTerritory } from "./asm-areas";
+import { asmZoneSummary, mrAreasFromTerritory } from "./asm-areas";
 import { loadTeamPob, pobRequestIds, teamPobByMr } from "./team-pob";
 
 const BELL_TICK_MS = 15_000;
@@ -17,7 +16,6 @@ const POB_STALE_MS = 60_000;
  * 15 s so its countdown stays honest and it disappears the moment it expires.
  */
 export function useAsmHomeView() {
-  const { state } = useSession();
   const asm = useAsmHome();
   const territory = useTerritory();
   const [now, setNow] = useState(() => new Date());
@@ -25,7 +23,7 @@ export function useAsmHomeView() {
   const source = asm.loaded?.data ?? null;
   const territoryData = territory.loaded?.data ?? null;
   const mrAreas = useMemo(() => mrAreasFromTerritory(territoryData), [territoryData]);
-  const areas = useMemo(() => asmAreas(territoryData, state.bootstrap?.territory.areas ?? []), [territoryData, state.bootstrap]);
+  const zone = useMemo(() => asmZoneSummary(territoryData), [territoryData]);
   const view = useMemo(() => (source ? buildAsmHome(source, now, mrAreas) : null), [source, now, mrAreas]);
   const hasLiveBell = (source?.bell_cards.length ?? 0) > 0;
 
@@ -35,13 +33,16 @@ export function useAsmHomeView() {
     return () => clearInterval(timer);
   }, [hasLiveBell]);
 
-  /** Pull-to-refresh: the ASM Home batch only (territory keeps its own 5-minute cache, so no duplicate read). */
+  /**
+   * Pull-to-refresh: the ASM Home batch plus one territory read, so an RBM's zone / area edit shows on demand. Mount
+   * never adds a territory request: the shared query keeps its 5-minute cache.
+   */
   const refetch = async () => {
-    await asm.refetch();
+    await Promise.allSettled([asm.refetch(), territory.refetch()]);
     setNow(new Date());
   };
 
-  return { view, areas, loaded: asm.loaded, error: asm.error, refetch };
+  return { view, zone, loaded: asm.loaded, error: asm.error, refetch };
 }
 
 /** Approvals tab badge: profiles + links + today's ad-hoc stops, from the cached ASM Home entry (no extra request). */

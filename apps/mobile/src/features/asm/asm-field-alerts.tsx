@@ -3,14 +3,14 @@ import type { NotificationItem, SlimFieldAlert } from "../../api/read-models";
 import { Badge } from "../../components/home-ui";
 import { notificationCategory } from "../../home/notification-meta";
 import { colors, spacing, typography } from "../../theme/tokens";
-import { formatIstTime } from "../../utils/ist-date";
+import { formatIstDateTime } from "../../utils/ist-date";
 import { alertBadge, alertSentence } from "./asm-labels";
 import { AsmHomeSection } from "./asm-home-section";
 
 const PREVIEW = 3;
 
 type AsmFieldAlertsProps = {
-  /** Today's field alerts; null when they could not be read. */
+  /** Today's field alerts; null when they could not be read or the snapshot is from an older day. */
   alerts: readonly SlimFieldAlert[] | null;
   /** Shown only when there are no field alerts today. */
   unreadNotifications: readonly NotificationItem[];
@@ -30,7 +30,7 @@ export function AsmFieldAlerts({ alerts, unreadNotifications, onViewAll }: AsmFi
           <View key={alert.id} style={[styles.row, index > 0 && styles.divider]} accessible accessibilityLabel={`${badge.label}. ${alertSentence(alert)}`}>
             <View style={styles.top}>
               <Badge label={badge.label} tone={badge.tone} />
-              <Text style={styles.time}>{formatIstTime(alert.occurred_at)}</Text>
+              <Text style={styles.time}>{formatIstDateTime(alert.occurred_at)}</Text>
             </View>
             <Text style={styles.body} numberOfLines={2}>
               {alertSentence(alert)}
@@ -44,7 +44,7 @@ export function AsmFieldAlerts({ alerts, unreadNotifications, onViewAll }: AsmFi
           <View key={item.id} style={[styles.row, index > 0 && styles.divider]} accessible accessibilityLabel={`${category.label}. ${item.title}`}>
             <View style={styles.top}>
               <Badge label={category.label} tone={category.tone} />
-              <Text style={styles.time}>{formatIstTime(item.created_at)}</Text>
+              <Text style={styles.time}>{formatIstDateTime(item.created_at)}</Text>
             </View>
             <Text style={styles.title} numberOfLines={1}>
               {item.title}

@@ -1,6 +1,30 @@
 import type { MyTerritoriesResponse } from "../../api/read-models";
 
-export type AsmArea = { id: string; code: string; name: string };
+type AsmZone = Extract<MyTerritoriesResponse, { role: "ASM" }>["zones"][number];
+
+export type AsmZoneArea = {
+  id: string;
+  /** Readable name, or the code when the name is blank. */
+  name: string;
+  /** Secondary code, null when it would just repeat `name`. */
+  code: string | null;
+  mrName: string | null;
+  /** Vacant: no MR assigned (`needs_mr`, or no MR name to show). */
+  needsMr: boolean;
+};
+
+export type AsmZoneGroup = { zoneId: string; zoneLabel: string; regionName: string | null; areas: AsmZoneArea[] };
+
+export type AsmZoneSummary = {
+  /** `BLR-ZONE-1`, or `No Zone Assigned`. */
+  primaryZoneLabel: string;
+  /** Profile Territory row: every zone code, comma separated, or `Not assigned yet`. */
+  territoryDisplay: string;
+  totalAreas: number;
+  /** Home / drawer pill: `BLR-ZONE-1 · 3 areas`, `BLR-ZONE-1 +1 · 8 areas`, or `No zone assigned`. */
+  pillLabel: string;
+  groups: AsmZoneGroup[];
+};
 
 /** The readable label of an Area: its name, or the code only when the name is blank. */
 export const areaLabel = (area: { code: string; name: string }): string => area.name.trim() || area.code;
@@ -18,16 +42,51 @@ export function mrAreasFromTerritory(territory: MyTerritoriesResponse | null): R
   return byMr;
 }
 
-/** Every Area across the ASM's zones; the /api/me bootstrap list until the territory query has answered. */
-export function asmAreas(territory: MyTerritoriesResponse | null, fallback: readonly AsmArea[]): AsmArea[] {
-  if (territory?.role !== "ASM") return [...fallback];
-  return territory.zones.flatMap((zone) => zone.areas.map((area) => ({ id: area.id, code: area.code, name: area.name })));
+const toCode = (value: string): string => value.trim().replace(/\s+/g, "-").replace(/-+/g, "-").toUpperCase();
+
+/** `BLR` + `ZONE 1` is `BLR-ZONE-1`; a name already carrying the region prefix is not prefixed twice. */
+export function formatZoneCode(zone: { name: string; region: { code: string | null } | null }): string {
+  const name = toCode(zone.name);
+  const region = toCode(zone.region?.code ?? "");
+  if (!region) return name || "ZONE";
+  if (!name) return region;
+  return name === region || name.startsWith(`${region}-`) ? name : `${region}-${name}`;
 }
 
-/** Header pill: `Dev Jayanagar · +2 areas`, a single Area alone, or null with none. */
-export function asmAreaSummary(areas: readonly { code: string; name: string }[]): string | null {
-  const first = areas[0];
-  if (!first) return null;
-  const extra = areas.length - 1;
-  return extra > 0 ? `${areaLabel(first)} · +${extra} area${extra === 1 ? "" : "s"}` : areaLabel(first);
+const plural = (count: number, noun: string): string => `${count} ${noun}${count === 1 ? "" : "s"}`;
+
+function toZoneArea(area: AsmZone["areas"][number]): AsmZoneArea {
+  const name = areaLabel(area);
+  const code = area.code.trim();
+  const mrName = area.mr?.full_name.trim() || null;
+  return { id: area.id, name, code: code && code !== name ? code : null, mrName, needsMr: area.needs_mr || mrName === null };
+}
+
+/**
+ * Zone pill, dropdown and Profile territory from the cached GET /api/my-territories answer. Null until the ASM payload
+ * is known, so a loading screen never claims "No zone assigned". Zones keep the server order (city, then zone name).
+ */
+export function asmZoneSummary(territory: MyTerritoriesResponse | null): AsmZoneSummary | null {
+  if (territory?.role !== "ASM") return null;
+  const groups = territory.zones.map(
+    (zone): AsmZoneGroup => ({
+      zoneId: zone.id,
+      zoneLabel: formatZoneCode(zone),
+      regionName: zone.region.name?.trim() || null,
+      areas: zone.areas.map(toZoneArea).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" })),
+    }),
+  );
+  const totalAreas = groups.reduce((sum, group) => sum + group.areas.length, 0);
+  const first = groups[0];
+  if (!first) {
+    return { primaryZoneLabel: "No Zone Assigned", territoryDisplay: "Not assigned yet", totalAreas: 0, pillLabel: "No zone assigned", groups };
+  }
+  const extraZones = groups.length - 1;
+  return {
+    primaryZoneLabel: first.zoneLabel,
+    territoryDisplay: groups.map((group) => group.zoneLabel).join(", "),
+    totalAreas,
+    pillLabel: `${first.zoneLabel}${extraZones > 0 ? ` +${extraZones}` : ""} · ${plural(totalAreas, "area")}`,
+    groups,
+  };
 }

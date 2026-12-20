@@ -204,6 +204,47 @@ describe("ASM shell never stacks duplicate screens", () => {
     assert.match(profile, /useSignOut\(\)/);
     assert.match(profile, /\{signOutDialog\}/);
   });
+
+  it("the Assigned Areas dropdown is covered by the scans above and never navigates or fetches", () => {
+    const dropdown = asmFeatureFiles.find(({ file }) => file.replace(/\\/g, "/") === "features/asm/asm-areas-dropdown.tsx");
+    assert.ok(dropdown, "asm-areas-dropdown.tsx is in the scanned features/asm set");
+    for (const banned of ["router.", "useRouter", "useGuardedNavigate", '"/(mr)', "useQuery", "useTerritory", "endpoints", "/api/"]) {
+      assert.equal(dropdown.source.includes(banned), false, banned);
+    }
+    assert.match(dropdown.source, /<SheetModal/);
+  });
+
+  it("only the shared useTerritory() hook reads territory on ASM Home, Profile and the dropdown", () => {
+    const directRead = /["'`]\/api\/my-territories|getMyTerritories\(|loadTerritory\(|fetchSharedTerritory\(/;
+    assert.deepEqual([...asmFiles, ...asmFeatureFiles].filter(({ source }) => directRead.test(source)).map(({ file }) => file), []);
+    assert.match(read("app/(asm)/profile.tsx"), /useTerritory\(\)/);
+    assert.match(read("features/asm/use-asm-home-view.ts"), /useTerritory\(\)/);
+  });
+
+  it("ASM Home: tagline under the greeting, zone pill opens the dropdown, MTD sits above the KPI grid", () => {
+    const home = read("app/(asm)/(tabs)/index.tsx");
+    const header = read("features/asm/asm-home-header.tsx");
+    assert.ok(header.indexOf("Focused on Better Health.") > header.indexOf("accessibilityRole=\"header\""), "tagline follows the greeting");
+    assert.match(header, /<AsmAreasDropdown/);
+    assert.match(header, /onPress=\{\(\) => setAreasOpen\(true\)\}/);
+    const order = ["<AsmHomeHeader", "<AsmUrgentStrip", "<AsmMtdStrip", "<AsmKpiGrid", "<AsmTeamToday", "<AsmFieldAlerts", "<AsmUpcoming"].map((tag) => home.indexOf(tag));
+    assert.ok(order.every((index) => index >= 0), "every section renders");
+    assert.deepEqual(order, [...order].sort((a, b) => a - b), "sections render in order with MTD above the KPI grid");
+    assert.match(home, /subtitle=\{home\.zone\?\.pillLabel \?\? null\}/);
+  });
+
+  it("Profile shows one Territory row instead of listing every area", () => {
+    const profile = read("app/(asm)/profile.tsx");
+    assert.match(profile, />Territory</);
+    assert.match(profile, /zone\?\.territoryDisplay/);
+    assert.equal(profile.includes("Assigned Areas"), false);
+  });
+
+  it("Field Alerts shows full IST date + time on alert and notification rows, never time-only", () => {
+    const alerts = read("features/asm/asm-field-alerts.tsx");
+    assert.equal(alerts.includes("formatIstTime"), false);
+    assert.equal(alerts.match(/formatIstDateTime\(/g)?.length, 2);
+  });
 });
 
 describe("Back and forward navigation have separate 300 ms gates", () => {

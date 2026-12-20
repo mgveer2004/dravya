@@ -60,13 +60,13 @@ export type AsmHomeView = {
     /** Ended routes vs started-or-planned workday routes still open. */
     eod: { submitted: number; pending: number } | null;
     /** Month to date; null when the snapshot is from an older month. */
-    mtd: (VisitTally & { didNotMeet: number }) | null;
+    mtd: (VisitTally & { didNotMeet: number; pobTotalInr: number | null; pobOrdersCount: number | null }) | null;
   };
   team: TeamMrRow[];
   teamTruncated: boolean;
   /** True when "today" figures come from a previous IST day (offline cold start the next morning). */
   stale: boolean;
-  /** Null when the read failed (rendered as unavailable, never as "no alerts"). */
+  /** Null when the read failed or the snapshot is from an older day (rendered as unavailable, never as "no alerts"). */
   fieldAlerts: SlimFieldAlert[] | null;
   upcoming: SlimPlannerEvent[] | null;
   upcomingHasMore: boolean;
@@ -206,12 +206,19 @@ export function buildAsmHome(source: AsmHomeSource, now: Date = new Date(), mrAr
       activeMrs: sameDay ? { started: team.filter((row) => isRouteStarted(row.status)).length, total } : null,
       visitsToday: sameDay ? tally(source.team_today.completed, source.team_today.planned) : null,
       eod: sameDay ? { submitted: eod.submitted.length, pending: eod.pending.length } : null,
-      mtd: sameMonth ? { ...tally(source.team_mtd.completed, source.team_mtd.planned), didNotMeet: source.team_mtd.did_not_meet } : null,
+      mtd: sameMonth
+        ? {
+            ...tally(source.team_mtd.completed, source.team_mtd.planned),
+            didNotMeet: source.team_mtd.did_not_meet,
+            pobTotalInr: source.team_mtd.pob_total_inr ?? null,
+            pobOrdersCount: source.team_mtd.pob_orders_count ?? null,
+          }
+        : null,
     },
     team,
     teamTruncated: source.team_today.mrs_truncated || source.routes_truncated,
     stale: !sameDay,
-    fieldAlerts: source.field_alerts,
+    fieldAlerts: sameDay ? source.field_alerts : null,
     upcoming: source.upcoming,
     upcomingHasMore: source.upcoming_has_more,
   };
