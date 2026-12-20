@@ -14,6 +14,7 @@ export * from "./me.ts";
 export * from "./messages.ts";
 export * from "./morning-bundle.ts";
 export * from "./mr-insights.ts";
+export * from "./mr-profile.ts";
 export * from "./my-planner.ts";
 export * from "./notifications.ts";
 export * from "./pagination.ts";

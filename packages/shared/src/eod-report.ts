@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { DeviationStatusSchema } from "./enums.ts";
 import { VisitSubmissionStatusSchema } from "./visits.ts";
 
 /**
@@ -36,7 +37,10 @@ export const EodDayHeaderSchema = z.strictObject({
 });
 export type EodDayHeader = z.infer<typeof EodDayHeaderSchema>;
 
-/** Closing records of the route day by outcome; `chemists_audited` counts met chemist visits. */
+/**
+ * Closing records of the route day by outcome; `chemists_audited` counts met chemist visits. Met counts follow
+ * Rule A (planned + approved / pending ad-hoc): a REJECTED ad-hoc visit stays on the cards but is not counted.
+ */
 export const EodDayKpisSchema = z.strictObject({
   doctors_met: count,
   doctors_did_not_meet: count,
@@ -67,7 +71,17 @@ export const ProfilingSummaryItemSchema = z.strictObject({
   answer: z.string(),
 });
 
-export const EodDoctorVisitSchema = z.strictObject({
+/**
+ * Visit cards are `z.object` (unknown keys stripped, not rejected) so an installed app keeps parsing when the server
+ * adds fields. `is_ad_hoc` / `deviation_status` are always sent by the server; optional only for older servers.
+ * `deviation_status` is null for a planned visit.
+ */
+const AdHocShape = {
+  is_ad_hoc: z.boolean().optional(),
+  deviation_status: DeviationStatusSchema.nullable().optional(),
+};
+
+export const EodDoctorVisitSchema = z.object({
   visit_id: z.uuid(),
   /** Null for a Did Not Meet (or legacy) visit that has no Step 4.5 form. */
   visit_log_id: z.uuid().nullable(),
@@ -82,10 +96,11 @@ export const EodDoctorVisitSchema = z.strictObject({
   private_note: z.string().nullable(),
   /** Manager callers only; never present for an MR. Empty for Visit 10+ and for Did Not Meet. */
   profiling_summary: z.array(ProfilingSummaryItemSchema).optional(),
+  ...AdHocShape,
 });
 export type EodDoctorVisit = z.infer<typeof EodDoctorVisitSchema>;
 
-export const EodChemistAuditSchema = z.strictObject({
+export const EodChemistAuditSchema = z.object({
   visit_id: z.uuid(),
   audit_id: z.uuid().nullable(),
   chemist_id: z.uuid(),
@@ -95,6 +110,7 @@ export const EodChemistAuditSchema = z.strictObject({
   visit_status: VisitSubmissionStatusSchema,
   occurred_at: z.iso.datetime(),
   audit_summary: z.string().min(1),
+  ...AdHocShape,
 });
 export type EodChemistAudit = z.infer<typeof EodChemistAuditSchema>;
 
@@ -125,7 +141,7 @@ export const EodDivertedStopSchema = z.strictObject({
 });
 export type EodDivertedStop = z.infer<typeof EodDivertedStopSchema>;
 
-export const EodDetailSchema = z.strictObject({
+export const EodDetailSchema = z.object({
   day_header: EodDayHeaderSchema,
   day_kpis: EodDayKpisSchema,
   bag_rollup: EodBagRollupSchema,

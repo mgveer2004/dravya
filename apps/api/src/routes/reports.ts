@@ -116,16 +116,12 @@ type ChemistRow = { new_chemists: number; existing_chemists: number; converted_i
 type MixPobRow = { doctors_met: number; chemists_met: number; pob_total_inr: number | string | bigint; pob_orders_count: number };
 
 /**
- * Per-MR KPI + met mix + POB + chemist lifecycle; used as a CTE (`per_mr`) by the team report.
- * `pob` mirrors eod-detail.ts exactly: met (ON_SITE / SUBMITTED_VIA_WATERMARK), non-INVALIDATED / non-REJECTED visits of the
- * route days in range, each priced by the latest doctor log / chemist audit of its route target.
+ * Rule A visits: met (ON_SITE / SUBMITTED_VIA_WATERMARK), non-INVALIDATED / non-REJECTED visits of the route days in
+ * range (one per route target), each priced by the latest doctor log / chemist audit of its route target. Mirrors
+ * eod-detail.ts exactly, so team-summary, the MR profile and the EOD bag agree to the rupee.
  */
-const PER_MR_CTE = `
-  kpi AS (
-    SELECT tgt.mr_id, ${KPI_AGGREGATES}, ${MET_MIX_AGGREGATES} FROM tgt GROUP BY tgt.mr_id
-  ),
-  pob_visits AS (
-    SELECT rp.mr_user_id AS mr_id, coalesce(dl.amount, 0) + coalesce(ca.amount, 0) AS amount
+export const ruleAVisitsSelect = (mrScope: string, from: string, to: string): string => `
+    SELECT rp.mr_user_id AS mr_id, v.target_type::text AS target_type, coalesce(dl.amount, 0) + coalesce(ca.amount, 0) AS amount
     FROM public.visits AS v
     JOIN public.route_plans AS rp ON rp.id = v.route_plan_id
     LEFT JOIN LATERAL (
@@ -142,12 +138,19 @@ const PER_MR_CTE = `
       ORDER BY x.created_at DESC, x.id DESC
       LIMIT 1
     ) AS ca ON true
-    WHERE rp.mr_user_id IN (SELECT id FROM mrs)
-      AND rp.plan_date BETWEEN $2::date AND $3::date
+    WHERE rp.mr_user_id IN (${mrScope})
+      AND rp.plan_date BETWEEN ${from}::date AND ${to}::date
       AND (v.doctor_id IS NOT NULL OR v.chemist_id IS NOT NULL)
       AND v.status::text IN ('ON_SITE', 'SUBMITTED_VIA_WATERMARK')
       AND v.deviation_status IS DISTINCT FROM 'INVALIDATED'
-      AND v.deviation_status IS DISTINCT FROM 'REJECTED'
+      AND v.deviation_status IS DISTINCT FROM 'REJECTED'`;
+
+/** Per-MR KPI + met mix + POB (Rule A visits) + chemist lifecycle; used as a CTE (`per_mr`) by the team report. */
+const PER_MR_CTE = `
+  kpi AS (
+    SELECT tgt.mr_id, ${KPI_AGGREGATES}, ${MET_MIX_AGGREGATES} FROM tgt GROUP BY tgt.mr_id
+  ),
+  pob_visits AS (${ruleAVisitsSelect("SELECT id FROM mrs", "$2", "$3")}
   ),
   pob AS (
     SELECT pv.mr_id, sum(pv.amount)::bigint AS pob_total_inr, count(*) FILTER (WHERE pv.amount > 0)::int AS pob_orders_count

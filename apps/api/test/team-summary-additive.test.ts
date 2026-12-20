@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { after, before, describe, it } from "node:test";
 import {
+  EodChemistAuditSchema,
+  EodDoctorVisitSchema,
   getQuestionsForStage,
   NOT_OBSERVED_OPTION_CODE,
   QUESTION_BANK_VERSION,
@@ -89,6 +91,29 @@ describe("TeamSummaryResponseSchema: additive fields and forward-compatible pars
   it("request query input stays strict: unknown keys (e.g. ?include=) are rejected", () => {
     assert.equal(TeamSummaryQuerySchema.safeParse({ include: "pob" }).success, false);
     assert.equal(TeamSummaryQuerySchema.safeParse({ from: "2026-12-01", to: "2026-12-20" }).success, true);
+  });
+});
+
+describe("EOD visit cards: optional is_ad_hoc / deviation_status and forward-compatible parsing", () => {
+  const card = { visit_id: ID_A, outcome: "MET", visit_status: "ON_SITE", occurred_at: "2026-12-20T05:30:00.000Z" };
+  const doctorCard = { ...card, visit_log_id: null, doctor_id: ID_B, doctor_name: "Dr. A", micro_area_name: null, core_summary: "Met.", private_note: null };
+  const chemistCard = { ...card, audit_id: null, chemist_id: ID_B, chemist_name: "Pharmacy A", micro_area_name: null, audit_summary: "Audited." };
+
+  it("parses legacy cards without the new fields, and cards carrying them", () => {
+    for (const [schema, legacy] of [[EodDoctorVisitSchema, doctorCard], [EodChemistAuditSchema, chemistCard]] as const) {
+      assert.ok(schema.safeParse(legacy).success);
+      const parsed = schema.parse({ ...legacy, is_ad_hoc: true, deviation_status: "REJECTED" });
+      assert.deepEqual([parsed.is_ad_hoc, parsed.deviation_status], [true, "REJECTED"]);
+      assert.equal(schema.parse({ ...legacy, is_ad_hoc: false, deviation_status: null }).deviation_status, null);
+      assert.equal(schema.safeParse({ ...legacy, deviation_status: "PENDING" }).success, false, "only the database enum values");
+    }
+  });
+
+  it("strips an unknown future key instead of throwing", () => {
+    for (const [schema, legacy] of [[EodDoctorVisitSchema, doctorCard], [EodChemistAuditSchema, chemistCard]] as const) {
+      const parsed = schema.parse({ ...legacy, future_card_stat: 7 }) as Json;
+      assert.equal("future_card_stat" in parsed, false);
+    }
   });
 });
 
@@ -259,6 +284,27 @@ describe("GET /api/reports/team-summary: met mix, POB and last_active_at (HTTP +
     const rejectedCard = (eod.chemist_audits as Json[]).find((a) => a.chemist_id === h.ent.Adrej);
     assert.equal(rejectedCard?.outcome, "MET", "the REJECTED ad-hoc visit stays on the EOD timeline");
     assert.ok((eod.doctor_visits as Json[]).some((v) => v.doctor_id === h.ent.Adok), "the APPROVED ad-hoc visit is listed");
+  });
+
+  it("eod_detail cards carry is_ad_hoc / deviation_status, and day_kpis follow Rule A (REJECTED ad-hoc listed, not counted)", async () => {
+    const eod = h.ok(await h.call("ASM1", "GET", `/api/reports/mr-summary?mrId=${h.uid("MR1")}&${today()}`)).eod_detail as Json;
+    const flags = (cards: Json[], key: string) =>
+      Object.fromEntries(cards.map((c) => [c[key], { is_ad_hoc: c.is_ad_hoc, deviation_status: c.deviation_status }]));
+    assert.deepEqual(flags(eod.doctor_visits, "doctor_id"), {
+      [h.ent.Gon20!]: { is_ad_hoc: false, deviation_status: null },
+      [h.ent.Qz0!]: { is_ad_hoc: false, deviation_status: null },
+      [h.ent.Gwm45!]: { is_ad_hoc: false, deviation_status: null },
+      [h.ent.Adok!]: { is_ad_hoc: true, deviation_status: "APPROVED" },
+    });
+    assert.deepEqual(flags(eod.chemist_audits, "chemist_id"), {
+      [h.ent.Clnk!]: { is_ad_hoc: false, deviation_status: null },
+      [h.ent.Adrej!]: { is_ad_hoc: true, deviation_status: "REJECTED" },
+    });
+    assert.deepEqual(eod.day_kpis, { doctors_met: 3, doctors_did_not_meet: 1, chemists_audited: 1, chemists_did_not_meet: 0 }, "Gon20 + Qz0 + Adok; Clnk only");
+
+    const mine = h.ok(await h.call("MR1", "GET", `/api/reports/mr-summary?${today()}`)).eod_detail as Json;
+    assert.deepEqual(mine.day_kpis, eod.day_kpis, "the MR's own EOD counts the same way");
+    assert.equal((mine.chemist_audits as Json[]).find((a) => a.chemist_id === h.ent.Adrej)?.deviation_status, "REJECTED");
   });
 
   it("limit=1 pages keep totals and ASM rows whole-scope (POB, met mix and KPIs across every MR)", async () => {

@@ -2,6 +2,7 @@ import {
   formatChemistAuditSummary,
   formatCoreVisitSummary,
   formatProfilingSummary,
+  type DeviationStatus,
   type EodBagRollup,
   type EodChemistAudit,
   type EodAutoDivertReasonCode,
@@ -37,8 +38,12 @@ const CLOSED_STATUSES = ["ON_SITE", "SUBMITTED_VIA_WATERMARK", "DID_NOT_MEET"];
 
 /** An ad-hoc visit invalidated at the 9:30 PM IST cutoff is never part of the day (visit cards, KPIs or Areas). */
 const VALID_VISIT = "v.deviation_status IS DISTINCT FROM 'INVALIDATED'";
-/** A REJECTED ad-hoc visit stays on the day's cards, but its POB never reaches the bag totals (team-summary mirrors this). */
+/**
+ * A REJECTED ad-hoc visit stays on the day's cards, but neither its POB (bag totals) nor its met count (`day_kpis`)
+ * reaches the day (Rule A; team-summary and the MR profile mirror this).
+ */
 const COUNTS_POB = "(v.deviation_status IS DISTINCT FROM 'REJECTED') AS counts_pob";
+const AD_HOC_COLUMNS = "v.deviation_status::text AS deviation_status, coalesce(rps.origin = 'MR_AD_HOC', false) AS is_ad_hoc";
 
 type RouteRow = {
   id: string;
@@ -54,6 +59,8 @@ type VisitBase = {
   occurred_at: Date | string;
   micro_area_name: string | null;
   counts_pob: boolean;
+  deviation_status: DeviationStatus | null;
+  is_ad_hoc: boolean;
 };
 type DoctorVisitRow = VisitBase &
   DoctorSummaryRow & { visit_log_id: string | null; doctor_id: string; doctor_name: string | null; visit_stage: number | null; private_note: string | null };
@@ -155,9 +162,11 @@ const DOCTOR_VISITS_SQL = `
            FROM jsonb_array_elements(l.samples_given) WITH ORDINALITY AS e(item, ord)
            JOIN public.products AS p ON p.id::text = e.item ->> 'productId'
          ), '[]'::jsonb) AS samples,
-         l.dispensing_pob_amount_inr AS pob_amount_inr, l.next_step_agreed AS next_step, l.private_note, ${COUNTS_POB}
+         l.dispensing_pob_amount_inr AS pob_amount_inr, l.next_step_agreed AS next_step, l.private_note, ${COUNTS_POB},
+         ${AD_HOC_COLUMNS}
   FROM public.visits AS v
   JOIN public.route_plans AS rp ON rp.id = v.route_plan_id
+  LEFT JOIN public.route_plan_stops AS rps ON rps.id = v.route_plan_stop_id
   LEFT JOIN LATERAL (
     SELECT x.id, x.visit_stage, x.did_not_meet_reason_code, x.did_not_meet_note, x.time_spent, x.evidence_ladder,
            x.products_detailed_ids, x.samples_given, x.dispensing_pob_amount_inr, x.next_step_agreed, x.private_note
@@ -177,7 +186,7 @@ const CHEMIST_AUDITS_SQL = `
          v.status::text AS visit_status, v.occurred_at,
          a.did_not_meet_reason_code AS dnm_reason_code,
          CASE WHEN a.did_not_meet_reason_code IS NOT NULL THEN a.did_not_meet_note ELSE v.did_not_meet_reason END AS dnm_reason,
-         a.pob_amount_inr, ${COUNTS_POB},
+         a.pob_amount_inr, ${COUNTS_POB}, ${AD_HOC_COLUMNS},
          coalesce((
            SELECT jsonb_agg(jsonb_build_object('product_name', p.name, 'status', s.status, 'shelf_units', s.shelf_units) ORDER BY p.name, p.id)
            FROM public.chemist_shelf_stocks AS s JOIN public.products AS p ON p.id = s.product_id
@@ -190,6 +199,7 @@ const CHEMIST_AUDITS_SQL = `
          ), '[]'::jsonb) AS rcpa
   FROM public.visits AS v
   JOIN public.route_plans AS rp ON rp.id = v.route_plan_id
+  LEFT JOIN public.route_plan_stops AS rps ON rps.id = v.route_plan_stop_id
   LEFT JOIN LATERAL (
     SELECT x.id, x.did_not_meet_reason_code, x.did_not_meet_note, x.pob_amount_inr
     FROM public.chemist_visit_audits AS x
@@ -303,6 +313,8 @@ export async function eodDetailOf(client: DbClient, input: { mrId: string; planD
       occurred_at: isoOf(row.occurred_at),
       core_summary: formatCoreVisitSummary(doctorSummaryInput(row, row.doctor_name), options),
       private_note: row.private_note,
+      is_ad_hoc: row.is_ad_hoc,
+      deviation_status: row.deviation_status,
     };
     if (answers === null) return visit;
     const logAnswers = row.visit_log_id && outcome === "MET" ? (answers.get(row.visit_log_id) ?? []) : [];
@@ -324,15 +336,18 @@ export async function eodDetailOf(client: DbClient, input: { mrId: string; planD
       visit_status: row.visit_status,
       occurred_at: isoOf(row.occurred_at),
       audit_summary: formatChemistAuditSummary(chemistSummaryInput(row, row.chemist_name), options),
+      is_ad_hoc: row.is_ad_hoc,
+      deviation_status: row.deviation_status,
     }),
   );
 
+  const metCount = (rows: readonly VisitBase[]) => rows.filter((row) => outcomeOf(row.visit_status) === "MET" && row.counts_pob).length;
   return {
     day_header: dayHeader,
     day_kpis: {
-      doctors_met: doctorVisits.filter((v) => v.outcome === "MET").length,
+      doctors_met: metCount(doctorRows),
       doctors_did_not_meet: doctorVisits.filter((v) => v.outcome === "DID_NOT_MEET").length,
-      chemists_audited: chemistAudits.filter((a) => a.outcome === "MET").length,
+      chemists_audited: metCount(chemistRows),
       chemists_did_not_meet: chemistAudits.filter((a) => a.outcome === "DID_NOT_MEET").length,
     },
     bag_rollup: bagRollupOf(doctorRows, chemistRows),

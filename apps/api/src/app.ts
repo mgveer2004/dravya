@@ -33,6 +33,7 @@ import { microAreaRoutes } from "./routes/micro-areas.ts";
 import { morningBundleRoutes } from "./routes/morning-bundle.ts";
 import { mrAssignmentRoutes } from "./routes/mr-assignments.ts";
 import { mrInsightRoutes } from "./routes/mr-insights.ts";
+import { mrProfileRoutes } from "./routes/mr-profile.ts";
 import { myPlannerRoutes } from "./routes/my-planner.ts";
 import { notificationRoutes } from "./routes/notifications.ts";
 import { productRoutes } from "./routes/products.ts";
@@ -121,6 +122,7 @@ export function createApp(deps: AppDeps): Express {
       ...notificationRoutes({ sessions: deps.sessions }),
       ...messageRoutes({ sessions: deps.sessions }),
       ...reportRoutes({ sessions: deps.sessions }),
+      ...mrProfileRoutes({ sessions: deps.sessions }),
       ...exportRoutes({ sessions: deps.sessions, limit: rateLimits.exportPerUser, ...(deps.exportGate ? { gate: deps.exportGate } : {}) }),
       ...meRoutes({ sessions: deps.sessions }),
       ...mrInsightRoutes({ sessions: deps.sessions }),

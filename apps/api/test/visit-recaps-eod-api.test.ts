@@ -220,6 +220,8 @@ describe("Pre-Gate 3: single-day EOD detail and territory-safe visit recaps (HTT
               audit_summary:
                 "You checked shelf stock for 2 products at Pharmacy Clnk. In stock: Paracetamol 650 (10 units). Out of stock: Cough Syrup. " +
                 "Chemist sees Dravya prescriptions regularly from Dr. Field Dlinked. POB recorded: ₹5,000.",
+              is_ad_hoc: false,
+              deviation_status: null,
             },
           ],
         );

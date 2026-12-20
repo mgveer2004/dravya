@@ -22,7 +22,8 @@ const DAY_MS = 86_400_000;
 export const inclusiveDays = (from: string, to: string): number =>
   (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / DAY_MS + 1;
 
-const rangeRefinements = <T extends { from?: string | undefined; to?: string | undefined }>(schema: z.ZodType<T>) =>
+/** `to` never before `from`, and at most REPORT_MAX_RANGE_DAYS inclusive days; checked only when both are given. */
+export const rangeRefinements = <T extends { from?: string | undefined; to?: string | undefined }>(schema: z.ZodType<T>) =>
   schema
     .refine((q) => q.from === undefined || q.to === undefined || q.from <= q.to, {
       path: ["to"],
