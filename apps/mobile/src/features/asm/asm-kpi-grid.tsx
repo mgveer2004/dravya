@@ -1,7 +1,7 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { PressableScale } from "../../components/pressable-scale";
-import type { AsmHomeView } from "../../home/asm-home-state";
+import { visitsMetCaption, type AsmHomeView } from "../../home/asm-home-state";
 import { colors, fontScale, radii, shadows, spacing, tabularNums, typography } from "../../theme/tokens";
 
 /** At or above this width the four tiles sit in one row (tablets, foldables open). */
@@ -39,7 +39,7 @@ export function AsmKpiGrid({ view, onActiveMrs, onVisits, onApprovals, onEod }: 
         icon="medkit-outline"
         label="Visits Met"
         value={visitsToday ? ratio(visitsToday.met, visitsToday.planned) : "—"}
-        caption={!visitsToday ? "planned targets today" : visitsToday.rate === null ? "no targets planned" : `${visitsToday.rate}% of planned targets`}
+        caption={visitsMetCaption(visitsToday)}
         onPress={onVisits}
       />
       <Tile

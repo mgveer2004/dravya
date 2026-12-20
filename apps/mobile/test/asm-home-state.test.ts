@@ -7,7 +7,7 @@ import { createEndpoints } from "../src/api/endpoints";
 import type { BellCard } from "../src/api/read-models";
 import { alertSentence } from "../src/features/asm/asm-labels";
 import { pobFromSummary, pobRequestIds, teamPobByMr } from "../src/features/asm/team-pob";
-import { buildAsmHome, JOINT_VISIT_WINDOW_MINUTES, rankTeam, resolveBellCards, splitEod, visitRate } from "../src/home/asm-home-state";
+import { buildAsmHome, JOINT_VISIT_WINDOW_MINUTES, rankTeam, resolveBellCards, splitEod, visitRate, visitsMetCaption } from "../src/home/asm-home-state";
 import { runMigrations } from "../src/storage/database";
 import { createHomeData, toBellCard } from "../src/sync/home-data";
 import { formatIstDateTime } from "../src/utils/ist-date";
@@ -202,7 +202,7 @@ describe("Visits Met: rate and consistent totals", () => {
       }),
       NOW,
     );
-    assert.deepEqual(empty.kpi.visitsToday, { met: 0, planned: 0, rate: null });
+    assert.deepEqual(empty.kpi.visitsToday, { met: 0, planned: 0, rate: null, doctorsMet: null, chemistsMet: null });
     assert.equal(empty.kpi.mtd?.rate, null);
 
     const noneMet = buildAsmHome(asmSource({ team_today: { ...base.team_today, planned: 7, completed: 0 }, team_mtd: { planned: 7, completed: 0, did_not_meet: 4 } }), NOW);
@@ -214,7 +214,26 @@ describe("Visits Met: rate and consistent totals", () => {
     const view = buildAsmHome(asmSource(), NOW);
     const sum = view.team.reduce((acc, row) => ({ met: acc.met + row.met, planned: acc.planned + row.planned }), { met: 0, planned: 0 });
     assert.deepEqual(sum, { met: 12, planned: 30 });
-    assert.deepEqual(view.kpi.visitsToday, { met: 12, planned: 30, rate: 40 });
+    assert.deepEqual(view.kpi.visitsToday, { met: 12, planned: 30, rate: 40, doctorsMet: null, chemistsMet: null });
+  });
+
+  it("carries the team doctor / chemist split: a real 0 stays 0, an older cache without it is null", () => {
+    const base = asmSource();
+    const split = buildAsmHome(asmSource({ team_today: { ...base.team_today, doctors_met: 8, chemists_met: 4 } }), NOW).kpi.visitsToday;
+    assert.deepEqual([split?.doctorsMet, split?.chemistsMet], [8, 4]);
+    const zero = buildAsmHome(asmSource({ team_today: { ...base.team_today, completed: 0, doctors_met: 0, chemists_met: 0 } }), NOW).kpi.visitsToday;
+    assert.deepEqual([zero?.doctorsMet, zero?.chemistsMet], [0, 0]);
+    const stale = buildAsmHome(asmSource({ ist_date: "2026-12-06", team_today: { ...base.team_today, doctors_met: 8, chemists_met: 4 } }), NOW);
+    assert.equal(stale.kpi.visitsToday, null);
+  });
+
+  it("Visits Met caption: split once something is met, else the planned-target rate; yesterday's snapshot stays generic", () => {
+    const tally = { met: 12, planned: 30, rate: 40, doctorsMet: 8, chemistsMet: 4 };
+    assert.equal(visitsMetCaption(tally), "8 Dr · 4 Ch met");
+    assert.equal(visitsMetCaption({ ...tally, doctorsMet: null, chemistsMet: null }), "40% of planned targets");
+    assert.equal(visitsMetCaption({ ...tally, met: 0, rate: 0, doctorsMet: 0, chemistsMet: 0 }), "0% of planned targets");
+    assert.equal(visitsMetCaption({ met: 0, planned: 0, rate: null, doctorsMet: 0, chemistsMet: 0 }), "no targets planned");
+    assert.equal(visitsMetCaption(null), "planned targets today");
   });
 
   it("MTD is met / planned targets month to date, plus did-not-meet", () => {
@@ -419,7 +438,7 @@ describe("loadAsmHome: one parallel batch, no lookup burst", () => {
     assert.equal(view.bellCards.length, 1);
     assert.equal(view.bellCards[0]?.targetName, "Dr. Mehta");
     assert.deepEqual(view.approvals, { adHoc: 1, profiles: 0, links: 1, total: 2, capped: false });
-    assert.deepEqual(view.kpi.visitsToday, { met: 0, planned: 7, rate: 0 });
+    assert.deepEqual(view.kpi.visitsToday, { met: 0, planned: 7, rate: 0, doctorsMet: null, chemistsMet: null });
     assert.deepEqual(view.fieldAlerts, []);
     assert.equal(view.upcoming?.[0]?.title, "Review Jayanagar plan");
   });

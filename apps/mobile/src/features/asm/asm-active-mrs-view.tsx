@@ -1,6 +1,6 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { ActivityIndicator, Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from "react-native";
+import { ActivityIndicator, StyleSheet, Text, View, type StyleProp, type ViewStyle } from "react-native";
 import { Banner } from "../../components/banner";
 import { Badge, type Tone } from "../../components/home-ui";
 import { PageScreen } from "../../components/page-screen";
@@ -9,6 +9,7 @@ import { useGuardedNavigate } from "../../hooks/use-guarded-navigate";
 import { useUserRefresh } from "../../hooks/use-user-refresh";
 import { colors, fontScale, radii, shadows, spacing, tabularNums, typography } from "../../theme/tokens";
 import { buildActiveMrsGroups, withRouteTimes, type ActiveMrCard, type InactiveMrCard, type InactiveMrStatus } from "./asm-active-mrs";
+import { FilterPills } from "./asm-filter-pills";
 import { useAsmHomeView } from "./use-asm-home-view";
 
 type Filter = "ALL" | "ACTIVE" | "INACTIVE";
@@ -90,31 +91,6 @@ export function AsmActiveMrsView() {
         </>
       )}
     </PageScreen>
-  );
-}
-
-function FilterPills({ value, options, onChange }: { value: Filter; options: { value: Filter; label: string }[]; onChange: (next: Filter) => void }) {
-  return (
-    <View style={styles.pills} accessibilityRole="radiogroup">
-      {options.map((option) => {
-        const selected = option.value === value;
-        return (
-          <Pressable
-            key={option.value}
-            accessibilityRole="radio"
-            accessibilityState={{ selected }}
-            accessibilityLabel={`Show ${option.label}`}
-            onPress={() => onChange(option.value)}
-            hitSlop={4}
-            style={[styles.pill, selected && styles.pillActive]}
-          >
-            <Text style={[styles.pillText, selected && styles.pillTextActive]} numberOfLines={1} maxFontSizeMultiplier={fontScale.header}>
-              {option.label}
-            </Text>
-          </Pressable>
-        );
-      })}
-    </View>
   );
 }
 
@@ -210,21 +186,6 @@ const styles = StyleSheet.create({
   spinner: { marginVertical: spacing.xl },
   empty: { ...typography.body, color: colors.textMuted, paddingVertical: spacing.sm },
   note: { ...typography.caption, color: colors.textMuted },
-  pills: { flexDirection: "row", gap: spacing.xs },
-  pill: {
-    flex: 1,
-    minHeight: 40,
-    paddingHorizontal: spacing.xs,
-    borderRadius: radii.pill,
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: colors.sectionSheet,
-    borderWidth: 1,
-    borderColor: colors.borderWarm,
-  },
-  pillActive: { backgroundColor: colors.surface, borderColor: colors.goldBorder },
-  pillText: { ...typography.label, color: colors.textSecondary },
-  pillTextActive: { color: colors.goldText },
   group: { gap: spacing.xs },
   groupTitle: { fontSize: 17, lineHeight: 22, fontWeight: "700", letterSpacing: -0.2, color: colors.text },
   card: {

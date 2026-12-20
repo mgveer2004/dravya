@@ -57,7 +57,8 @@ export type AsmHomeView = {
   kpi: {
     /** MRs on a route right now (started, not ended) / team size, plus today's ended routes. Null when the snapshot is from an older day. */
     activeMrs: { onRoute: number; ended: number; total: number; caption: string } | null;
-    visitsToday: VisitTally | null;
+    /** `doctorsMet + chemistsMet === met`; each is null when an older cache predates the split. */
+    visitsToday: (VisitTally & { doctorsMet: number | null; chemistsMet: number | null }) | null;
     /** Ended routes vs started-or-planned workday routes still open. */
     eod: { submitted: number; pending: number } | null;
     /** Month to date; null when the snapshot is from an older month. */
@@ -115,6 +116,13 @@ export function activeMrsCaption(onRoute: number, ended: number, total: number):
   if (onRoute > 0) return ended > 0 ? `${onRoute} on field · ${ended} done` : "On field right now";
   if (ended > 0) return `${ended} finished today`;
   return total > 0 ? "Not started yet" : "No MRs assigned";
+}
+
+/** One-line Visits Met tile caption: the doctor / chemist split once anything is met, else the planned-target rate. */
+export function visitsMetCaption(visits: AsmHomeView["kpi"]["visitsToday"]): string {
+  if (!visits) return "planned targets today";
+  if (visits.met > 0 && visits.doctorsMet !== null && visits.chemistsMet !== null) return `${visits.doctorsMet} Dr · ${visits.chemistsMet} Ch met`;
+  return visits.rate === null ? "no targets planned" : `${visits.rate}% of planned targets`;
 }
 
 /** Today's EOD split: an ended route is submitted; a planned or running workday route is pending; the rest owe none. */
@@ -211,7 +219,13 @@ export function buildAsmHome(source: AsmHomeSource, now: Date = new Date(), mrAr
     },
     kpi: {
       activeMrs: sameDay ? { onRoute, ended, total, caption: activeMrsCaption(onRoute, ended, total) } : null,
-      visitsToday: sameDay ? tally(source.team_today.completed, source.team_today.planned) : null,
+      visitsToday: sameDay
+        ? {
+            ...tally(source.team_today.completed, source.team_today.planned),
+            doctorsMet: source.team_today.doctors_met ?? null,
+            chemistsMet: source.team_today.chemists_met ?? null,
+          }
+        : null,
       eod: sameDay ? { submitted: eod.submitted.length, pending: eod.pending.length } : null,
       mtd: sameMonth
         ? {

@@ -18,6 +18,7 @@ export default function AsmLayout() {
       <Stack.Screen name="live-map" options={{ gestureEnabled: false }} />
       <Stack.Screen name="profile" />
       <Stack.Screen name="active-mrs" />
+      <Stack.Screen name="visits-met" />
       <Stack.Screen name="directory" />
       <Stack.Screen name="territories" />
       <Stack.Screen name="eod-reports" />

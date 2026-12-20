@@ -38,7 +38,7 @@ export type InactiveMrCard = {
 export type ActiveMrsGroups = { active: ActiveMrCard[]; inactive: InactiveMrCard[] };
 
 const MINUTE_MS = 60_000;
-const STATUS_LABEL: Record<InactiveMrStatus, string> = { ENDED: "Route ended", NOT_STARTED: "Not started", UNKNOWN: "Status unknown" };
+export const INACTIVE_STATUS_LABEL: Record<InactiveMrStatus, string> = { ENDED: "Route ended", NOT_STARTED: "Not started", UNKNOWN: "Status unknown" };
 
 const parseMs = (value: string | null | undefined): number | null => {
   if (!value) return null;
@@ -104,7 +104,7 @@ export function mrAreasMap(territory: MyTerritoriesResponse | null): Map<string,
 }
 
 /** `Jayanagar`, `Jayanagar +2`, `3 areas` (names not cached yet) or `No area assigned`. */
-function formatAreaLabel(names: readonly string[], assignedCount: number): string {
+export function formatAreaLabel(names: readonly string[], assignedCount: number): string {
   const [first] = names;
   if (first) return names.length > 1 ? `${first} +${names.length - 1}` : first;
   if (assignedCount > 0) return `${assignedCount} area${assignedCount === 1 ? "" : "s"}`;
@@ -152,7 +152,7 @@ export function buildActiveMrsGroups(
     }
     const status: InactiveMrStatus = isStaleDay ? "UNKNOWN" : hasMrEndedRouteToday(row) ? "ENDED" : "NOT_STARTED";
     const effectiveLastActiveAt = latestActivity(row);
-    const card = { ...base, status, statusLabel: STATUS_LABEL[status], effectiveLastActiveAt, lastActiveLabel: formatLastActiveAgo(effectiveLastActiveAt, nowMs) };
+    const card = { ...base, status, statusLabel: INACTIVE_STATUS_LABEL[status], effectiveLastActiveAt, lastActiveLabel: formatLastActiveAgo(effectiveLastActiveAt, nowMs) };
     inactive.push({ card, ms: parseMs(effectiveLastActiveAt) ?? Number.NEGATIVE_INFINITY });
   }
 

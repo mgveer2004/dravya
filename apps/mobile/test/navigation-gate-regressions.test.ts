@@ -133,6 +133,7 @@ describe("ASM shell never stacks duplicate screens", () => {
       "products.tsx",
       "profile.tsx",
       "territories.tsx",
+      "visits-met.tsx",
     ]);
     const layout = read("app/(asm)/_layout.tsx");
     assert.match(layout, /export const unstable_settings = \{ anchor: "\(tabs\)" \};/);
@@ -253,7 +254,33 @@ describe("ASM shell never stacks duplicate screens", () => {
     for (const banned of ["useQuery", "useTerritory", "endpoints", "/api/"]) assert.equal(view.includes(banned), false, banned);
     const mrHref = "open(`/(asm)/messages/${";
     assert.ok(teamToday.includes(mrHref) && view.includes(mrHref), "an MR row opens the same chat screen My Team Today opens");
-    assert.match(home, /<AsmVisitsSheet visible=\{visitsOpen\}/, "Visits Met keeps its sheet");
+  });
+
+  it("the Visits Met tile opens the Visits Met stack screen, which reuses the Home snapshot and opens MRs like Active MRs", () => {
+    const home = read("app/(asm)/(tabs)/index.tsx");
+    const layout = read("app/(asm)/_layout.tsx");
+    const screen = read("app/(asm)/visits-met.tsx");
+    const view = read("features/asm/asm-visits-met-view.tsx");
+    const model = read("features/asm/asm-visits-met.ts");
+    const activeMrs = read("features/asm/asm-active-mrs-view.tsx");
+    assert.match(home, /onVisits=\{\(\) => open\("\/\(asm\)\/visits-met"\)\}/);
+    for (const leftover of ["AsmVisitsSheet", "asm-visits-sheet", "visitsOpen", "Visits Met Today"]) assert.equal(home.includes(leftover), false, leftover);
+    assert.equal(asmFeatureFiles.some(({ file }) => file.replace(/\\/g, "/") === "features/asm/asm-visits-sheet.tsx"), false, "the old sheet is gone");
+    assert.match(layout, /<Stack\.Screen name="visits-met" \/>/);
+    assert.match(screen, /<AsmVisitsMetView \/>/);
+    for (const source of [screen, view]) {
+      for (const banned of ["router.push(", "useRouter", '"/(mr)', "/(mr)/", "useQuery", "useTerritory", "endpoints", "/api/"]) assert.equal(source.includes(banned), false, banned);
+    }
+    for (const source of [screen, view, model]) assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(source), false, "no hardcoded hex colors");
+    for (const banned of ["useQuery", "useTerritory", "endpoints", "fetch("]) assert.equal(model.includes(banned), false, banned);
+    assert.match(view, /const open = useGuardedNavigate\(\);/);
+    assert.match(view, /showBack\s+backFallback="\/\(asm\)\/\(tabs\)"/);
+    assert.match(view, /title="Visits Met"\s+subtitle="Planned targets met today"/);
+    assert.match(view, /useAsmHomeView\(\)/);
+    assert.match(view, /useUserRefresh\(/);
+    const mrHref = "open(`/(asm)/messages/${";
+    assert.ok(activeMrs.includes(mrHref) && view.includes(mrHref), "an MR row opens the same chat screen Active MRs opens");
+    for (const source of [view, activeMrs]) assert.match(source, /<FilterPills/, "both team lists share one pill bar");
   });
 
   it("the Month to Date strip is the espresso card with ivory numbers, sand labels and a gold POB", () => {

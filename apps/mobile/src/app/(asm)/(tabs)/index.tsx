@@ -12,7 +12,6 @@ import { AsmMtdStrip } from "../../../features/asm/asm-mtd-strip";
 import { AsmTeamToday } from "../../../features/asm/asm-team-today";
 import { AsmUpcoming } from "../../../features/asm/asm-upcoming";
 import { AsmUrgentStrip } from "../../../features/asm/asm-urgent-strip";
-import { AsmVisitsSheet } from "../../../features/asm/asm-visits-sheet";
 import { useAsmHomeView } from "../../../features/asm/use-asm-home-view";
 import { firstName } from "../../../home/territory-label";
 import { useNotificationsSnapshot, useUnreadCount } from "../../../home/use-home-data";
@@ -33,7 +32,6 @@ export default function AsmHome() {
   const notifications = useNotificationsSnapshot();
   const unread = useUnreadCount();
   const [menuOpen, setMenuOpen] = useState(false);
-  const [visitsOpen, setVisitsOpen] = useState(false);
   const pull = useUserRefresh(() => Promise.allSettled([home.refetch(), notifications.refetch()]));
 
   const { view } = home;
@@ -77,14 +75,13 @@ export default function AsmHome() {
             <AsmKpiGrid
               view={view}
               onActiveMrs={() => open("/(asm)/active-mrs")}
-              onVisits={() => setVisitsOpen(true)}
+              onVisits={() => open("/(asm)/visits-met")}
               onApprovals={openApprovals}
               onEod={() => open("/(asm)/eod-reports")}
             />
             <AsmTeamToday team={view.team} stale={view.stale} truncated={view.teamTruncated} />
             <AsmFieldAlerts alerts={view.fieldAlerts} unreadNotifications={unreadItems} onViewAll={() => open("/(asm)/notifications")} />
             <AsmUpcoming events={view.upcoming} onOpenPlanner={() => open("/(asm)/planner")} />
-            <AsmVisitsSheet visible={visitsOpen} view={view} onClose={() => setVisitsOpen(false)} />
           </>
         )}
       </ScrollView>
