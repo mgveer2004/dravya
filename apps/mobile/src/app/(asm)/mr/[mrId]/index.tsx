@@ -1,5 +1,5 @@
 import { useLocalSearchParams } from "expo-router";
-import { AsmMrProfileView } from "../../../features/asm/asm-mr-profile-view";
+import { AsmMrProfileView } from "../../../../features/asm/asm-mr-profile-view";
 
 function oneParam(value: string | string[] | undefined): string {
   if (Array.isArray(value)) return value[0] ?? "";

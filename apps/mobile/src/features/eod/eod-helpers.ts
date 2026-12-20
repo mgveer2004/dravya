@@ -15,7 +15,7 @@ export type EodWindow = {
 
 export type EodMonthGroup = { title: string; days: EodDay[] };
 
-export type EodTone = "success" | "info" | "warning" | "neutral";
+export type EodTone = "success" | "info" | "warning" | "error" | "neutral";
 
 export type RouteStatusDisplay = { label: string; tone: EodTone };
 

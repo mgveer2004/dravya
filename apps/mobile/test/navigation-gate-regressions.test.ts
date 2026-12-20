@@ -128,7 +128,8 @@ describe("ASM shell never stacks duplicate screens", () => {
       "eod-reports.tsx",
       "live-map.tsx",
       "messages/[peerId].tsx",
-      "mr/[mrId].tsx",
+      "mr/[mrId]/eod.tsx",
+      "mr/[mrId]/index.tsx",
       "notifications.tsx",
       "planner.tsx",
       "products.tsx",
@@ -237,6 +238,8 @@ describe("ASM shell never stacks duplicate screens", () => {
     assert.match(home, /subtitle=\{home\.zone\?\.pillLabel \?\? null\}/);
   });
 
+  const mrEodHref = /open\(`\/\(asm\)\/mr\/\$\{[\w.]+\}\/eod`\)/;
+
   it("the Active MRs tile opens the Active MRs stack screen, which reuses the Home snapshot and opens MRs like My Team Today", () => {
     const home = read("app/(asm)/(tabs)/index.tsx");
     const layout = read("app/(asm)/_layout.tsx");
@@ -254,8 +257,7 @@ describe("ASM shell never stacks duplicate screens", () => {
     assert.match(view, /useAsmHomeView\(\)/);
     assert.match(view, /useUserRefresh\(/);
     for (const banned of ["useQuery", "useTerritory", "endpoints", "/api/"]) assert.equal(view.includes(banned), false, banned);
-    const mrHref = "open(`/(asm)/messages/${";
-    assert.ok(teamToday.includes(mrHref) && view.includes(mrHref), "an MR row opens the same chat screen My Team Today opens");
+    assert.ok(mrEodHref.test(teamToday) && mrEodHref.test(view), "an MR row opens the same MR EOD Report My Team Today opens");
   });
 
   it("the Visits Met tile opens the Visits Met stack screen, which reuses the Home snapshot and opens MRs like Active MRs", () => {
@@ -280,8 +282,7 @@ describe("ASM shell never stacks duplicate screens", () => {
     assert.match(view, /title="Visits Met"\s+subtitle="Planned targets met today"/);
     assert.match(view, /useAsmHomeView\(\)/);
     assert.match(view, /useUserRefresh\(/);
-    const mrHref = "open(`/(asm)/messages/${";
-    assert.ok(activeMrs.includes(mrHref) && view.includes(mrHref), "an MR row opens the same chat screen Active MRs opens");
+    assert.ok(mrEodHref.test(activeMrs) && mrEodHref.test(view), "an MR row opens the same MR EOD Report Active MRs opens");
     for (const source of [view, activeMrs]) assert.match(source, /<FilterPills/, "both team lists share one pill bar");
   });
 
@@ -314,8 +315,7 @@ describe("ASM shell never stacks duplicate screens", () => {
     assert.match(view, /useAsmHomeView\(\)/);
     assert.match(view, /useUserRefresh\(/);
     assert.match(view, /<FilterPills/);
-    const mrHref = "open(`/(asm)/messages/${";
-    assert.ok(visitsMet.includes(mrHref) && view.includes(mrHref), "an MR row opens the same chat screen Visits Met opens");
+    assert.ok(mrEodHref.test(visitsMet) && mrEodHref.test(view), "an MR row opens the same MR EOD Report Visits Met opens");
   });
 
   it("the Team tab is the searchable My Team roster: cached Home snapshot only, guarded navigation, no pills or vacant Areas", () => {
@@ -354,13 +354,13 @@ describe("ASM shell never stacks duplicate screens", () => {
   });
 
   it("MR Profile: guarded Back and navigation, typed endpoints only, espresso tokens and no hex colors", () => {
-    const route = read("app/(asm)/mr/[mrId].tsx");
+    const route = read("app/(asm)/mr/[mrId]/index.tsx");
     const layout = read("app/(asm)/_layout.tsx");
     const view = read("features/asm/asm-mr-profile-view.tsx");
     const card = read("features/asm/asm-mr-month-card.tsx");
     const model = read("features/asm/asm-mr-profile.ts");
     const modal = read("features/asm/asm-pob-target-modal.tsx");
-    assert.match(layout, /<Stack\.Screen name="mr\/\[mrId\]" \/>/);
+    assert.match(layout, /<Stack\.Screen name="mr\/\[mrId\]\/index" \/>/);
     assert.match(route, /useLocalSearchParams/);
     assert.match(route, /<AsmMrProfileView mrId=\{oneParam\(params\.mrId\)\} \/>/);
     for (const [name, source] of Object.entries({ route, view, card, model, modal })) {
@@ -374,8 +374,8 @@ describe("ASM shell never stacks duplicate screens", () => {
     assert.match(view, /showBack\s+backFallback="\/\(asm\)\/\(tabs\)\/team"/);
     assert.match(view, /const open = useGuardedNavigate\(\);/);
     assert.match(view, /open\(`\/\(asm\)\/messages\/\$\{mrId\}`\)/);
-    assert.match(view, /\/\/ Step 5\.5D: switch to \/\(asm\)\/mr\/\$\{mrId\}\/eod/);
-    assert.match(view, /open\("\/\(asm\)\/eod-reports"\)/);
+    assert.match(view, /label="View Daily EOD Report"[\s\S]{0,160}onPress=\{\(\) => open\(`\/\(asm\)\/mr\/\$\{mrId\}\/eod`\)\}/);
+    assert.equal(view.includes("Step 5.5"), false, "the placeholder comment is gone");
     assert.match(view, /useAsmHomeView\(\)/, "today's EOD line comes from the cached Home snapshot");
     assert.match(view, /queryKey: \[MR_PROFILE_QUERY_KEY, mrId, nav\.monthYear\]/);
     assert.match(view, /placeholderData: keepPreviousData/);
@@ -392,6 +392,104 @@ describe("ASM shell never stacks duplicate screens", () => {
     assert.match(card, /disabled=\{!nav\.canGoOlder\}/);
     assert.match(card, /disabled=\{!nav\.canGoNewer\}/);
     assert.match(card, /width: touchTarget\.min,\s+height: touchTarget\.min,/);
+  });
+
+  it("MR EOD Report: nested route, guarded Back, typed endpoint only, no MR outbox, tokens only", () => {
+    const layout = read("app/(asm)/_layout.tsx");
+    const sources = {
+      route: read("app/(asm)/mr/[mrId]/eod.tsx"),
+      model: read("features/asm/asm-mr-eod.ts"),
+      hook: read("features/asm/use-asm-mr-eod.ts"),
+      view: read("features/asm/asm-mr-eod-view.tsx"),
+      switcher: read("features/asm/asm-mr-switcher-sheet.tsx"),
+      questionnaire: read("features/asm/asm-questionnaire-sheet.tsx"),
+    };
+    assert.match(layout, /<Stack\.Screen name="mr\/\[mrId\]\/eod" \/>/);
+    assert.match(sources.route, /useLocalSearchParams/);
+    assert.match(sources.route, /<AsmMrEodView mrId=\{oneParam\(params\.mrId\)\} dateParam=\{oneParam\(params\.date\)\} \/>/);
+    for (const [name, source] of Object.entries(sources)) {
+      for (const banned of ["router.push(", "useRouter", '"/(mr)', "/(mr)/", "storage/outbox", "sync/outbox-flusher", "use-eod-report", "flushNow", "EodPendingBanner"]) {
+        assert.equal(source.includes(banned), false, `${name}: ${banned}`);
+      }
+      assert.equal(/(^|[^.\w])fetch\(/.test(source), false, `${name}: no direct fetch()`);
+      assert.equal(/["'`]\/api\//.test(source), false, `${name}: no direct /api/ path`);
+      assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(source), false, `${name}: no hardcoded hex colors`);
+      assert.equal(/rgba?\(/.test(source), false, `${name}: no inline rgba colors`);
+    }
+    assert.match(sources.hook, /queryKey: asmMrEodQueryKey\(mrId, date\)/);
+    assert.match(sources.hook, /staleTime: eodSummaryStaleTime\(date, todayIst\)/);
+    assert.match(sources.hook, /endpoints\.getMrSummary\(\{ from: date, to: date, mrId \}, signal\)/);
+    assert.match(sources.hook, /toEodReportState\(/);
+    assert.match(sources.model, /export const ASM_MR_EOD_QUERY_KEY = "asm-mr-eod";/);
+    for (const banned of ["react-native", "useQuery", "endpoints", "Date.now(", "new Date()"]) assert.equal(sources.model.includes(banned), false, `pure model: ${banned}`);
+
+    const { view, switcher, questionnaire } = sources;
+    assert.match(view, /title="Daily EOD Report"/);
+    assert.match(view, /showBack\s+backFallback="\/\(asm\)\/eod-reports"/);
+    assert.match(view, /const open = useGuardedNavigate\(\);/);
+    assert.match(view, /open\(`\/\(asm\)\/mr\/\$\{activeMrId\}`\)/, "Profile action");
+    assert.match(view, /open\(`\/\(asm\)\/messages\/\$\{activeMrId\}`\)/, "Chat action");
+    assert.match(view, /useAsmHomeView\(\)/, "the switcher roster comes from the cached Home snapshot");
+    assert.match(view, /buildTeamRoster\(/);
+    assert.equal(view.includes("useQuery"), false, "the view's only request is the EOD hook");
+    assert.match(view, /<EodDateBar/);
+    assert.match(view, /<EodDatePickerSheet/);
+    assert.match(view, /<EodHeaderCard header=\{view\.header\} noteLabel=\{MR_NOTE_LABEL\} \/>/);
+    assert.match(view, /const MR_NOTE_LABEL = "MR's EOD note";/);
+    assert.match(view, /onPressQuestionnaire=\{onPressQuestionnaire\}/);
+    assert.match(view, /coachingNotes\.length > 0 \? <CoachingNotesCard/);
+    const order = ["<EodKpiGrid", "<EodBagCard", "<CoachingNotesCard notes", 'title="Doctors Visited"', 'title="Chemist Audits"', "<EodDivertedList"].map((tag) =>
+      view.indexOf(tag),
+    );
+    assert.ok(order.every((index) => index >= 0), "every EOD section renders");
+    assert.deepEqual(order, [...order].sort((a, b) => a - b), "sections render in order");
+    for (const token of ["colors.espresso,", "colors.espressoBorder", "colors.espressoGold", "colors.onEspressoMuted"]) {
+      assert.ok(view.includes(token), token);
+    }
+    assert.match(view, /color: colors\.onEspresso \}/);
+    assert.match(view, /width: touchTarget\.min, height: touchTarget\.min/);
+    assert.match(view, /onRefresh=\{validId \? eod\.refresh : undefined\}/);
+    assert.match(sources.hook, /useUserRefresh\(refetch\)/);
+
+    assert.match(switcher, /<SheetModal visible=\{visible\} title="Switch MR"/);
+    assert.match(switcher, /filterTeamRoster\(rows, query\)/);
+    assert.match(switcher, /accessibilityState=\{\{ selected: active \}\}/);
+    for (const banned of ["useQuery", "endpoints", "useGuardedNavigate"]) assert.equal(switcher.includes(banned), false, `switcher: ${banned}`);
+
+    assert.match(questionnaire, /<SheetModal/);
+    assert.match(questionnaire, /MR Note/);
+    assert.match(questionnaire, /Filled Questionnaire · \$\{answers\.length\}/);
+    for (const banned of ["useQuery", "endpoints", "useGuardedNavigate"]) assert.equal(questionnaire.includes(banned), false, `questionnaire: ${banned}`);
+
+    const list = read("features/eod/components/eod-visit-list.tsx");
+    assert.match(list, /onPressQuestionnaire && answers > 0/);
+    assert.match(list, /minHeight: 40/);
+    assert.match(list, /accessibilityRole="button"/);
+  });
+
+  it("every ASM MR entry point opens the MR EOD Report through useGuardedNavigate, with no Step 5.5 leftovers", () => {
+    const entryPoints = [
+      "features/asm/asm-eod-reports-screen.tsx",
+      "features/asm/asm-mr-profile-view.tsx",
+      "features/asm/asm-visits-met-view.tsx",
+      "features/asm/asm-todays-pob-view.tsx",
+      "features/asm/asm-active-mrs-view.tsx",
+      "features/asm/asm-team-today.tsx",
+    ];
+    for (const file of entryPoints) {
+      const source = read(file);
+      assert.match(source, /const open = useGuardedNavigate\(\);/, file);
+      assert.match(source, /open\(`\/\(asm\)\/mr\/\$\{[\w.]+\}\/eod`\)/, file);
+      assert.equal(source.includes("Step 5.5"), false, `${file}: no placeholder copy`);
+      assert.equal(source.includes("Opens your chat with this MR"), false, `${file}: hint matches the destination`);
+    }
+    const eodReports = read("features/asm/asm-eod-reports-screen.tsx");
+    const teamToday = read("features/asm/asm-team-today.tsx");
+    for (const source of [eodReports, teamToday]) {
+      assert.match(source, /open\(`\/\(asm\)\/messages\/\$\{row\.mrId\}`\)/, "the separate Message button still opens the chat");
+      assert.match(source, /accessibilityLabel=\{`Message \$\{row\.name\}`\} onPress=\{onMessage\}/);
+      assert.match(source, /onPress=\{onOpen\}/);
+    }
   });
 
   it("My Team Today reads POB from the cached team rows: no per-MR mr-summary fan-out anywhere on ASM Home", () => {

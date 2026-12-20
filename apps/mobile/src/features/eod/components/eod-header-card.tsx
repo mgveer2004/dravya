@@ -5,7 +5,7 @@ import type { EodHeaderView } from "../screen-model";
 import { ToneBadge } from "./eod-ui";
 
 /** Selected IST day, the route's Areas, its status, start / end times and the MR's own EOD note. */
-export function EodHeaderCard({ header }: { header: EodHeaderView }) {
+export function EodHeaderCard({ header, noteLabel = "Your EOD note" }: { header: EodHeaderView; noteLabel?: string }) {
   return (
     <View style={styles.card}>
       <View style={styles.top}>
@@ -26,8 +26,8 @@ export function EodHeaderCard({ header }: { header: EodHeaderView }) {
         <TimeCell icon="stop-circle-outline" label="Ended" value={header.endedText} />
       </View>
       {header.note ? (
-        <View style={styles.note} accessibilityLabel={`Your EOD note: ${header.note}`}>
-          <Text style={styles.noteLabel}>Your EOD note</Text>
+        <View style={styles.note} accessibilityLabel={`${noteLabel}: ${header.note}`}>
+          <Text style={styles.noteLabel}>{noteLabel}</Text>
           <Text style={styles.noteText}>{header.note}</Text>
         </View>
       ) : null}

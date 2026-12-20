@@ -29,7 +29,15 @@ export function AsmTeamToday({ team, stale, truncated }: { team: readonly TeamMr
     <AsmHomeSection title="My Team Today" right={<MetricToggle value={metric} onChange={setMetric} />} cardStyle={styles.card}>
       {team.length === 0 ? <Text style={[styles.muted, styles.pad]}>No MRs are reporting to you yet.</Text> : null}
       {ranked.map((row, index) => (
-        <TeamRow key={row.mrId} row={row} metric={metric} rank={index + 1} divider={index > 0} onMessage={() => open(`/(asm)/messages/${row.mrId}`)} />
+        <TeamRow
+          key={row.mrId}
+          row={row}
+          metric={metric}
+          rank={index + 1}
+          divider={index > 0}
+          onOpen={() => open(`/(asm)/mr/${row.mrId}/eod`)}
+          onMessage={() => open(`/(asm)/messages/${row.mrId}`)}
+        />
       ))}
       {stale ? <Text style={[styles.note, styles.pad]}>These numbers are from an earlier day. Pull down when online.</Text> : null}
       {truncated ? <Text style={[styles.note, styles.pad]}>Showing the first 100 MRs on your team.</Text> : null}
@@ -67,13 +75,22 @@ function metricText(row: RankedTeamRow, metric: TeamMetric): { value: string; su
   return { value: row.planned > 0 ? `${row.met} / ${row.planned} targets` : "No targets", sub: null };
 }
 
-function TeamRow({ row, metric, rank, divider, onMessage }: { row: RankedTeamRow; metric: TeamMetric; rank: number; divider: boolean; onMessage: () => void }) {
+type TeamRowProps = { row: RankedTeamRow; metric: TeamMetric; rank: number; divider: boolean; onOpen: () => void; onMessage: () => void };
+
+function TeamRow({ row, metric, rank, divider, onOpen, onMessage }: TeamRowProps) {
   const badge = TEAM_STATUS[row.status];
   const area = row.benched ? "Benched · no Area" : row.areaNames.length > 0 ? row.areaNames.join(", ") : `${row.assignedAreaCount} area${row.assignedAreaCount === 1 ? "" : "s"}`;
   const { value, sub } = metricText(row, metric);
   return (
     <View style={[styles.row, divider && styles.divider]}>
-      <View style={styles.rowMain} accessible accessibilityLabel={`${rank}. ${row.name}. ${area}. ${badge.label}. ${value}${sub ? `, ${sub}` : ""}.`}>
+      <PressableScale
+        accessibilityRole="button"
+        accessibilityLabel={`${rank}. ${row.name}. ${area}. ${badge.label}. ${value}${sub ? `, ${sub}` : ""}.`}
+        accessibilityHint={`Opens ${row.name}'s Daily EOD Report`}
+        onPress={onOpen}
+        containerStyle={styles.rowMainHit}
+        style={styles.rowMain}
+      >
         <View style={styles.rowTop}>
           <Text style={styles.name} numberOfLines={1} maxFontSizeMultiplier={fontScale.header}>
             {row.name}
@@ -92,8 +109,8 @@ function TeamRow({ row, metric, rank, divider, onMessage }: { row: RankedTeamRow
           </Text>
           <Badge label={badge.label} tone={badge.tone} />
         </View>
-      </View>
-      <PressableScale accessibilityLabel={`Message ${row.name}`} onPress={onMessage} style={styles.message}>
+      </PressableScale>
+      <PressableScale accessibilityRole="button" accessibilityLabel={`Message ${row.name}`} onPress={onMessage} style={styles.message}>
         <Ionicons name="chatbubble-ellipses-outline" size={20} color={colors.goldText} />
       </PressableScale>
     </View>
@@ -112,7 +129,8 @@ const styles = StyleSheet.create({
   toggleTextActive: { color: colors.goldText },
   row: { flexDirection: "row", alignItems: "center", gap: spacing.xs, paddingVertical: spacing.sm, paddingLeft: spacing.md, paddingRight: spacing.xs },
   divider: { borderTopWidth: 1, borderTopColor: colors.hairlineWarm },
-  rowMain: { flex: 1, minWidth: 0, gap: 6 },
+  rowMainHit: { flex: 1, minWidth: 0 },
+  rowMain: { gap: 6 },
   rowTop: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: spacing.xs },
   name: { ...typography.bodyStrong, color: colors.text, flex: 1 },
   value: { ...typography.label, ...tabularNums, color: colors.text },

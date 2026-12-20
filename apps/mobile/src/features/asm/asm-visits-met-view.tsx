@@ -41,8 +41,7 @@ export function AsmVisitsMetView() {
   // Yesterday's snapshot has no "today" counts to filter by, so only the full list is offered.
   const activeFilter: VisitsMetFilter = stale ? "all" : filter;
   const rows = useMemo(() => (model ? filterVisitsMetRows(model.rows, activeFilter) : []), [model, activeFilter]);
-  // Step 5.5 switches this to the MR EOD detail screen.
-  const openMr = (mrId: string) => open(`/(asm)/messages/${mrId}`);
+  const openMr = (mrId: string) => open(`/(asm)/mr/${mrId}/eod`);
 
   return (
     <PageScreen
@@ -124,7 +123,7 @@ function MrProgressCard({ row, onPress }: { row: VisitsMetRow; onPress: () => vo
   return (
     <PressableScale
       accessibilityLabel={`${row.fullName}. ${row.areaLabel}. ${row.statusLabel}. ${ratioLabel}${pct ? `, ${pct}` : ""}. ${split}.`}
-      accessibilityHint="Opens your chat with this MR"
+      accessibilityHint="Opens this MR's Daily EOD Report"
       onPress={onPress}
       style={styles.card}
     >

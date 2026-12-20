@@ -1,4 +1,4 @@
-import type { EodDetail, MrSummaryResponse } from "@dravya/shared";
+import type { DeviationStatus, EodDetail, MrSummaryResponse } from "@dravya/shared";
 import { formatInr } from "../performance/format";
 import { eodDayLabel, formatEodTime, formatUnits, getRouteStatusDisplay, type EodTone, type RouteStatusDisplay } from "./eod-helpers";
 
@@ -14,6 +14,12 @@ export const AREA_FALLBACK = "Assigned Area";
 export const DIVERT_NO_REASON = "No reason recorded.";
 export const AUTO_DIVERT_AT_CLOSE = "Auto-diverted when route closed at 11:30 PM.";
 export const AUTO_DIVERT_AT_END_ROUTE = "Auto-diverted when you ended the route.";
+export const AUTO_DIVERT_AT_END_ROUTE_MANAGER = "Auto-diverted when the route ended.";
+
+/** Whose EOD this is: the MR's own (2nd person, the default) or a manager reading one MR's day (3rd person). */
+export type EodViewer = "MR" | { kind: "MANAGER"; mrName?: string };
+
+export type EodViewOptions = { viewer?: EodViewer };
 
 export type EodHeaderView = {
   dateLabel: string;
@@ -43,6 +49,9 @@ export type EodBagView = {
 
 export type EodOutcomeBadge = { label: string; tone: EodTone };
 
+export type EodProfilingAnswer = { questionCode: string; question: string; answer: string };
+
+/** The optional fields are set on a manager's view only; the MR's own EOD cards never carry them. */
 export type EodVisitCard = {
   id: string;
   name: string;
@@ -51,6 +60,14 @@ export type EodVisitCard = {
   outcome: EodOutcomeBadge;
   summary: string;
   note: string | null;
+  isAdHoc?: boolean;
+  deviationStatus?: DeviationStatus | null;
+  /** Ad-hoc / rejected / invalidated pill beside the outcome; null for a planned visit. */
+  statusBadge?: EodOutcomeBadge | null;
+  /** The filled questionnaire (doctor visits V1–V9); empty for Visit 10+ and Did Not Meet. */
+  profiling?: readonly EodProfilingAnswer[];
+  /** A Did Not Meet (or legacy) visit has no submitted form. */
+  hasForm?: boolean;
 };
 
 export type EodDivertedCard = {
@@ -149,41 +166,72 @@ function bagOf(bag: EodDetail["bag_rollup"]): EodBagView {
   };
 }
 
-function doctorCardsOf(visits: EodDetail["doctor_visits"]): EodVisitCard[] {
+/**
+ * REJECTED and INVALIDATED visits stay on the timeline for audit but count toward neither the KPIs nor POB. A planned
+ * visit (not ad-hoc, no deviation) gets no pill.
+ */
+export function visitDeviationBadge(isAdHoc: boolean, deviationStatus: DeviationStatus | null): EodOutcomeBadge | null {
+  if (deviationStatus === "REJECTED") return { label: "Rejected · Excluded from POB", tone: "error" };
+  if (deviationStatus === "INVALIDATED") return { label: "Invalidated · Excluded", tone: "neutral" };
+  if (!isAdHoc) return null;
+  if (deviationStatus === "UNAPPROVED_DEVIATION") return { label: "Ad-Hoc · Pending", tone: "warning" };
+  if (deviationStatus === "APPROVED") return { label: "Ad-Hoc · Approved", tone: "info" };
+  return null;
+}
+
+type Wording = { manager: boolean; outsideTerritory: string; autoDivertAtEndRoute: string };
+
+function wordingOf(viewer: EodViewer): Wording {
+  if (viewer === "MR") return { manager: false, outsideTerritory: "no longer in your territory", autoDivertAtEndRoute: AUTO_DIVERT_AT_END_ROUTE };
+  const owner = viewer.mrName?.trim() ? `${viewer.mrName.trim()}'s` : "MR's";
+  return { manager: true, outsideTerritory: `no longer in ${owner} territory`, autoDivertAtEndRoute: AUTO_DIVERT_AT_END_ROUTE_MANAGER };
+}
+
+type AdHocFields = { is_ad_hoc?: boolean | undefined; deviation_status?: DeviationStatus | null | undefined };
+
+function managerFieldsOf(visit: AdHocFields, hasForm: boolean): Pick<EodVisitCard, "isAdHoc" | "deviationStatus" | "statusBadge" | "hasForm"> {
+  const isAdHoc = visit.is_ad_hoc ?? false;
+  const deviationStatus = visit.deviation_status ?? null;
+  return { isAdHoc, deviationStatus, statusBadge: visitDeviationBadge(isAdHoc, deviationStatus), hasForm };
+}
+
+function doctorCardsOf(visits: EodDetail["doctor_visits"], wording: Wording): EodVisitCard[] {
   return visits.map((visit) => ({
     id: visit.visit_id,
-    name: visit.doctor_name ?? "Doctor (no longer in your territory)",
+    name: visit.doctor_name ?? `Doctor (${wording.outsideTerritory})`,
     microArea: visit.micro_area_name,
     time: formatEodTime(visit.occurred_at),
     outcome: visit.outcome === "MET" ? { label: "Met", tone: "success" } : { label: "Did Not Meet", tone: "warning" },
     summary: visit.core_summary,
     note: textOrNull(visit.private_note),
+    ...(wording.manager ? managerFieldsOf(visit, visit.visit_log_id !== null) : {}),
   }));
 }
 
-function chemistCardsOf(audits: EodDetail["chemist_audits"]): EodVisitCard[] {
+function chemistCardsOf(audits: EodDetail["chemist_audits"], wording: Wording): EodVisitCard[] {
   return audits.map((audit) => ({
     id: audit.visit_id,
-    name: audit.chemist_name ?? "Chemist (no longer in your territory)",
+    name: audit.chemist_name ?? `Chemist (${wording.outsideTerritory})`,
     microArea: audit.micro_area_name,
     time: formatEodTime(audit.occurred_at),
     outcome: audit.outcome === "MET" ? { label: "Audited", tone: "success" } : { label: "Did Not Meet", tone: "warning" },
     summary: audit.audit_summary,
     note: null,
+    ...(wording.manager ? managerFieldsOf(audit, audit.audit_id !== null) : {}),
   }));
 }
 
 /** MR_DIVERTED shows the MR's reason; EOD_AUTO_DIVERT says whether the 11:30 PM auto-close or End Route closed it. */
-function divertedCardsOf(stops: EodDetail["diverted_stops"]): EodDivertedCard[] {
+function divertedCardsOf(stops: EodDetail["diverted_stops"], wording: Wording): EodDivertedCard[] {
   return stops.map((stop) => {
     const isDoctor = stop.entity_type === "DOCTOR";
     const kindLabel = isDoctor ? "Doctor" : "Chemist";
     const manual = stop.status === "MR_DIVERTED";
     const atEndRoute = stop.reason_code === "ROUTE_ENDED";
-    const fallback = manual ? DIVERT_NO_REASON : atEndRoute ? AUTO_DIVERT_AT_END_ROUTE : AUTO_DIVERT_AT_CLOSE;
+    const fallback = manual ? DIVERT_NO_REASON : atEndRoute ? wording.autoDivertAtEndRoute : AUTO_DIVERT_AT_CLOSE;
     return {
       id: stop.target_id,
-      name: stop.entity_name ?? `${kindLabel} (no longer in your territory)`,
+      name: stop.entity_name ?? `${kindLabel} (${wording.outsideTerritory})`,
       kindLabel,
       microArea: stop.micro_area_name,
       time: stop.occurred_at ? formatEodTime(stop.occurred_at) : null,
@@ -196,9 +244,10 @@ function divertedCardsOf(stops: EodDetail["diverted_stops"]): EodDivertedCard[] 
 }
 
 /** A no-route day with nothing logged collapses to one friendly card instead of a page of zeros. */
-export function buildEodView(response: MrSummaryResponse, todayIst: string): EodView {
+export function buildEodView(response: MrSummaryResponse, todayIst: string, options: EodViewOptions = {}): EodView {
   const detail = response.eod_detail;
   if (!detail) return { kind: "unavailable" };
+  const wording = wordingOf(options.viewer ?? "MR");
   const header = headerOf(detail, todayIst);
   const nothingLogged = detail.doctor_visits.length === 0 && detail.chemist_audits.length === 0;
   if (detail.day_header.route_status === "NO_ROUTE" && nothingLogged) return { kind: "no-route", header };
@@ -207,9 +256,9 @@ export function buildEodView(response: MrSummaryResponse, todayIst: string): Eod
     header,
     kpis: kpisOf(response.totals, detail.day_kpis),
     bag: bagOf(detail.bag_rollup),
-    doctorVisits: doctorCardsOf(detail.doctor_visits),
-    chemistAudits: chemistCardsOf(detail.chemist_audits),
-    divertedStops: divertedCardsOf(detail.diverted_stops),
+    doctorVisits: doctorCardsOf(detail.doctor_visits, wording),
+    chemistAudits: chemistCardsOf(detail.chemist_audits, wording),
+    divertedStops: divertedCardsOf(detail.diverted_stops, wording),
     doctorsEmpty: detail.doctor_visits.length === 0 ? NO_DOCTOR_VISITS_MESSAGE : null,
     chemistsEmpty: detail.chemist_audits.length === 0 ? NO_CHEMIST_AUDITS_MESSAGE : null,
   };

@@ -121,8 +121,7 @@ export function AsmMrProfileView({ mrId }: { mrId: string }) {
               label="View Daily EOD Report"
               variant="secondary"
               leadingIcon="document-text-outline"
-              // Step 5.5D: switch to /(asm)/mr/${mrId}/eod
-              onPress={() => open("/(asm)/eod-reports")}
+              onPress={() => open(`/(asm)/mr/${mrId}/eod`)}
             />
           </AsmHomeSection>
           <ContactCard profile={profile} />

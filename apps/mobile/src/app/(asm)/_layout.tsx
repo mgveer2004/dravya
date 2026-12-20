@@ -13,7 +13,8 @@ export default function AsmLayout() {
     <Stack screenOptions={{ headerShown: false, animation: "slide_from_right", contentStyle: { backgroundColor: colors.background } }}>
       <Stack.Screen name="(tabs)" />
       <Stack.Screen name="messages/[peerId]" />
-      <Stack.Screen name="mr/[mrId]" />
+      <Stack.Screen name="mr/[mrId]/index" />
+      <Stack.Screen name="mr/[mrId]/eod" />
       <Stack.Screen name="notifications" />
       {/* An edge swipe would fight map panning; the top-bar Back (or Android back) leaves. */}
       <Stack.Screen name="live-map" options={{ gestureEnabled: false }} />

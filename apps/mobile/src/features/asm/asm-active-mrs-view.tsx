@@ -41,7 +41,7 @@ export function AsmActiveMrsView() {
     () => (source ? buildActiveMrsGroups(withRouteTimes(source), home.territory, { isStaleDay: stale, nowMs }) : null),
     [source, home.territory, stale, nowMs],
   );
-  const openMr = (mrId: string) => open(`/(asm)/messages/${mrId}`);
+  const openMr = (mrId: string) => open(`/(asm)/mr/${mrId}/eod`);
   const total = groups ? groups.active.length + groups.inactive.length : 0;
 
   return (
@@ -154,7 +154,7 @@ type MrCardProps = {
 
 function MrCard({ dotStyle, name, area, badge, left, right, accessibilityLabel, onPress }: MrCardProps) {
   return (
-    <PressableScale accessibilityLabel={accessibilityLabel} accessibilityHint="Opens your chat with this MR" onPress={onPress} style={styles.card}>
+    <PressableScale accessibilityLabel={accessibilityLabel} accessibilityHint="Opens this MR's Daily EOD Report" onPress={onPress} style={styles.card}>
       <View style={styles.cardTop}>
         <View style={[styles.dot, dotStyle]} />
         <View style={styles.identity}>

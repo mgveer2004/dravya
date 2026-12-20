@@ -46,8 +46,7 @@ export function AsmTodaysPobView() {
   const filterable = model?.hasPobData ?? false;
   const activeFilter: TodaysPobFilter = filterable ? filter : "all";
   const rows = useMemo(() => (model ? filterTodaysPobRows(model.rows, activeFilter) : []), [model, activeFilter]);
-  // Step 5.5 switches this to the MR EOD detail screen.
-  const openMr = (mrId: string) => open(`/(asm)/messages/${mrId}`);
+  const openMr = (mrId: string) => open(`/(asm)/mr/${mrId}/eod`);
 
   return (
     <PageScreen
@@ -121,7 +120,7 @@ function MrPobCard({ row, showShare, onPress }: { row: TodaysPobRow; showShare: 
   return (
     <PressableScale
       accessibilityLabel={`${row.fullName}. ${row.areaLabel}. ${row.statusLabel}. POB ${amount}${orders ? `, ${orders}` : ""}${share ? `, ${share}` : ""}.`}
-      accessibilityHint="Opens your chat with this MR"
+      accessibilityHint="Opens this MR's Daily EOD Report"
       onPress={onPress}
       style={styles.card}
     >

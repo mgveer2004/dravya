@@ -17,11 +17,22 @@ type PageScreenProps = {
   backFallback?: Href;
   refreshing?: boolean;
   onRefresh?: () => void;
+  /** Compact actions at the right end of the title row (e.g. 44 x 44 icon buttons). */
+  headerRight?: ReactNode;
   children: ReactNode;
 };
 
 /** Scrollable themed page on the ambient canvas with a title row; clears the bottom tab bar. */
-export function PageScreen({ title, subtitle, showBack = false, backFallback = "/(mr)", refreshing = false, onRefresh, children }: PageScreenProps) {
+export function PageScreen({
+  title,
+  subtitle,
+  showBack = false,
+  backFallback = "/(mr)",
+  refreshing = false,
+  onRefresh,
+  headerRight,
+  children,
+}: PageScreenProps) {
   const goBack = useGuardedBack(backFallback);
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
@@ -53,7 +64,14 @@ export function PageScreen({ title, subtitle, showBack = false, backFallback = "
               </PressableScale>
             ) : null}
             <View style={styles.titles}>
-              <Text style={styles.title} numberOfLines={1} maxFontSizeMultiplier={fontScale.header} accessibilityRole="header">
+              <Text
+                style={styles.title}
+                numberOfLines={1}
+                adjustsFontSizeToFit={headerRight !== undefined}
+                minimumFontScale={0.8}
+                maxFontSizeMultiplier={fontScale.header}
+                accessibilityRole="header"
+              >
                 {title}
               </Text>
               {subtitle ? (
@@ -62,6 +80,7 @@ export function PageScreen({ title, subtitle, showBack = false, backFallback = "
                 </Text>
               ) : null}
             </View>
+            {headerRight}
           </View>
           {children}
         </ScrollView>
