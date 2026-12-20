@@ -19,6 +19,7 @@ import { HttpError, parseInput } from "../http/errors.ts";
 import { ALL_ROLES, type RouteSpec } from "../http/routes.ts";
 import { authOf } from "../middleware/require-auth.ts";
 import { eodDetailOf } from "./eod-detail.ts";
+import { isoOf } from "./visit-summary-rows.ts";
 import { personOf, uuidCursor, type PersonDto } from "./territory-common.ts";
 
 export type ReportDeps = { sessions: Sessions };
@@ -55,6 +56,7 @@ export function resolveReportRange(query: { from?: string | undefined; to?: stri
  */
 export const targetsSelect = (mrScope: string, from: string, to: string): string => `
     SELECT p.plan_date, p.mr_user_id AS mr_id, s.origin::text AS origin, s.deviation_status::text AS dev, t.status::text AS status,
+           t.target_type::text AS target_type,
            (v.id IS NOT NULL
             AND v.status::text IN ('ON_SITE', 'SUBMITTED_VIA_WATERMARK')
             AND (v.deviation_status IS NULL OR v.deviation_status::text IN ('APPROVED', 'UNAPPROVED_DEVIATION'))
@@ -95,14 +97,61 @@ const kpiOf = (row: Record<string, unknown>): KpiCounts =>
 const addKpi = (a: KpiCounts, b: KpiCounts): KpiCounts =>
   Object.fromEntries(KPI_COUNT_KEYS.map((key) => [key, a[key] + b[key]])) as KpiCounts;
 
+/** `completed` (same filter as KPI_AGGREGATES) split by target type, so doctors_met + chemists_met = completed. */
+const MET_MIX_AGGREGATES = `
+  count(*) FILTER (WHERE tgt.origin <> 'MR_AD_HOC' AND tgt.status IN ('ON_SITE', 'SUBMITTED_VIA_WATERMARK') AND tgt.target_type = 'DOCTOR')::int AS doctors_met,
+  count(*) FILTER (WHERE tgt.origin <> 'MR_AD_HOC' AND tgt.status IN ('ON_SITE', 'SUBMITTED_VIA_WATERMARK') AND tgt.target_type = 'CHEMIST')::int AS chemists_met`;
+
+/** Rolls per-MR met mix + POB up into ASM rows and totals; POB rupees stay bigint so month sums never overflow int. */
+const MIX_POB_ROLLUP = `
+  coalesce(sum(pm.doctors_met), 0)::int AS doctors_met,
+  coalesce(sum(pm.chemists_met), 0)::int AS chemists_met,
+  coalesce(sum(pm.pob_total_inr), 0)::bigint AS pob_total_inr,
+  coalesce(sum(pm.pob_orders_count), 0)::int AS pob_orders_count`;
+
 type KpiRow = Record<keyof KpiCounts, number>;
 type PersonRow = { id: string; full_name: string; employee_code: string | null };
 type ChemistRow = { new_chemists: number; existing_chemists: number; converted_in_period: number };
+/** `pob_total_inr` is a bigint, which the driver may hand back as a string or a bigint. */
+type MixPobRow = { doctors_met: number; chemists_met: number; pob_total_inr: number | string | bigint; pob_orders_count: number };
 
-/** Per-MR KPI + chemist lifecycle; used as a CTE (`per_mr`) by the team report. */
+/**
+ * Per-MR KPI + met mix + POB + chemist lifecycle; used as a CTE (`per_mr`) by the team report.
+ * `pob` mirrors eod-detail.ts exactly: met (ON_SITE / SUBMITTED_VIA_WATERMARK), non-INVALIDATED visits of the
+ * route days in range, each priced by the latest doctor log / chemist audit of its route target.
+ */
 const PER_MR_CTE = `
   kpi AS (
-    SELECT tgt.mr_id, ${KPI_AGGREGATES} FROM tgt GROUP BY tgt.mr_id
+    SELECT tgt.mr_id, ${KPI_AGGREGATES}, ${MET_MIX_AGGREGATES} FROM tgt GROUP BY tgt.mr_id
+  ),
+  pob_visits AS (
+    SELECT rp.mr_user_id AS mr_id, coalesce(dl.amount, 0) + coalesce(ca.amount, 0) AS amount
+    FROM public.visits AS v
+    JOIN public.route_plans AS rp ON rp.id = v.route_plan_id
+    LEFT JOIN LATERAL (
+      SELECT x.dispensing_pob_amount_inr AS amount
+      FROM public.doctor_visit_logs AS x
+      WHERE x.route_target_id = v.route_stop_target_id AND x.doctor_id = v.doctor_id
+      ORDER BY x.created_at DESC, x.id DESC
+      LIMIT 1
+    ) AS dl ON true
+    LEFT JOIN LATERAL (
+      SELECT x.pob_amount_inr AS amount
+      FROM public.chemist_visit_audits AS x
+      WHERE x.route_target_id = v.route_stop_target_id AND x.chemist_id = v.chemist_id
+      ORDER BY x.created_at DESC, x.id DESC
+      LIMIT 1
+    ) AS ca ON true
+    WHERE rp.mr_user_id IN (SELECT id FROM mrs)
+      AND rp.plan_date BETWEEN $2::date AND $3::date
+      AND (v.doctor_id IS NOT NULL OR v.chemist_id IS NOT NULL)
+      AND v.status::text IN ('ON_SITE', 'SUBMITTED_VIA_WATERMARK')
+      AND v.deviation_status IS DISTINCT FROM 'INVALIDATED'
+  ),
+  pob AS (
+    SELECT pv.mr_id, sum(pv.amount)::bigint AS pob_total_inr, count(*) FILTER (WHERE pv.amount > 0)::int AS pob_orders_count
+    FROM pob_visits AS pv
+    GROUP BY pv.mr_id
   ),
   areas_n AS (
     SELECT aa.mr_user_id AS mr_id, count(*)::int AS n
@@ -127,11 +176,16 @@ const PER_MR_CTE = `
   per_mr AS (
     SELECT m.id, m.full_name, m.employee_code, m.manager_id, coalesce(an.n, 0) AS area_count,
            ${KPI_COUNT_KEYS.map((key) => `coalesce(kpi.${key}, 0) AS ${key}`).join(", ")},
+           coalesce(kpi.doctors_met, 0) AS doctors_met,
+           coalesce(kpi.chemists_met, 0) AS chemists_met,
+           coalesce(pob.pob_total_inr, 0)::bigint AS pob_total_inr,
+           coalesce(pob.pob_orders_count, 0) AS pob_orders_count,
            coalesce(chem.new_chemists, 0) AS new_chemists,
            coalesce(chem.existing_chemists, 0) AS existing_chemists,
            coalesce(chem.converted_in_period, 0) AS converted_in_period
     FROM mrs AS m
     LEFT JOIN kpi ON kpi.mr_id = m.id
+    LEFT JOIN pob ON pob.mr_id = m.id
     LEFT JOIN areas_n AS an ON an.mr_id = m.id
     LEFT JOIN chem ON chem.mr_id = m.id
   )`;
@@ -182,6 +236,13 @@ const chemistsOf = (row: ChemistRow): ChemistLifecycleCounts => ({
   new_chemists: Number(row.new_chemists),
   existing_chemists: Number(row.existing_chemists),
   converted_in_period: Number(row.converted_in_period),
+});
+
+const mixPobOf = (row: MixPobRow) => ({
+  doctors_met: Number(row.doctors_met ?? 0),
+  chemists_met: Number(row.chemists_met ?? 0),
+  pob_total_inr: Number(row.pob_total_inr ?? 0),
+  pob_orders_count: Number(row.pob_orders_count ?? 0),
 });
 
 /** The current calendar month in Asia/Kolkata as `YYYY-MM`. */
@@ -372,17 +433,33 @@ export function reportRoutes(deps: ReportDeps): RouteSpec[] {
         ),${TARGETS_CTE},${PER_MR_CTE}`;
       const base = [query.asmId ?? null, range.from, range.to];
 
-      const page = await client.query<KpiRow & ChemistRow & PersonRow & { manager_id: string | null; area_count: number }>(
-        `${prefix}
-         SELECT pm.* FROM per_mr AS pm
-         WHERE $4::uuid IS NULL OR (pm.full_name, pm.id) > (SELECT x.full_name, x.id FROM public.users AS x WHERE x.id = $4::uuid)
-         ORDER BY pm.full_name ASC, pm.id ASC
-         LIMIT $5`,
+      // last_active_at deliberately ignores from / to: it is the MR's most recent sign of life on any day.
+      // Computed for the page rows only (two index probes per MR), never for the whole scope.
+      const page = await client.query<
+        KpiRow & ChemistRow & MixPobRow & PersonRow & { manager_id: string | null; area_count: number; last_active_at: Date | string | null }
+      >(
+        `${prefix},
+         page AS (
+           SELECT pm.* FROM per_mr AS pm
+           WHERE $4::uuid IS NULL OR (pm.full_name, pm.id) > (SELECT x.full_name, x.id FROM public.users AS x WHERE x.id = $4::uuid)
+           ORDER BY pm.full_name ASC, pm.id ASC
+           LIMIT $5
+         )
+         SELECT pg.*,
+                greatest(
+                  (SELECT lp.occurred_at FROM public.location_pings AS lp WHERE lp.mr_user_id = pg.id AND lp.is_latest = true LIMIT 1),
+                  (SELECT coalesce(rp.route_ended_at, rp.route_started_at) FROM public.route_plans AS rp
+                    WHERE rp.mr_user_id = pg.id AND rp.route_started_at IS NOT NULL
+                    ORDER BY rp.plan_date DESC
+                    LIMIT 1)
+                ) AS last_active_at
+         FROM page AS pg
+         ORDER BY pg.full_name ASC, pg.id ASC`,
         [...base, cursor, query.limit + 1],
       );
-      const asmRows = await client.query<KpiRow & ChemistRow & PersonRow & { mr_count: number }>(
+      const asmRows = await client.query<KpiRow & ChemistRow & MixPobRow & PersonRow & { mr_count: number }>(
         `${prefix}
-         SELECT a.id, a.full_name, a.employee_code, count(pm.id)::int AS mr_count, ${rollupOf("pm")},
+         SELECT a.id, a.full_name, a.employee_code, count(pm.id)::int AS mr_count, ${rollupOf("pm")}, ${MIX_POB_ROLLUP},
                 coalesce(sum(pm.new_chemists), 0)::int AS new_chemists,
                 coalesce(sum(pm.existing_chemists), 0)::int AS existing_chemists,
                 coalesce(sum(pm.converted_in_period), 0)::int AS converted_in_period
@@ -394,9 +471,9 @@ export function reportRoutes(deps: ReportDeps): RouteSpec[] {
          LIMIT ${MAX_ASM_ROWS}`,
         base,
       );
-      const totals = await client.query<KpiRow & ChemistRow>(
+      const totals = await client.query<KpiRow & ChemistRow & MixPobRow>(
         `${prefix}
-         SELECT ${rollupOf("pm")},
+         SELECT ${rollupOf("pm")}, ${MIX_POB_ROLLUP},
                 coalesce(sum(pm.new_chemists), 0)::int AS new_chemists,
                 coalesce(sum(pm.existing_chemists), 0)::int AS existing_chemists,
                 coalesce(sum(pm.converted_in_period), 0)::int AS converted_in_period
@@ -412,12 +489,14 @@ export function reportRoutes(deps: ReportDeps): RouteSpec[] {
         totals: {
           kpi: totalRow ? kpiOf(totalRow) : zeroKpi(),
           chemists: totalRow ? chemistsOf(totalRow) : { new_chemists: 0, existing_chemists: 0, converted_in_period: 0 },
+          ...(totalRow ? mixPobOf(totalRow) : { doctors_met: 0, chemists_met: 0, pob_total_inr: 0, pob_orders_count: 0 }),
         },
         asms: asmRows.rows.map((row) => ({
           asm: { id: row.id, full_name: row.full_name, employee_code: row.employee_code },
           mr_count: Number(row.mr_count),
           kpi: kpiOf(row),
           chemists: chemistsOf(row),
+          ...mixPobOf(row),
         })),
         mrs: shown.map((row) => ({
           mr: { id: row.id, full_name: row.full_name, employee_code: row.employee_code },
@@ -425,6 +504,8 @@ export function reportRoutes(deps: ReportDeps): RouteSpec[] {
           assigned_area_count: Number(row.area_count),
           kpi: kpiOf(row),
           chemists: chemistsOf(row),
+          ...mixPobOf(row),
+          last_active_at: row.last_active_at === null ? null : isoOf(row.last_active_at),
         })),
         next_cursor: page.rows.length > query.limit ? (shown.at(-1)?.id ?? null) : null,
       };

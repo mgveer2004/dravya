@@ -112,6 +112,16 @@ export type AsmHomeSourceInput = {
   planner: PlannerEventListResponse | null;
 };
 
+type TeamMixAndPob = Pick<TeamSummaryResponse["totals"], "doctors_met" | "chemists_met" | "pob_total_inr" | "pob_orders_count">;
+
+/** Met mix + POB as the server sent them; absent (older server) stays absent rather than becoming a fake 0. */
+const mixAndPobOf = (row: TeamMixAndPob): TeamMixAndPob => ({
+  doctors_met: row.doctors_met,
+  chemists_met: row.chemists_met,
+  pob_total_inr: row.pob_total_inr,
+  pob_orders_count: row.pob_orders_count,
+});
+
 export function buildAsmHomeSource(input: AsmHomeSourceInput): AsmHomeSource {
   const { teamToday, teamMtd, routes, approvals, linkRequests } = input;
   const asmMrCount = teamToday.asms.reduce((sum, asm) => sum + asm.mr_count, 0);
@@ -123,6 +133,7 @@ export function buildAsmHomeSource(input: AsmHomeSourceInput): AsmHomeSource {
       completed: teamToday.totals.kpi.completed,
       ad_hoc_pending: teamToday.totals.kpi.ad_hoc_pending,
       mr_count: Math.max(asmMrCount, teamToday.mrs.length),
+      ...mixAndPobOf(teamToday.totals),
       mrs: teamToday.mrs.map((row) => ({
         mr_id: row.mr.id,
         full_name: row.mr.full_name,
@@ -132,10 +143,17 @@ export function buildAsmHomeSource(input: AsmHomeSourceInput): AsmHomeSource {
         completed: row.kpi.completed,
         did_not_meet: row.kpi.did_not_meet,
         mr_diverted: row.kpi.mr_diverted,
+        ...mixAndPobOf(row),
+        last_active_at: row.last_active_at,
       })),
       mrs_truncated: teamToday.next_cursor !== null,
     },
-    team_mtd: { planned: teamMtd.totals.kpi.planned, completed: teamMtd.totals.kpi.completed, did_not_meet: teamMtd.totals.kpi.did_not_meet },
+    team_mtd: {
+      planned: teamMtd.totals.kpi.planned,
+      completed: teamMtd.totals.kpi.completed,
+      did_not_meet: teamMtd.totals.kpi.did_not_meet,
+      ...mixAndPobOf(teamMtd.totals),
+    },
     routes_today: routes.items.map((plan) => {
       const planned = plan.stops.filter((stop) => stop.origin !== "MR_AD_HOC");
       return {

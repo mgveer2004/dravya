@@ -277,6 +277,17 @@ export type BellCard = z.output<typeof BellCardSchema>;
 
 const count = z.number().int().nonnegative();
 
+/**
+ * Met mix + POB beside the KPI counts (GET /api/reports/team-summary). Optional so snapshots cached before the API
+ * sent them, and responses from an older server, still parse.
+ */
+const teamMixAndPob = {
+  doctors_met: count.optional(),
+  chemists_met: count.optional(),
+  pob_total_inr: count.optional(),
+  pob_orders_count: count.optional(),
+};
+
 /** Per-MR route-target counts for today (GET /api/reports/team-summary): one unit for every Home number. */
 const SlimMrRowSchema = z.object({
   mr_id: z.uuid(),
@@ -287,6 +298,9 @@ const SlimMrRowSchema = z.object({
   completed: count,
   did_not_meet: count,
   mr_diverted: count,
+  ...teamMixAndPob,
+  /** Latest ping or route start / end on any day; null when the MR has never been active. */
+  last_active_at: isoLike.nullable().optional(),
 });
 
 /** A field_alerts row as Home shows it (RLS already hides DLP incidents from an ASM). */
@@ -327,11 +341,13 @@ export const AsmHomeSourceSchema = z.object({
     completed: count,
     ad_hoc_pending: count,
     mr_count: count,
+    ...teamMixAndPob,
     mrs: z.array(SlimMrRowSchema),
     /** True when the roster exceeded one page (limit 100). */
     mrs_truncated: z.boolean(),
   }),
-  team_mtd: z.object({ planned: count, completed: count, did_not_meet: count }),
+  /** Whole-team month to date: the server's totals cover every MR even though only one MR row is fetched. */
+  team_mtd: z.object({ planned: count, completed: count, did_not_meet: count, ...teamMixAndPob }),
   routes_today: z.array(SlimRouteSchema),
   routes_truncated: z.boolean(),
   entity_approvals: z.object({ pending: count, has_more: z.boolean() }),

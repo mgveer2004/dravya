@@ -79,7 +79,7 @@ export type KpiCounts = z.infer<typeof KpiCountsSchema>;
 
 export const KPI_COUNT_KEYS = Object.keys(KpiCountsSchema.shape) as ReadonlyArray<keyof KpiCounts>;
 
-export const ChemistLifecycleCountsSchema = z.strictObject({
+export const ChemistLifecycleCountsSchema = z.object({
   new_chemists: z.number().int().nonnegative(),
   existing_chemists: z.number().int().nonnegative(),
   /** Chemists whose `converted_to_existing_at` falls inside the period (NEW -> EXISTING). */
@@ -131,25 +131,48 @@ export const MrSummaryResponseSchema = z.strictObject({
 });
 export type MrSummaryResponse = z.infer<typeof MrSummaryResponseSchema>;
 
-export const TeamSummaryMrRowSchema = z.strictObject({
-  mr: PersonSchema,
+/*
+ * Team-summary response objects are `z.object` (unknown keys stripped, not rejected) so an installed app keeps
+ * parsing when the server adds fields. Only `kpi` stays strict: its keys are the CSV export's column contract.
+ */
+const TeamPersonSchema = z.object(PersonSchema.shape);
+
+/**
+ * Additive team-summary fields, kept beside `kpi` (never inside it). Optional so older servers still parse.
+ *   doctors_met / chemists_met   `kpi.completed` split by target type (they always add up to it)
+ *   pob_total_inr                whole rupees over met, non-INVALIDATED visits (latest form per target), as in EOD
+ *   pob_orders_count             those met visits whose POB is > 0
+ */
+const TeamMixAndPobShape = {
+  doctors_met: z.number().int().nonnegative().optional(),
+  chemists_met: z.number().int().nonnegative().optional(),
+  pob_total_inr: z.number().int().nonnegative().optional(),
+  pob_orders_count: z.number().int().nonnegative().optional(),
+};
+
+export const TeamSummaryMrRowSchema = z.object({
+  mr: TeamPersonSchema,
   asm_id: z.uuid().nullable(),
   assigned_area_count: z.number().int().nonnegative(),
   kpi: KpiCountsSchema,
   chemists: ChemistLifecycleCountsSchema,
+  ...TeamMixAndPobShape,
+  /** Latest of the MR's newest ping and newest route start / end, regardless of `from` / `to`; null if never active. */
+  last_active_at: z.iso.datetime().nullable().optional(),
 });
 
-export const TeamSummaryAsmRowSchema = z.strictObject({
-  asm: PersonSchema,
+export const TeamSummaryAsmRowSchema = z.object({
+  asm: TeamPersonSchema,
   mr_count: z.number().int().nonnegative(),
   kpi: KpiCountsSchema,
   chemists: ChemistLifecycleCountsSchema,
+  ...TeamMixAndPobShape,
 });
 
-export const TeamSummaryResponseSchema = z.strictObject({
+export const TeamSummaryResponseSchema = z.object({
   from: reportDateSchema,
   to: reportDateSchema,
-  totals: z.strictObject({ kpi: KpiCountsSchema, chemists: ChemistLifecycleCountsSchema }),
+  totals: z.object({ kpi: KpiCountsSchema, chemists: ChemistLifecycleCountsSchema, ...TeamMixAndPobShape }),
   asms: z.array(TeamSummaryAsmRowSchema),
   mrs: z.array(TeamSummaryMrRowSchema),
   next_cursor: z.uuid().nullable(),
