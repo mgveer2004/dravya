@@ -133,6 +133,7 @@ describe("ASM shell never stacks duplicate screens", () => {
       "products.tsx",
       "profile.tsx",
       "territories.tsx",
+      "todays-pob.tsx",
       "visits-met.tsx",
     ]);
     const layout = read("app/(asm)/_layout.tsx");
@@ -281,6 +282,58 @@ describe("ASM shell never stacks duplicate screens", () => {
     const mrHref = "open(`/(asm)/messages/${";
     assert.ok(activeMrs.includes(mrHref) && view.includes(mrHref), "an MR row opens the same chat screen Active MRs opens");
     for (const source of [view, activeMrs]) assert.match(source, /<FilterPills/, "both team lists share one pill bar");
+  });
+
+  it("the Today's POB tile replaces Pending Approvals and opens the Today's POB stack screen, which reuses the Home snapshot", () => {
+    const home = read("app/(asm)/(tabs)/index.tsx");
+    const grid = read("features/asm/asm-kpi-grid.tsx");
+    const layout = read("app/(asm)/_layout.tsx");
+    const screen = read("app/(asm)/todays-pob.tsx");
+    const view = read("features/asm/asm-todays-pob-view.tsx");
+    const model = read("features/asm/asm-todays-pob.ts");
+    const visitsMet = read("features/asm/asm-visits-met-view.tsx");
+    assert.match(home, /onPob=\{\(\) => open\("\/\(asm\)\/todays-pob"\)\}/);
+    assert.equal(home.includes("onApprovals="), false, "the KPI grid no longer opens Approvals");
+    assert.match(home, /<AsmUrgentStrip [^>]*onOpenApprovals=\{openApprovals\}/, "the urgent strip still opens Approvals");
+    assert.match(grid, /label="Today's POB"/);
+    assert.equal(grid.includes("Pending Approvals"), false);
+    assert.match(layout, /<Stack\.Screen name="todays-pob" \/>/);
+    assert.match(screen, /<AsmTodaysPobView \/>/);
+    for (const source of [screen, view, model]) {
+      for (const banned of ["router.push(", "useRouter", '"/(mr)', "/(mr)/", "useQuery", "useTerritory", "endpoints"]) assert.equal(source.includes(banned), false, banned);
+      assert.equal(/(^|[^.\w])fetch\(/.test(source), false, "no direct fetch() (home.refetch() is the shared Home query)");
+      assert.equal(/["'`]\/api\//.test(source), false, "no direct /api/ path");
+      assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(source), false, "no hardcoded hex colors");
+    }
+    for (const source of [screen, view]) assert.equal(source.includes("/api/"), false, "no api import in the screen");
+    assert.match(model, /import type \{ AsmHomeSource, MyTerritoriesResponse \} from "\.\.\/\.\.\/api\/read-models";/, "type-only read-models import");
+    assert.match(view, /const open = useGuardedNavigate\(\);/);
+    assert.match(view, /showBack\s+backFallback="\/\(asm\)\/\(tabs\)"/);
+    assert.match(view, /title="Today's POB"\s+subtitle="All valid met visits today"/);
+    assert.match(view, /useAsmHomeView\(\)/);
+    assert.match(view, /useUserRefresh\(/);
+    assert.match(view, /<FilterPills/);
+    const mrHref = "open(`/(asm)/messages/${";
+    assert.ok(visitsMet.includes(mrHref) && view.includes(mrHref), "an MR row opens the same chat screen Visits Met opens");
+  });
+
+  it("My Team Today reads POB from the cached team rows: no per-MR mr-summary fan-out anywhere on ASM Home", () => {
+    assert.equal(asmFeatureFiles.some(({ file }) => file.replace(/\\/g, "/") === "features/asm/team-pob.ts"), false, "team-pob.ts is gone");
+    const homeSurface = [
+      read("app/(asm)/(tabs)/index.tsx"),
+      read("features/asm/asm-team-today.tsx"),
+      read("features/asm/use-asm-home-view.ts"),
+      read("home/asm-home-state.ts"),
+      read("features/asm/asm-todays-pob.ts"),
+      read("features/asm/asm-todays-pob-view.tsx"),
+    ];
+    for (const source of homeSurface) {
+      for (const banned of ["team-pob", "mr-summary", "getMrSummary", "useTeamPob", "mapWithConcurrency", "useQuery"]) assert.equal(source.includes(banned), false, banned);
+    }
+    const teamToday = read("features/asm/asm-team-today.tsx");
+    assert.match(teamToday, /rankTeam\(team, metric\)/);
+    assert.match(teamToday, /minHeight: 40/);
+    assert.match(teamToday, /hitSlop=\{4\}/);
   });
 
   it("the Month to Date strip is the espresso card with ivory numbers, sand labels and a gold POB", () => {

@@ -1,6 +1,6 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { useMemo, useState } from "react";
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
+import { Pressable, StyleSheet, Text, View } from "react-native";
 import { Badge } from "../../components/home-ui";
 import { PressableScale } from "../../components/pressable-scale";
 import { rankTeam, type RankedTeamRow, type TeamMetric, type TeamMrRow } from "../../home/asm-home-state";
@@ -9,24 +9,25 @@ import { colors, fontScale, radii, spacing, tabularNums, touchTarget, typography
 import { formatInr } from "../performance/format";
 import { TEAM_STATUS } from "./asm-labels";
 import { AsmHomeSection } from "./asm-home-section";
-import { useTeamPob } from "./use-asm-home-view";
+import { formatOrdersCount } from "./asm-todays-pob";
 
 const METRICS: readonly { value: TeamMetric; label: string }[] = [
   { value: "VISITS", label: "Visits" },
   { value: "POB", label: "POB" },
 ];
 
-/** Ranked horizontal bars per MR (Visits met / planned, or today's POB), each with status and a Message shortcut. */
+/**
+ * Ranked horizontal bars per MR (Visits met / planned, or today's POB), each with status and a Message shortcut. Both
+ * metrics come from the cached team snapshot rows, so switching is instant and works offline.
+ */
 export function AsmTeamToday({ team, stale, truncated }: { team: readonly TeamMrRow[]; stale: boolean; truncated: boolean }) {
   const open = useGuardedNavigate();
   const [metric, setMetric] = useState<TeamMetric>("VISITS");
-  const pob = useTeamPob(team, metric === "POB" && !stale);
-  const ranked = useMemo(() => rankTeam(team, metric, pob.pobByMr), [team, metric, pob.pobByMr]);
+  const ranked = useMemo(() => rankTeam(team, metric), [team, metric]);
 
   return (
     <AsmHomeSection title="My Team Today" right={<MetricToggle value={metric} onChange={setMetric} />} cardStyle={styles.card}>
       {team.length === 0 ? <Text style={[styles.muted, styles.pad]}>No MRs are reporting to you yet.</Text> : null}
-      {metric === "POB" && pob.loading ? <ActivityIndicator style={styles.pad} color={colors.goldText} /> : null}
       {ranked.map((row, index) => (
         <TeamRow key={row.mrId} row={row} metric={metric} rank={index + 1} divider={index > 0} onMessage={() => open(`/(asm)/messages/${row.mrId}`)} />
       ))}
@@ -48,7 +49,7 @@ function MetricToggle({ value, onChange }: { value: TeamMetric; onChange: (next:
             accessibilityState={{ selected }}
             accessibilityLabel={`Rank by ${option.label}`}
             onPress={() => onChange(option.value)}
-            hitSlop={6}
+            hitSlop={4}
             style={[styles.toggleOption, selected && styles.toggleActive]}
           >
             <Text style={[styles.toggleText, selected && styles.toggleTextActive]} maxFontSizeMultiplier={fontScale.header}>
@@ -61,24 +62,25 @@ function MetricToggle({ value, onChange }: { value: TeamMetric; onChange: (next:
   );
 }
 
-function metricText(row: RankedTeamRow, metric: TeamMetric): string {
-  if (metric === "POB") return row.value === null ? "—" : formatInr(row.value);
-  return row.planned > 0 ? `${row.met} / ${row.planned} targets` : "No targets";
+function metricText(row: RankedTeamRow, metric: TeamMetric): { value: string; sub: string | null } {
+  if (metric === "POB") return { value: row.value === null ? "—" : formatInr(row.value), sub: formatOrdersCount(row.pobOrdersCount) };
+  return { value: row.planned > 0 ? `${row.met} / ${row.planned} targets` : "No targets", sub: null };
 }
 
 function TeamRow({ row, metric, rank, divider, onMessage }: { row: RankedTeamRow; metric: TeamMetric; rank: number; divider: boolean; onMessage: () => void }) {
   const badge = TEAM_STATUS[row.status];
   const area = row.benched ? "Benched · no Area" : row.areaNames.length > 0 ? row.areaNames.join(", ") : `${row.assignedAreaCount} area${row.assignedAreaCount === 1 ? "" : "s"}`;
-  const value = metricText(row, metric);
+  const { value, sub } = metricText(row, metric);
   return (
     <View style={[styles.row, divider && styles.divider]}>
-      <View style={styles.rowMain} accessible accessibilityLabel={`${rank}. ${row.name}. ${area}. ${badge.label}. ${value}.`}>
+      <View style={styles.rowMain} accessible accessibilityLabel={`${rank}. ${row.name}. ${area}. ${badge.label}. ${value}${sub ? `, ${sub}` : ""}.`}>
         <View style={styles.rowTop}>
           <Text style={styles.name} numberOfLines={1} maxFontSizeMultiplier={fontScale.header}>
             {row.name}
           </Text>
           <Text style={styles.value} numberOfLines={1} maxFontSizeMultiplier={fontScale.kpi}>
             {value}
+            {sub ? <Text style={styles.sub}>{` · ${sub}`}</Text> : null}
           </Text>
         </View>
         <View style={styles.track}>
@@ -103,8 +105,8 @@ const styles = StyleSheet.create({
   pad: { padding: spacing.md },
   muted: { ...typography.body, color: colors.textMuted },
   note: { ...typography.caption, color: colors.textMuted },
-  toggle: { flexDirection: "row", padding: 3, borderRadius: radii.pill, backgroundColor: colors.sectionSheet, borderWidth: 1, borderColor: colors.borderWarm },
-  toggleOption: { minWidth: 56, height: 30, paddingHorizontal: spacing.sm, borderRadius: radii.pill, alignItems: "center", justifyContent: "center" },
+  toggle: { flexDirection: "row", padding: 2, borderRadius: radii.pill, backgroundColor: colors.sectionSheet, borderWidth: 1, borderColor: colors.borderWarm },
+  toggleOption: { minWidth: 60, minHeight: 40, paddingHorizontal: spacing.md, borderRadius: radii.pill, alignItems: "center", justifyContent: "center" },
   toggleActive: { backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.goldBorder },
   toggleText: { ...typography.label, color: colors.textSecondary },
   toggleTextActive: { color: colors.goldText },
@@ -114,6 +116,7 @@ const styles = StyleSheet.create({
   rowTop: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: spacing.xs },
   name: { ...typography.bodyStrong, color: colors.text, flex: 1 },
   value: { ...typography.label, ...tabularNums, color: colors.text },
+  sub: { ...typography.caption, color: colors.textSecondary },
   track: { height: 8, borderRadius: radii.pill, backgroundColor: colors.sectionSheet, overflow: "hidden" },
   fill: { height: "100%", borderRadius: radii.pill, backgroundColor: colors.gold },
   rowBottom: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: spacing.xs },

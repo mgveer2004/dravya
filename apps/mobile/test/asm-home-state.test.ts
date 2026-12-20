@@ -1,12 +1,10 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
-import type { MrSummaryResponse } from "@dravya/shared";
 import type { z } from "zod";
 import type { ApiClient } from "../src/api/client";
 import { createEndpoints } from "../src/api/endpoints";
-import type { BellCard } from "../src/api/read-models";
+import type { AsmHomeSource, BellCard } from "../src/api/read-models";
 import { alertSentence } from "../src/features/asm/asm-labels";
-import { pobFromSummary, pobRequestIds, teamPobByMr } from "../src/features/asm/team-pob";
 import { buildAsmHome, JOINT_VISIT_WINDOW_MINUTES, rankTeam, resolveBellCards, splitEod, visitRate, visitsMetCaption } from "../src/home/asm-home-state";
 import { runMigrations } from "../src/storage/database";
 import { createHomeData, toBellCard } from "../src/sync/home-data";
@@ -288,33 +286,94 @@ describe("My Team Today ranking", () => {
     ]);
   });
 
-  it("POB ranks by rupees with unknown last; bars are the share of the top POB", () => {
-    const team = buildAsmHome(asmSource(), NOW).team;
-    const ids = Object.fromEntries(team.map((row) => [row.name, row.mrId]));
-    const pob = { [ids["Asha Rao"] as string]: 1200, [ids["Bharat Shah"] as string]: 2400, [ids["Chitra Nair"] as string]: null };
-    const ranked = rankTeam(team, "POB", pob);
+  it("team rows carry today's POB straight from team_today.mrs[]: a real ₹0 stays 0, an older cache is null", () => {
+    const byName = Object.fromEntries(buildAsmHome(pobSource(), NOW).team.map((row) => [row.name, [row.pobTotalInr, row.pobOrdersCount]]));
+    assert.deepEqual(byName, { "Asha Rao": [1200, 2], "Bharat Shah": [2400, 1], "Chitra Nair": [0, 0] });
+    assert.ok(buildAsmHome(asmSource(), NOW).team.every((row) => row.pobTotalInr === null && row.pobOrdersCount === null));
+    assert.ok(buildAsmHome({ ...pobSource(), ist_date: "2026-12-06" }, NOW).team.every((row) => row.pobTotalInr === null && row.pobOrdersCount === null));
+  });
+
+  it("POB ranks by rupees, then orders, then name, with unknown last; bars are the share of the top POB", () => {
+    const ranked = rankTeam(buildAsmHome(pobSource(), NOW).team, "POB");
     assert.deepEqual(ranked.map((r) => [r.name, r.value, r.progress]), [
       ["Bharat Shah", 2400, 1],
       ["Asha Rao", 1200, 0.5],
-      ["Chitra Nair", null, 0],
+      ["Chitra Nair", 0, 0],
+    ]);
+
+    const base = pobSource();
+    const [a, b, c] = base.team_today.mrs as [MrRow, MrRow, MrRow];
+    const mrs = [
+      { ...a, pob_total_inr: 500, pob_orders_count: 1 },
+      { ...b, pob_total_inr: 500, pob_orders_count: 3 },
+      { ...c, pob_total_inr: undefined, pob_orders_count: undefined },
+    ];
+    const tied = buildAsmHome({ ...base, team_today: { ...base.team_today, mrs } }, NOW);
+    assert.deepEqual(rankTeam(tied.team, "POB").map((r) => [r.name, r.value]), [
+      ["Bharat Shah", 500],
+      ["Asha Rao", 500],
+      ["Chitra Nair", null],
     ]);
   });
 
-  it("POB is requested only for MRs who started today's route; the rest are a real ₹0", () => {
-    const team = buildAsmHome(asmSource(), NOW).team;
-    const started = team.filter((row) => row.name !== "Chitra Nair").map((row) => row.mrId).sort();
-    assert.deepEqual(pobRequestIds(team), started);
-    const chitra = team.find((row) => row.name === "Chitra Nair")?.mrId as string;
-    const merged = teamPobByMr(team, { [started[0] as string]: 500 });
-    assert.equal(merged[chitra], 0);
-    assert.equal(merged[started[0] as string], 500);
-    assert.equal(merged[started[1] as string], null, "a started MR whose read failed is unknown, never ₹0");
+  it("an older cache without POB ranks everyone as unknown (—), by name, with empty bars", () => {
+    const ranked = rankTeam(buildAsmHome(asmSource(), NOW).team, "POB");
+    assert.deepEqual(ranked.map((r) => [r.name, r.value, r.progress]), [
+      ["Asha Rao", null, 0],
+      ["Bharat Shah", null, 0],
+      ["Chitra Nair", null, 0],
+    ]);
+  });
+});
+
+type MrRow = AsmHomeSource["team_today"]["mrs"][number];
+
+/** The fixture team with today's POB: Asha ₹1,200 / 2 orders, Bharat ₹2,400 / 1 order, Chitra a real ₹0. */
+function pobSource(): AsmHomeSource {
+  const base = asmSource();
+  const [a, b, c] = base.team_today.mrs as [MrRow, MrRow, MrRow];
+  return {
+    ...base,
+    team_today: {
+      ...base.team_today,
+      pob_total_inr: 3600,
+      pob_orders_count: 3,
+      mrs: [
+        { ...a, pob_total_inr: 1200, pob_orders_count: 2 },
+        { ...b, pob_total_inr: 2400, pob_orders_count: 1 },
+        { ...c, pob_total_inr: 0, pob_orders_count: 0 },
+      ],
+    },
+  };
+}
+
+describe("Today's POB KPI tile (replaces Pending Approvals)", () => {
+  it("shows the team's real rupees and order count from team_today", () => {
+    assert.deepEqual(buildAsmHome(pobSource(), NOW).kpi.pobToday, { totalInr: 3600, ordersCount: 3, value: "₹3,600", caption: "3 orders today" });
+    const base = asmSource();
+    const one = buildAsmHome(asmSource({ team_today: { ...base.team_today, pob_total_inr: 6900, pob_orders_count: 1 } }), NOW).kpi.pobToday;
+    assert.deepEqual([one.value, one.caption], ["₹6,900", "1 order today"]);
   });
 
-  it("POB comes from the single-day eod_detail bag (doctor + chemist rupees)", () => {
-    const summary = { eod_detail: { bag_rollup: { samples: [], pob: { doctor_total_inr: 500, chemist_total_inr: 2055 } } } } as unknown as MrSummaryResponse;
-    assert.equal(pobFromSummary(summary), 2555);
-    assert.equal(pobFromSummary({} as MrSummaryResponse), null);
+  it("a real ₹0 stays ₹0 with 'No orders yet'", () => {
+    const base = asmSource();
+    const zero = buildAsmHome(asmSource({ team_today: { ...base.team_today, pob_total_inr: 0, pob_orders_count: 0 } }), NOW).kpi.pobToday;
+    assert.deepEqual(zero, { totalInr: 0, ordersCount: 0, value: "₹0", caption: "No orders yet" });
+  });
+
+  it("a same-day cache without POB reads — with a refresh hint, never a fabricated ₹0", () => {
+    assert.deepEqual(buildAsmHome(asmSource(), NOW).kpi.pobToday, { totalInr: null, ordersCount: null, value: "—", caption: "Pull down to refresh" });
+  });
+
+  it("a snapshot from an earlier day reads —, never yesterday's rupees", () => {
+    const stale = buildAsmHome({ ...pobSource(), ist_date: "2026-12-06" }, NOW);
+    assert.deepEqual(stale.kpi.pobToday, { totalInr: null, ordersCount: null, value: "—", caption: "from valid visits today" });
+  });
+
+  it("the KPI grid no longer carries approvals, while the urgent strip and tab badge still get every pending count", () => {
+    const view = buildAsmHome(pobSource(), NOW);
+    assert.equal("approvals" in view.kpi, false);
+    assert.deepEqual(view.approvals, { adHoc: 2, profiles: 4, links: 1, total: 7, capped: false });
   });
 });
 

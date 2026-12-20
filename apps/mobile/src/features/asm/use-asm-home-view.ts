@@ -1,14 +1,9 @@
-import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
-import { buildAsmHome, type TeamMrRow } from "../../home/asm-home-state";
-import { useAsmHome, useTerritory, useUserId } from "../../home/use-home-data";
-import { endpoints } from "../../services/runtime";
-import { getCurrentIstDateString } from "../../utils/ist-date";
+import { buildAsmHome } from "../../home/asm-home-state";
+import { useAsmHome, useTerritory } from "../../home/use-home-data";
 import { asmZoneSummary, mrAreasFromTerritory } from "./asm-areas";
-import { loadTeamPob, pobRequestIds, teamPobByMr } from "./team-pob";
 
 const BELL_TICK_MS = 15_000;
-const POB_STALE_MS = 60_000;
 
 /**
  * The ASM Home view from the shared `asm-home` and `territory` queries (Home, EOD Reports, Planner and the tab badge all
@@ -50,20 +45,4 @@ export function useAsmPendingApprovals(): number {
   const { loaded } = useAsmHome();
   const source = loaded?.data ?? null;
   return useMemo(() => (source ? buildAsmHome(source).approvals.total : 0), [source]);
-}
-
-/** Today's per-MR POB, fetched only while the POB ranking is showing. */
-export function useTeamPob(team: readonly TeamMrRow[], enabled: boolean) {
-  const userId = useUserId();
-  const today = getCurrentIstDateString();
-  const ids = useMemo(() => pobRequestIds(team), [team]);
-  const query = useQuery({
-    queryKey: ["asm-team-pob", userId, today, ids.join(",")],
-    queryFn: ({ signal }) => loadTeamPob(endpoints, ids, today, signal),
-    enabled: enabled && userId !== null,
-    staleTime: POB_STALE_MS,
-    retry: false,
-  });
-  const pobByMr = useMemo(() => teamPobByMr(team, query.data), [team, query.data]);
-  return { pobByMr, loading: enabled && query.isFetching && !query.data };
 }

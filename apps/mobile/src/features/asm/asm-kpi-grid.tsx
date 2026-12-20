@@ -11,18 +11,17 @@ type AsmKpiGridProps = {
   view: AsmHomeView;
   onActiveMrs: () => void;
   onVisits: () => void;
-  onApprovals: () => void;
+  onPob: () => void;
   onEod: () => void;
 };
 
 const ratio = (done: number, total: number) => `${done} / ${total}`;
 
 /** 2 x 2 interactive KPI tiles (1 x 4 on wide screens). Yesterday's snapshot shows em dashes, never stale "today" numbers. */
-export function AsmKpiGrid({ view, onActiveMrs, onVisits, onApprovals, onEod }: AsmKpiGridProps) {
+export function AsmKpiGrid({ view, onActiveMrs, onVisits, onPob, onEod }: AsmKpiGridProps) {
   const { width } = useWindowDimensions();
   const tileBasis = width >= WIDE_LAYOUT_DP ? "22%" : "46%";
-  const { activeMrs, visitsToday, eod } = view.kpi;
-  const approvals = view.approvals;
+  const { activeMrs, visitsToday, pobToday, eod } = view.kpi;
 
   return (
     <View style={styles.grid}>
@@ -42,15 +41,7 @@ export function AsmKpiGrid({ view, onActiveMrs, onVisits, onApprovals, onEod }: 
         caption={visitsMetCaption(visitsToday)}
         onPress={onVisits}
       />
-      <Tile
-        basis={tileBasis}
-        icon="checkmark-done-circle-outline"
-        label="Pending Approvals"
-        value={`${approvals.total}${approvals.capped ? "+" : ""}`}
-        caption="profiles · links · ad-hoc"
-        attention={approvals.total > 0}
-        onPress={onApprovals}
-      />
+      <Tile basis={tileBasis} icon="cash-outline" label="Today's POB" value={pobToday.value} caption={pobToday.caption} onPress={onPob} />
       <Tile
         basis={tileBasis}
         icon="document-text-outline"
@@ -69,22 +60,15 @@ type TileProps = {
   label: string;
   value: string;
   caption: string;
-  attention?: boolean;
   onPress: () => void;
 };
 
-function Tile({ basis, icon, label, value, caption, attention = false, onPress }: TileProps) {
+function Tile({ basis, icon, label, value, caption, onPress }: TileProps) {
   return (
-    <PressableScale
-      accessibilityLabel={`${label}: ${value}. ${caption}`}
-      onPress={onPress}
-      containerStyle={[styles.tileWrap, { flexBasis: basis }]}
-      style={[styles.tile, attention && styles.tileAttention]}
-    >
+    <PressableScale accessibilityLabel={`${label}: ${value}. ${caption}`} onPress={onPress} containerStyle={[styles.tileWrap, { flexBasis: basis }]} style={styles.tile}>
       <View style={styles.topRow}>
         <View style={styles.iconBadge}>
           <Ionicons name={icon} size={18} color={colors.goldText} />
-          {attention ? <View style={styles.dot} /> : null}
         </View>
         <Ionicons name="chevron-forward" size={16} color={colors.chevronMuted} />
       </View>
@@ -113,10 +97,8 @@ const styles = StyleSheet.create({
     borderColor: colors.borderCardWarm,
     ...shadows.card,
   },
-  tileAttention: { borderColor: colors.goldBorder },
   topRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: spacing.xs },
   iconBadge: { width: 32, height: 32, borderRadius: 10, backgroundColor: colors.goldBadge, alignItems: "center", justifyContent: "center" },
-  dot: { position: "absolute", top: -2, right: -2, width: 7, height: 7, borderRadius: 4, backgroundColor: colors.medallionCrimson },
   value: { ...typography.kpi, ...tabularNums, color: colors.text },
   label: { ...typography.bodyStrong, color: colors.text },
   caption: { ...typography.caption, color: colors.textSecondary },

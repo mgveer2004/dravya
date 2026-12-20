@@ -76,7 +76,7 @@ export default function AsmHome() {
               view={view}
               onActiveMrs={() => open("/(asm)/active-mrs")}
               onVisits={() => open("/(asm)/visits-met")}
-              onApprovals={openApprovals}
+              onPob={() => open("/(asm)/todays-pob")}
               onEod={() => open("/(asm)/eod-reports")}
             />
             <AsmTeamToday team={view.team} stale={view.stale} truncated={view.teamTruncated} />

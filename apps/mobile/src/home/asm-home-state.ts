@@ -1,6 +1,8 @@
 import type { TargetType } from "@dravya/shared";
 import type { AsmHomeSource, SlimFieldAlert, SlimPlannerEvent } from "../api/read-models";
 import { hasMrEndedRouteToday, isMrOnRouteNow, publishedRouteByMr } from "../features/asm/asm-active-mrs";
+import { todaysPobCaption } from "../features/asm/asm-todays-pob";
+import { formatInr } from "../features/performance/format";
 import { getCurrentIstDateString } from "../utils/ist-date";
 
 /** The joint-visit bell is live for 30 minutes from `window_started_at`. */
@@ -32,6 +34,9 @@ export type TeamMrRow = {
   planned: number;
   didNotMeet: number;
   diverted: number;
+  /** Today's POB from valid met visits; null on an older day or a cache that predates per-MR POB (never a fake ₹0). */
+  pobTotalInr: number | null;
+  pobOrdersCount: number | null;
 };
 
 export type VisitTally = {
@@ -61,6 +66,8 @@ export type AsmHomeView = {
     visitsToday: (VisitTally & { doctorsMet: number | null; chemistsMet: number | null }) | null;
     /** Ended routes vs started-or-planned workday routes still open. */
     eod: { submitted: number; pending: number } | null;
+    /** Today's team POB tile. Rupees / orders are null on an older day or a cache without POB; `value` is then an em dash. */
+    pobToday: { totalInr: number | null; ordersCount: number | null; value: string; caption: string };
     /** Month to date; null when the snapshot is from an older month. */
     mtd: (VisitTally & { didNotMeet: number; pobTotalInr: number | null; pobOrdersCount: number | null }) | null;
   };
@@ -109,8 +116,6 @@ export function resolveBellCards(cards: AsmHomeSource["bell_cards"], now: Date):
     }));
 }
 
-export const isRouteStarted = (status: TeamRouteStatus): boolean => status === "ON_ROUTE" || status === "COMPLETED";
-
 /** One-line Active MRs tile caption. */
 export function activeMrsCaption(onRoute: number, ended: number, total: number): string {
   if (onRoute > 0) return ended > 0 ? `${onRoute} on field · ${ended} done` : "On field right now";
@@ -143,21 +148,17 @@ export type RankedTeamRow = TeamMrRow & {
   progress: number;
 };
 
-/** My Team Today ranking: highest first, ties by name. Unknown POB sorts last. */
-export function rankTeam(team: readonly TeamMrRow[], metric: TeamMetric, pobByMr: Readonly<Record<string, number | null>> = {}): RankedTeamRow[] {
+/** My Team Today ranking: highest first, then most orders (POB), then name. Unknown POB sorts last. */
+export function rankTeam(team: readonly TeamMrRow[], metric: TeamMetric): RankedTeamRow[] {
   if (metric === "VISITS") {
     return team
       .map((row) => ({ ...row, value: row.met, progress: row.planned > 0 ? Math.min(1, row.met / row.planned) : 0 }))
       .sort((a, b) => b.met - a.met || b.planned - a.planned || a.name.localeCompare(b.name));
   }
-  const values = team.map((row) => pobByMr[row.mrId] ?? null);
-  const top = Math.max(0, ...values.map((value) => value ?? 0));
+  const top = Math.max(0, ...team.map((row) => row.pobTotalInr ?? 0));
   return team
-    .map((row, index) => {
-      const value = values[index] ?? null;
-      return { ...row, value, progress: value !== null && top > 0 ? value / top : 0 };
-    })
-    .sort((a, b) => (b.value ?? -1) - (a.value ?? -1) || a.name.localeCompare(b.name));
+    .map((row) => ({ ...row, value: row.pobTotalInr, progress: row.pobTotalInr !== null && top > 0 ? row.pobTotalInr / top : 0 }))
+    .sort((a, b) => (b.value ?? -1) - (a.value ?? -1) || (b.pobOrdersCount ?? -1) - (a.pobOrdersCount ?? -1) || a.name.localeCompare(b.name));
 }
 
 /**
@@ -198,6 +199,8 @@ export function buildAsmHome(source: AsmHomeSource, now: Date = new Date(), mrAr
         planned: sameDay ? mr.planned : 0,
         didNotMeet: sameDay ? mr.did_not_meet : 0,
         diverted: sameDay ? mr.mr_diverted : 0,
+        pobTotalInr: sameDay ? (mr.pob_total_inr ?? null) : null,
+        pobOrdersCount: sameDay ? (mr.pob_orders_count ?? null) : null,
       };
     })
     .sort((a, b) => STATUS_RANK[a.status] - STATUS_RANK[b.status] || a.name.localeCompare(b.name));
@@ -207,6 +210,8 @@ export function buildAsmHome(source: AsmHomeSource, now: Date = new Date(), mrAr
   const adHoc = sameDay ? source.team_today.ad_hoc_pending : null;
   const profiles = source.entity_approvals.pending;
   const links = source.link_approvals.pending;
+  const pobTotalInr = sameDay ? (source.team_today.pob_total_inr ?? null) : null;
+  const pobOrdersCount = sameDay ? (source.team_today.pob_orders_count ?? null) : null;
 
   return {
     bellCards: resolveBellCards(source.bell_cards, now),
@@ -227,6 +232,12 @@ export function buildAsmHome(source: AsmHomeSource, now: Date = new Date(), mrAr
           }
         : null,
       eod: sameDay ? { submitted: eod.submitted.length, pending: eod.pending.length } : null,
+      pobToday: {
+        totalInr: pobTotalInr,
+        ordersCount: pobOrdersCount,
+        value: pobTotalInr !== null ? formatInr(pobTotalInr) : "—",
+        caption: todaysPobCaption({ totalInr: pobTotalInr, ordersCount: pobOrdersCount, isStaleDay: !sameDay }),
+      },
       mtd: sameMonth
         ? {
             ...tally(source.team_mtd.completed, source.team_mtd.planned),
