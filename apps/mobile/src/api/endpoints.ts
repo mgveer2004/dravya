@@ -1,4 +1,5 @@
 import {
+  AlertListResponseSchema,
   ChemistVisitRecapsResponseSchema,
   DirectMessageListResponseSchema,
   DirectMessageThreadsResponseSchema,
@@ -14,6 +15,7 @@ import {
   TeamSummaryResponseSchema,
   TrackingSettingsResponseSchema,
   VISIT_RECAP_MAX_LIMIT,
+  type AlertListResponse,
   type ChemistVisitRecapsResponse,
   type DirectMessageListResponse,
   type DirectMessageThreadsResponse,
@@ -36,15 +38,19 @@ import {
   ApprovalListResponseSchema,
   ChemistDetailResponseSchema,
   DoctorDetailResponseSchema,
+  LinkRequestListResponseSchema,
   MarkNotificationReadResponseSchema,
   MyTerritoriesResponseSchema,
   NotificationListResponseSchema,
+  PlannerEventListResponseSchema,
   RoutePlanListResponseSchema,
   type ApprovalListResponse,
   type EntityDetail,
+  type LinkRequestListResponse,
   type MyTerritoriesResponse,
   type NotificationItem,
   type NotificationListResponse,
+  type PlannerEventListResponse,
   type RoutePlanListResponse,
 } from "./read-models";
 
@@ -121,9 +127,9 @@ export function createEndpoints(api: Pick<ApiClient, "request">) {
         options.signal,
       ),
 
-    /** GET /api/reports/mr-summary?from&to. An MR with no `mrId` gets their own KPIs. */
-    getMrSummary: (query: { from: string; to: string }, signal?: AbortSignal): Promise<MrSummaryResponse> =>
-      get(`/api/reports/mr-summary${buildQuery(query)}`, MrSummaryResponseSchema, signal),
+    /** GET /api/reports/mr-summary?mrId&from&to. An MR with no `mrId` gets their own KPIs; a manager names one MR. */
+    getMrSummary: (query: { from: string; to: string; mrId?: string }, signal?: AbortSignal): Promise<MrSummaryResponse> =>
+      get(`/api/reports/mr-summary${buildQuery({ mrId: query.mrId, from: query.from, to: query.to })}`, MrSummaryResponseSchema, signal),
 
     /** GET /api/reports/team-summary?from&to. Per-MR rows are keyset-paginated (limit <= 100). */
     getTeamSummary: (query: { from: string; to: string; limit?: number }, signal?: AbortSignal): Promise<TeamSummaryResponse> =>
@@ -140,6 +146,20 @@ export function createEndpoints(api: Pick<ApiClient, "request">) {
       query: { status?: "PENDING" | "NO" | "EXPIRED" | "JOINT_VISIT"; limit?: number; cursor?: string },
       signal?: AbortSignal,
     ): Promise<JointVisitListResponse> => get(`/api/joint-visits${buildQuery(query)}`, JointVisitListResponseSchema, signal),
+
+    /** GET /api/link-requests: Doctor <-> Chemist link requests visible to the caller (snake_case `next_cursor`). */
+    getLinkRequests: (
+      query: { status?: "PENDING_APPROVAL" | "APPROVED" | "REJECTED"; limit?: number; cursor?: string },
+      signal?: AbortSignal,
+    ): Promise<LinkRequestListResponse> => get(`/api/link-requests${buildQuery(query)}`, LinkRequestListResponseSchema, signal),
+
+    /** GET /api/alerts: Red / Yellow field alerts in the manager's subtree, newest first (camelCase `nextCursor`). */
+    getAlerts: (query: { from?: string; to?: string; limit?: number; cursor?: string } = {}, signal?: AbortSignal): Promise<AlertListResponse> =>
+      get(`/api/alerts${buildQuery(query)}`, AlertListResponseSchema, signal),
+
+    /** GET /api/my-planner: the caller's own private diary entries overlapping [from, to] (ISO instants), soonest first. */
+    getPlannerEvents: (query: { from: string; to: string; limit?: number; cursor?: string }, signal?: AbortSignal): Promise<PlannerEventListResponse> =>
+      get(`/api/my-planner${buildQuery(query)}`, PlannerEventListResponseSchema, signal),
 
     /** GET /api/notifications: own notifications, newest first, plus the total unread count. */
     getNotifications: (

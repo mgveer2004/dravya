@@ -4,6 +4,7 @@ import { StyleSheet, Text, View } from "react-native";
 import { Button } from "../../components/button";
 import { PageScreen } from "../../components/page-screen";
 import { PressableScale } from "../../components/pressable-scale";
+import { areaLabel, asmAreas } from "../../features/asm/asm-areas";
 import { useTerritory, useUnreadCount } from "../../home/use-home-data";
 import { useGuardedNavigate } from "../../hooks/use-guarded-navigate";
 import { useSession } from "../../session/session-context";
@@ -22,10 +23,7 @@ export default function AsmProfile() {
 
   const user = state.authUser;
   const initial = (user?.full_name ?? "?").trim().slice(0, 1).toUpperCase();
-  const areas =
-    territory?.data.role === "ASM"
-      ? territory.data.zones.flatMap((zone) => zone.areas.map((area) => ({ id: area.id, code: area.code, name: area.name })))
-      : (state.bootstrap?.territory.areas ?? []);
+  const areas = asmAreas(territory?.data ?? null, state.bootstrap?.territory.areas ?? []);
 
   return (
     <PageScreen title="Profile" showBack backFallback="/(asm)/(tabs)">
@@ -62,10 +60,15 @@ export default function AsmProfile() {
           ) : (
             <View style={styles.areaWrap}>
               {areas.map((area) => (
-                <View key={area.id} style={styles.areaPill} accessible accessibilityLabel={area.name}>
+                <View key={area.id} style={styles.areaPill} accessible accessibilityLabel={`${areaLabel(area)}, code ${area.code}`}>
                   <Text style={styles.areaPillText} numberOfLines={1}>
-                    {area.code}
+                    {areaLabel(area)}
                   </Text>
+                  {area.name.trim() ? (
+                    <Text style={styles.areaCode} numberOfLines={1}>
+                      {area.code}
+                    </Text>
+                  ) : null}
                 </View>
               ))}
             </View>
@@ -111,8 +114,20 @@ const styles = StyleSheet.create({
   label: { ...typography.label, color: colors.textSecondary },
   value: { ...typography.bodyStrong, color: colors.text, flexShrink: 1 },
   areaWrap: { flexDirection: "row", flexWrap: "wrap", gap: spacing.xs },
-  areaPill: { height: 28, paddingHorizontal: spacing.xs, justifyContent: "center", borderRadius: radii.pill, backgroundColor: colors.status.info.bg, borderWidth: 1, borderColor: colors.status.info.border },
-  areaPillText: { fontSize: 11, lineHeight: 14, fontWeight: "700", color: colors.status.info.fg },
+  areaPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    maxWidth: "100%",
+    minHeight: 30,
+    paddingHorizontal: spacing.sm,
+    borderRadius: radii.pill,
+    backgroundColor: colors.status.info.bg,
+    borderWidth: 1,
+    borderColor: colors.status.info.border,
+  },
+  areaPillText: { fontSize: 12, lineHeight: 16, fontWeight: "700", color: colors.status.info.fg, flexShrink: 1 },
+  areaCode: { fontSize: 10, lineHeight: 14, fontWeight: "600", color: colors.textMuted, letterSpacing: 0.3 },
   link: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: spacing.xs, minHeight: 56, paddingHorizontal: spacing.md, borderRadius: radii.lg, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, ...shadows.card },
   linkLeft: { flexDirection: "row", alignItems: "center", gap: spacing.sm, flex: 1, minWidth: 0 },
   linkText: { ...typography.bodyStrong, color: colors.text, flexShrink: 1 },

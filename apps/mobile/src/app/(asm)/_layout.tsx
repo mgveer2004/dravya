@@ -1,7 +1,7 @@
 import { Stack } from "expo-router";
 import { colors } from "../../theme/tokens";
 
-/** Land on the tab bar; chat, Alerts, the live map and the profile push above it. */
+/** Land on the tab bar; chat, Alerts, the live map, the profile and the menu-drawer screens push above it. */
 export const unstable_settings = { anchor: "(tabs)" };
 
 /**
@@ -17,6 +17,12 @@ export default function AsmLayout() {
       {/* An edge swipe would fight map panning; the top-bar Back (or Android back) leaves. */}
       <Stack.Screen name="live-map" options={{ gestureEnabled: false }} />
       <Stack.Screen name="profile" />
+      <Stack.Screen name="directory" />
+      <Stack.Screen name="territories" />
+      <Stack.Screen name="eod-reports" />
+      <Stack.Screen name="activity-log" />
+      <Stack.Screen name="products" />
+      <Stack.Screen name="planner" />
     </Stack>
   );
 }

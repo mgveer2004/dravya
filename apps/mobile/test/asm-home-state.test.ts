@@ -1,11 +1,25 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
-import type { BellCard } from "../src/api/read-models";
-import { buildAsmHome, JOINT_VISIT_WINDOW_MINUTES, resolveBellCards } from "../src/home/asm-home-state";
-import { toBellCard } from "../src/sync/home-data";
-import { asmSource, uuid } from "./support/home-fixtures";
+import { afterEach, describe, it } from "node:test";
+import type { MrSummaryResponse } from "@dravya/shared";
+import type { z } from "zod";
+import type { ApiClient } from "../src/api/client";
+import { createEndpoints } from "../src/api/endpoints";
+import type { BellCard, MyTerritoriesResponse } from "../src/api/read-models";
+import { areaLabel, asmAreaSummary, asmAreas, mrAreasFromTerritory } from "../src/features/asm/asm-areas";
+import { alertSentence } from "../src/features/asm/asm-labels";
+import { pobFromSummary, pobRequestIds, teamPobByMr } from "../src/features/asm/team-pob";
+import { buildAsmHome, JOINT_VISIT_WINDOW_MINUTES, rankTeam, resolveBellCards, splitEod, visitRate } from "../src/home/asm-home-state";
+import { runMigrations } from "../src/storage/database";
+import { createHomeData, toBellCard } from "../src/sync/home-data";
+import { createTempSqliteDriver } from "./support/fakes";
+import { asmMrAreas, asmSource, TODAY, USER_ID, uuid } from "./support/home-fixtures";
 
 const NOW = new Date("2026-12-07T05:00:00.000Z"); // 10:30 AM IST
+
+const cleanups: (() => Promise<void>)[] = [];
+afterEach(async () => {
+  while (cleanups.length > 0) await cleanups.pop()?.();
+});
 
 const card = (overrides: Partial<BellCard> = {}): BellCard => ({
   id: uuid(),
@@ -13,28 +27,26 @@ const card = (overrides: Partial<BellCard> = {}): BellCard => ({
   mr_name: "Asha Rao",
   target_type: "DOCTOR",
   target_name: "Dr. Mehta",
-  micro_area_name: "Lokhandwala",
   status: "PENDING",
   window_started_at: "2026-12-07T04:50:00.000Z",
   window_expires_at: "2026-12-07T05:20:00.000Z",
   ...overrides,
 });
 
-describe("buildAsmHome: pending approvals split", () => {
-  it("keeps Ad-Hoc Stops and New Doctor / Chemist counts separate", () => {
-    const view = buildAsmHome(asmSource({ entity_approvals: { pending: 4, has_more: false } }), NOW);
-    assert.equal(view.approvals.adHocCount, 2);
-    assert.equal(view.approvals.newEntityCount, 4);
-    assert.equal(view.approvals.newEntityCountCapped, false);
+describe("buildAsmHome: pending approvals", () => {
+  it("adds profiles + links + today's ad-hoc stops into one total, keeping each count", () => {
+    const view = buildAsmHome(asmSource({ entity_approvals: { pending: 4, has_more: false }, link_approvals: { pending: 3, has_more: false } }), NOW);
+    assert.deepEqual(view.approvals, { adHoc: 2, profiles: 4, links: 3, total: 9, capped: false });
   });
 
-  it("flags a full queue page as capped and hides yesterday's ad-hoc count", () => {
+  it("flags a full queue page as capped and drops yesterday's ad-hoc count from the total", () => {
     const base = asmSource({ entity_approvals: { pending: 100, has_more: true } });
-    assert.equal(buildAsmHome(base, NOW).approvals.newEntityCountCapped, true);
+    assert.equal(buildAsmHome(base, NOW).approvals.capped, true);
+    assert.equal(buildAsmHome(asmSource({ link_approvals: { pending: 100, has_more: true } }), NOW).approvals.capped, true);
 
     const stale = buildAsmHome({ ...base, ist_date: "2026-12-06" }, NOW);
-    assert.equal(stale.approvals.adHocCount, null);
-    assert.equal(stale.approvals.newEntityCount, 100);
+    assert.equal(stale.approvals.adHoc, null);
+    assert.equal(stale.approvals.total, 101);
     assert.equal(stale.stale, true);
   });
 });
@@ -60,14 +72,13 @@ describe("resolveBellCards: 30-minute joint-visit window", () => {
     assert.deepEqual(resolveBellCards(cards, NOW).map((c) => c.mrName), ["Live One"]);
   });
 
-  it("orders soonest-expiring first and carries MR, target and Micro-Area", () => {
+  it("orders soonest-expiring first and carries MR and target straight from the card", () => {
     const later = card({ mr_name: "Later", window_expires_at: "2026-12-07T05:25:00.000Z" });
-    const sooner = card({ mr_name: "Sooner", target_type: "CHEMIST", target_name: "Apollo", micro_area_name: null, window_expires_at: "2026-12-07T05:10:00.000Z" });
+    const sooner = card({ mr_name: "Sooner", target_type: "CHEMIST", target_name: "Apollo", window_expires_at: "2026-12-07T05:10:00.000Z" });
     const views = resolveBellCards([later, sooner], NOW);
     assert.deepEqual(views.map((v) => v.mrName), ["Sooner", "Later"]);
     assert.equal(views[0]?.targetName, "Apollo");
     assert.equal(views[0]?.targetType, "CHEMIST");
-    assert.equal(views[0]?.microAreaName, null);
   });
 
   it("is evaluated at render time: the same snapshot loses the card once it expires", () => {
@@ -77,117 +88,320 @@ describe("resolveBellCards: 30-minute joint-visit window", () => {
   });
 });
 
-describe("buildAsmHome: MR route coverage and team list", () => {
-  it("coverage is MRs with a published route today over team size, and highlights the unscheduled", () => {
-    const view = buildAsmHome(asmSource(), NOW);
-    assert.deepEqual(view.coverage, { planned: 2, total: 3, unscheduled: 1 });
-  });
-
-  it("full coverage has nothing unscheduled", () => {
-    const base = asmSource();
-    const [a, b, c] = base.team_today.mrs;
-    assert.ok(a && b && c);
-    const full = asmSource({
-      ...base,
-      routes_today: [
-        ...base.routes_today,
-        { mr_id: c.mr_id, day_type: "WORKDAY", published: true, route_started_at: null, route_ended_at: null, stop_total: 5, stop_completed: 0 },
-      ],
-    });
-    assert.deepEqual(buildAsmHome(full, NOW).coverage, { planned: 3, total: 3, unscheduled: 0 });
-  });
-
-  it("ignores unpublished drafts and uses the larger of mr_count and the roster", () => {
-    const base = asmSource();
-    const draftOnly = asmSource({ ...base, routes_today: base.routes_today.map((r) => ({ ...r, published: false })), team_today: { ...base.team_today, mr_count: 5 } });
-    assert.deepEqual(buildAsmHome(draftOnly, NOW).coverage, { planned: 0, total: 5, unscheduled: 5 });
-  });
-
-  it("derives each MR's status, progress, areas and Benched flag", () => {
-    const view = buildAsmHome(asmSource(), NOW);
+describe("buildAsmHome: team status, Active MRs and EOD", () => {
+  it("derives each MR's status, targets, areas and Benched flag", () => {
+    const source = asmSource();
+    const view = buildAsmHome(source, NOW, asmMrAreas(source));
     const byName = Object.fromEntries(view.team.map((row) => [row.name, row]));
     assert.equal(byName["Asha Rao"]?.status, "COMPLETED");
-    assert.equal(byName["Asha Rao"]?.stopsCompleted, 10);
+    assert.equal(byName["Asha Rao"]?.met, 10);
     assert.deepEqual(byName["Asha Rao"]?.areaNames, ["Andheri West", "Bandra"]);
     assert.equal(byName["Bharat Shah"]?.status, "ON_ROUTE");
-    assert.equal(byName["Bharat Shah"]?.stopsTotal, 20);
+    assert.equal(byName["Bharat Shah"]?.planned, 20);
+    assert.equal(byName["Bharat Shah"]?.diverted, 3);
     assert.equal(byName["Chitra Nair"]?.status, "NO_ROUTE");
     assert.equal(byName["Chitra Nair"]?.benched, true);
-    assert.equal(byName["Asha Rao"]?.benched, false);
+    assert.deepEqual(byName["Chitra Nair"]?.areaNames, []);
     // Unscheduled MRs surface first, finished ones last.
     assert.deepEqual(view.team.map((r) => r.name), ["Chitra Nair", "Bharat Shah", "Asha Rao"]);
   });
 
-  it("marks planned (not started) and off-day routes", () => {
+  it("marks planned (not started) and off-day routes, and ignores unpublished drafts", () => {
     const base = asmSource();
-    const [a, b] = base.team_today.mrs;
-    assert.ok(a && b);
+    const [a, b, c] = base.team_today.mrs;
+    assert.ok(a && b && c);
     const view = buildAsmHome(
       asmSource({
         ...base,
         routes_today: [
           { mr_id: a.mr_id, day_type: "WORKDAY", published: true, route_started_at: null, route_ended_at: null, stop_total: 6, stop_completed: 0 },
           { mr_id: b.mr_id, day_type: "LEAVE", published: true, route_started_at: null, route_ended_at: null, stop_total: 0, stop_completed: 0 },
+          { mr_id: c.mr_id, day_type: "WORKDAY", published: false, route_started_at: null, route_ended_at: null, stop_total: 4, stop_completed: 0 },
         ],
       }),
       NOW,
     );
     const byName = Object.fromEntries(view.team.map((row) => [row.name, row.status]));
-    assert.equal(byName["Asha Rao"], "PLANNED");
-    assert.equal(byName["Bharat Shah"], "OFF_DAY");
+    assert.deepEqual(byName, { "Asha Rao": "PLANNED", "Bharat Shah": "OFF_DAY", "Chitra Nair": "NO_ROUTE" });
   });
 
-  it("a snapshot from an earlier day never claims today's route status or coverage", () => {
-    const view = buildAsmHome({ ...asmSource(), ist_date: "2026-12-06" }, NOW);
-    assert.equal(view.coverage, null);
-    assert.equal(view.kpi.teamVisitsToday, null);
-    assert.ok(view.team.every((row) => row.status === "UNKNOWN"));
-  });
-});
-
-describe("buildAsmHome: team KPIs", () => {
-  it("computes visits today, MTD visits and the team met rate", () => {
-    const view = buildAsmHome(asmSource(), NOW);
-    assert.deepEqual(view.kpi.teamVisitsToday, { done: 12, planned: 30 });
-    assert.equal(view.kpi.mtdTeamVisits, 90);
-    assert.equal(view.kpi.teamMetRate, 90);
-  });
-
-  it("has no met rate before any visit and flags truncated rosters", () => {
+  it("Active MRs is routes started today over the larger of mr_count and the roster", () => {
+    assert.deepEqual(buildAsmHome(asmSource(), NOW).kpi.activeMrs, { started: 2, total: 3 });
     const base = asmSource();
-    const view = buildAsmHome(asmSource({ team_mtd: { completed: 0, did_not_meet: 0 }, team_today: { ...base.team_today, mrs_truncated: true } }), NOW);
-    assert.equal(view.kpi.teamMetRate, null);
-    assert.equal(view.teamTruncated, true);
+    assert.deepEqual(buildAsmHome({ ...base, team_today: { ...base.team_today, mr_count: 5 } }, NOW).kpi.activeMrs, { started: 2, total: 5 });
+  });
+
+  it("EOD: an ended route is submitted, a planned or running route is pending, the rest owe none", () => {
+    const view = buildAsmHome(asmSource(), NOW);
+    assert.deepEqual(view.kpi.eod, { submitted: 1, pending: 1 });
+    const split = splitEod(view.team);
+    assert.deepEqual(split.submitted.map((r) => r.name), ["Asha Rao"]);
+    assert.deepEqual(split.pending.map((r) => r.name), ["Bharat Shah"]);
+    assert.deepEqual(split.noEod.map((r) => r.name), ["Chitra Nair"]);
+  });
+
+  it("a snapshot from an earlier day never claims today's status, targets, Active MRs or EOD", () => {
+    const view = buildAsmHome({ ...asmSource(), ist_date: "2026-12-06" }, NOW);
+    assert.equal(view.kpi.activeMrs, null);
+    assert.equal(view.kpi.visitsToday, null);
+    assert.equal(view.kpi.eod, null);
+    assert.ok(view.team.every((row) => row.status === "UNKNOWN" && row.met === 0 && row.planned === 0));
   });
 
   it("uses the IST day, not the UTC day, to decide what is 'today'", () => {
     // 23:30 UTC on 6 Dec is already 7 Dec, 5:00 AM in IST.
     const view = buildAsmHome(asmSource(), new Date("2026-12-06T23:30:00.000Z"));
     assert.equal(view.stale, false);
-    assert.equal(view.coverage?.total, 3);
+    assert.equal(view.kpi.activeMrs?.total, 3);
   });
 });
 
-describe("home-data builders", () => {
-  it("toBellCard drops the ASM's GPS proof and coaching notes before anything is cached", () => {
-    const projected = toBellCard(
+describe("Visits Met: rate and consistent totals", () => {
+  it("0 visits never reads 100%: nothing planned is null, nothing met is 0%", () => {
+    assert.equal(visitRate(0, 0), null);
+    assert.equal(visitRate(0, 7), 0);
+    assert.equal(visitRate(3, 7), 43);
+    assert.equal(visitRate(7, 7), 100);
+    assert.equal(visitRate(9, 7), 100, "clamped");
+
+    const base = asmSource();
+    const empty = buildAsmHome(
+      asmSource({
+        team_today: { ...base.team_today, planned: 0, completed: 0, mrs: base.team_today.mrs.map((mr) => ({ ...mr, planned: 0, completed: 0 })) },
+        team_mtd: { planned: 0, completed: 0, did_not_meet: 0 },
+      }),
+      NOW,
+    );
+    assert.deepEqual(empty.kpi.visitsToday, { met: 0, planned: 0, rate: null });
+    assert.equal(empty.kpi.mtd?.rate, null);
+
+    const noneMet = buildAsmHome(asmSource({ team_today: { ...base.team_today, planned: 7, completed: 0 }, team_mtd: { planned: 7, completed: 0, did_not_meet: 4 } }), NOW);
+    assert.equal(noneMet.kpi.visitsToday?.rate, 0);
+    assert.equal(noneMet.kpi.mtd?.rate, 0);
+  });
+
+  it("the Visits Met tile equals the sum of the My Team Today rows (same unit: planned route targets)", () => {
+    const view = buildAsmHome(asmSource(), NOW);
+    const sum = view.team.reduce((acc, row) => ({ met: acc.met + row.met, planned: acc.planned + row.planned }), { met: 0, planned: 0 });
+    assert.deepEqual(sum, { met: 12, planned: 30 });
+    assert.deepEqual(view.kpi.visitsToday, { met: 12, planned: 30, rate: 40 });
+  });
+
+  it("MTD is met / planned targets month to date, plus did-not-meet", () => {
+    assert.deepEqual(buildAsmHome(asmSource(), NOW).kpi.mtd, { met: 90, planned: 120, rate: 75, didNotMeet: 10 });
+    assert.equal(buildAsmHome({ ...asmSource(), ist_date: "2026-11-30" }, NOW).kpi.mtd, null);
+  });
+});
+
+describe("My Team Today ranking", () => {
+  it("Visits ranks by targets met, then planned, then name; bars are met / planned", () => {
+    const ranked = rankTeam(buildAsmHome(asmSource(), NOW).team, "VISITS");
+    assert.deepEqual(ranked.map((r) => [r.name, r.value, r.progress]), [
+      ["Asha Rao", 10, 1],
+      ["Bharat Shah", 2, 0.1],
+      ["Chitra Nair", 0, 0],
+    ]);
+  });
+
+  it("POB ranks by rupees with unknown last; bars are the share of the top POB", () => {
+    const team = buildAsmHome(asmSource(), NOW).team;
+    const ids = Object.fromEntries(team.map((row) => [row.name, row.mrId]));
+    const pob = { [ids["Asha Rao"] as string]: 1200, [ids["Bharat Shah"] as string]: 2400, [ids["Chitra Nair"] as string]: null };
+    const ranked = rankTeam(team, "POB", pob);
+    assert.deepEqual(ranked.map((r) => [r.name, r.value, r.progress]), [
+      ["Bharat Shah", 2400, 1],
+      ["Asha Rao", 1200, 0.5],
+      ["Chitra Nair", null, 0],
+    ]);
+  });
+
+  it("POB is requested only for MRs who started today's route; the rest are a real ₹0", () => {
+    const team = buildAsmHome(asmSource(), NOW).team;
+    const started = team.filter((row) => row.name !== "Chitra Nair").map((row) => row.mrId).sort();
+    assert.deepEqual(pobRequestIds(team), started);
+    const chitra = team.find((row) => row.name === "Chitra Nair")?.mrId as string;
+    const merged = teamPobByMr(team, { [started[0] as string]: 500 });
+    assert.equal(merged[chitra], 0);
+    assert.equal(merged[started[0] as string], 500);
+    assert.equal(merged[started[1] as string], null, "a started MR whose read failed is unknown, never ₹0");
+  });
+
+  it("POB comes from the single-day eod_detail bag (doctor + chemist rupees)", () => {
+    const summary = { eod_detail: { bag_rollup: { samples: [], pob: { doctor_total_inr: 500, chemist_total_inr: 2055 } } } } as unknown as MrSummaryResponse;
+    assert.equal(pobFromSummary(summary), 2555);
+    assert.equal(pobFromSummary({} as MrSummaryResponse), null);
+  });
+});
+
+describe("ASM Area labels", () => {
+  const territory: MyTerritoriesResponse = {
+    role: "ASM",
+    zones: [
       {
         id: uuid(),
-        mr_user_id: uuid(),
-        mr_name: "Asha Rao",
-        target_type: "DOCTOR",
-        target_name: "Dr. Mehta",
-        status: "PENDING",
-        window_started_at: "2026-12-07T04:50:00.000Z",
-        window_expires_at: "2026-12-07T05:20:00.000Z",
-        asm_latitude: 19.1,
-        asm_longitude: 72.8,
-        coaching_notes: "private note",
-      } as never,
-      "Versova",
+        name: "Dev South",
+        region: { id: uuid(), code: "BLR", name: "Bengaluru" },
+        areas: [
+          { id: uuid(), code: "DEV-TST-01", name: "Dev Jayanagar", micro_areas: [], mr: { id: USER_ID, full_name: "Asha Rao", employee_code: null }, needs_mr: false },
+          { id: uuid(), code: "DEV-TST-02", name: "Dev Basavanagudi", micro_areas: [], mr: { id: USER_ID, full_name: "Asha Rao", employee_code: null }, needs_mr: false },
+          { id: uuid(), code: "DEV-TST-03", name: " ", micro_areas: [], mr: null, needs_mr: true },
+        ],
+      },
+    ],
+  };
+
+  it("shows readable names, never raw codes when a name exists", () => {
+    const areas = asmAreas(territory, []);
+    assert.equal(asmAreaSummary(areas), "Dev Jayanagar · +2 areas");
+    assert.equal(asmAreaSummary(areas.slice(0, 2)), "Dev Jayanagar · +1 area");
+    assert.equal(asmAreaSummary([]), null);
+    assert.equal(areaLabel({ code: "DEV-TST-03", name: " " }), "DEV-TST-03");
+    assert.deepEqual(mrAreasFromTerritory(territory), { [USER_ID]: ["Dev Jayanagar", "Dev Basavanagudi"] });
+  });
+});
+
+describe("Field alert copy", () => {
+  it("describes Red and Yellow alerts from the alert row only", () => {
+    const base = { id: uuid(), subject_user_id: uuid(), subject_name: "Asha Rao", target_name: "Dr. Mehta", distance_meters: 182.4, occurred_at: `${TODAY}T05:00:00.000Z` };
+    assert.equal(alertSentence({ ...base, alert_type: "RED_ALERT" }), "Asha Rao left Dr. Mehta without submitting (182 m from the pin).");
+    assert.equal(
+      alertSentence({ ...base, alert_type: "YELLOW_ALERT", target_name: null, distance_meters: null }),
+      "Asha Rao stayed near a planned stop for 30+ minutes without finishing.",
     );
-    assert.equal(projected.micro_area_name, "Versova");
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* loadAsmHome over the real endpoints                                         */
+/* -------------------------------------------------------------------------- */
+
+const kpi = (overrides: Record<string, number> = {}) => ({
+  planned: 0,
+  completed: 0,
+  did_not_meet: 0,
+  mr_diverted: 0,
+  left_without_submit: 0,
+  eod_auto_divert: 0,
+  still_planned: 0,
+  ad_hoc_approved: 0,
+  ad_hoc_pending: 0,
+  ad_hoc_rejected: 0,
+  unanswered_warnings: 0,
+  ...overrides,
+});
+const chemists = { new_chemists: 0, existing_chemists: 0, converted_in_period: 0 };
+const MR_ID = uuid();
+
+function respond(path: string): unknown {
+  if (path.startsWith("/api/reports/team-summary")) {
+    return {
+      from: TODAY,
+      to: TODAY,
+      totals: { kpi: kpi({ planned: 7, completed: 0, ad_hoc_pending: 1 }), chemists },
+      asms: [{ asm: { id: USER_ID, full_name: "Ravi ASM", employee_code: null }, mr_count: 1, kpi: kpi({ planned: 7 }), chemists }],
+      mrs: [{ mr: { id: MR_ID, full_name: "Asha Rao", employee_code: "MR-001" }, asm_id: USER_ID, assigned_area_count: 1, kpi: kpi({ planned: 7 }), chemists }],
+      next_cursor: null,
+    };
+  }
+  if (path.startsWith("/api/routes")) return { from: TODAY, to: TODAY, items: [], next_cursor: null };
+  if (path.startsWith("/api/approvals")) return { items: [], next_cursor: null };
+  if (path.startsWith("/api/link-requests")) {
+    return { items: [{ id: uuid(), status: "PENDING_APPROVAL", created_at: `${TODAY}T04:00:00.000Z`, doctor: { id: uuid(), name: "Dr. Mehta" } }], next_cursor: null };
+  }
+  if (path.startsWith("/api/joint-visits")) {
+    return {
+      items: [
+        {
+          id: uuid(),
+          route_plan_id: uuid(),
+          route_plan_stop_id: uuid(),
+          mr_user_id: MR_ID,
+          mr_name: "Asha Rao",
+          asm_user_id: USER_ID,
+          target_type: "DOCTOR",
+          doctor_id: uuid(),
+          chemist_id: null,
+          target_name: "Dr. Mehta",
+          pin_latitude: 12.93,
+          pin_longitude: 77.58,
+          window_started_at: "2026-12-07T04:50:00.000Z",
+          window_expires_at: "2026-12-07T05:20:00.000Z",
+          status: "PENDING",
+          asm_distance_meters: null,
+          asm_accuracy_meters: null,
+          asm_captured_at: null,
+          coaching_note: null,
+          answered_at: null,
+          created_at: "2026-12-07T04:50:00.000Z",
+        },
+      ],
+      nextCursor: null,
+    };
+  }
+  if (path.startsWith("/api/alerts")) return { items: [], nextCursor: null };
+  if (path.startsWith("/api/my-planner")) {
+    return {
+      items: [{ id: uuid(), title: "Review Jayanagar plan", notes: null, starts_at: "2026-12-08T04:00:00.000Z", ends_at: "2026-12-08T05:00:00.000Z", is_all_day: false }],
+      next_cursor: null,
+    };
+  }
+  throw new Error(`unexpected request ${path}`);
+}
+
+async function loadAsmHomeOnce() {
+  const temp = createTempSqliteDriver();
+  cleanups.push(temp.cleanup);
+  const db = await temp.driver.open("asm-home.db");
+  await runMigrations(db);
+  const paths: string[] = [];
+  const request = (async (path: string, options: { schema: z.ZodType }) => {
+    paths.push(path);
+    return options.schema.parse(respond(path));
+  }) as ApiClient["request"];
+  const homeData = createHomeData({ getDb: async () => db, endpoints: createEndpoints({ request }), now: () => NOW });
+  const loaded = await homeData.loadAsmHome(USER_ID);
+  return { loaded, paths };
+}
+
+describe("loadAsmHome: one parallel batch, no lookup burst", () => {
+  it("makes 0 doctor / chemist detail lookups and 0 /api/my-territories calls", async () => {
+    const { paths } = await loadAsmHomeOnce();
+    assert.equal(paths.filter((path) => /^\/api\/(doctors|chemists)\//.test(path)).length, 0);
+    assert.equal(paths.filter((path) => path.startsWith("/api/my-territories")).length, 0);
+    assert.equal(paths.length, 8);
+    assert.ok(paths.includes("/api/link-requests?status=PENDING_APPROVAL&limit=100"));
+    assert.ok(paths.some((path) => path.startsWith(`/api/alerts?from=${TODAY}&to=${TODAY}`)));
+    assert.ok(paths.some((path) => path.startsWith("/api/my-planner?from=")));
+  });
+
+  it("renders bell cards straight from the joint-visit payload and reuses the team ad-hoc count", async () => {
+    const { loaded } = await loadAsmHomeOnce();
+    const view = buildAsmHome(loaded.data, NOW);
+    assert.equal(view.bellCards.length, 1);
+    assert.equal(view.bellCards[0]?.targetName, "Dr. Mehta");
+    assert.deepEqual(view.approvals, { adHoc: 1, profiles: 0, links: 1, total: 2, capped: false });
+    assert.deepEqual(view.kpi.visitsToday, { met: 0, planned: 7, rate: 0 });
+    assert.deepEqual(view.fieldAlerts, []);
+    assert.equal(view.upcoming?.[0]?.title, "Review Jayanagar plan");
+  });
+
+  it("toBellCard drops the ASM's GPS proof and coaching notes before anything is cached", () => {
+    const projected = toBellCard({
+      id: uuid(),
+      mr_user_id: uuid(),
+      mr_name: "Asha Rao",
+      target_type: "DOCTOR",
+      target_name: "Dr. Mehta",
+      status: "PENDING",
+      window_started_at: "2026-12-07T04:50:00.000Z",
+      window_expires_at: "2026-12-07T05:20:00.000Z",
+      asm_latitude: 19.1,
+      asm_longitude: 72.8,
+      coaching_note: "private note",
+    } as never);
+    assert.equal(projected.target_name, "Dr. Mehta");
     assert.ok(!("asm_latitude" in projected));
-    assert.ok(!("coaching_notes" in projected));
+    assert.ok(!("coaching_note" in projected));
+    assert.ok(!("micro_area_name" in projected));
   });
 });

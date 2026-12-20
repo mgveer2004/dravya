@@ -1,17 +1,19 @@
-import type { JointVisitCard, MrPerformanceResponse, TeamSummaryResponse } from "@dravya/shared";
+import type { AlertListResponse, FieldAlertItem, JointVisitCard, MrPerformanceResponse, TeamSummaryResponse } from "@dravya/shared";
 import type { Endpoints } from "../api/endpoints";
-import { AccountSuspendedError, SessionExpiredError } from "../api/errors";
+import { AccountSuspendedError, ApiError, SessionExpiredError } from "../api/errors";
 import type {
   ApprovalListResponse,
   AsmHomeSource,
   BellCard,
+  LinkRequestListResponse,
   MrKpiSnapshot,
-  MyTerritoriesResponse,
   NotificationsSnapshot,
+  PlannerEventListResponse,
   RoutePlanListResponse,
+  SlimFieldAlert,
   TerritorySnapshot,
 } from "../api/read-models";
-import { bestEffort, mapWithConcurrency } from "../api/resilience";
+import { bestEffort } from "../api/resilience";
 import { loadSnapshot, saveSnapshot, type SnapshotType, type SnapshotValue } from "../storage/home-cache";
 import type { SqlDatabase } from "../storage/sql";
 import { getCurrentIstDateString, getIstMonthStartString } from "../utils/ist-date";
@@ -19,7 +21,11 @@ import { getCurrentIstDateString, getIstMonthStartString } from "../utils/ist-da
 export const NOTIFICATIONS_PAGE_SIZE = 50;
 const APPROVAL_PAGE_SIZE = 100;
 const BELL_CARD_LIMIT = 100;
-const BELL_MICRO_AREA_LOOKUPS = 10;
+const FIELD_ALERT_LIMIT = 10;
+const UPCOMING_LIMIT = 20;
+const PLANNER_WINDOW_DAYS = 30;
+const DAY_MS = 86_400_000;
+const EMPTY_PAGE = { items: [], next_cursor: null };
 
 export type Loaded<T> = {
   data: T;
@@ -35,10 +41,11 @@ type HomeDataEndpoints = Pick<
   | "getTeamSummary"
   | "getRoutes"
   | "getApprovals"
+  | "getLinkRequests"
   | "getJointVisits"
+  | "getAlerts"
+  | "getPlannerEvents"
   | "getMyTerritories"
-  | "getDoctorDetail"
-  | "getChemistDetail"
   | "getNotifications"
 >;
 
@@ -68,31 +75,29 @@ export function buildMrKpiSnapshot(month: PerformanceMetrics, today: Performance
 }
 
 /** Drops the ASM GPS proof, pins and private coaching note: only what the bell card UI needs is ever persisted. */
-export function toBellCard(card: JointVisitCard, microAreaName: string | null): BellCard {
+export function toBellCard(card: JointVisitCard): BellCard {
   return {
     id: card.id,
     mr_user_id: card.mr_user_id,
     mr_name: card.mr_name,
     target_type: card.target_type,
     target_name: card.target_name,
-    micro_area_name: microAreaName,
     status: card.status,
     window_started_at: card.window_started_at,
     window_expires_at: card.window_expires_at,
   };
 }
 
-/** Area names per MR id from the ASM's zones. */
-export function mrAreasFromTerritory(territory: MyTerritoriesResponse | null): Record<string, string[]> {
-  const byMr: Record<string, string[]> = {};
-  if (territory?.role !== "ASM") return byMr;
-  for (const zone of territory.zones) {
-    for (const area of zone.areas) {
-      if (!area.mr) continue;
-      byMr[area.mr.id] = [...(byMr[area.mr.id] ?? []), area.name];
-    }
-  }
-  return byMr;
+export function toSlimAlert(alert: FieldAlertItem): SlimFieldAlert {
+  return {
+    id: alert.id,
+    alert_type: alert.alert_type,
+    subject_user_id: alert.subject_user_id,
+    subject_name: alert.subject_name,
+    target_name: alert.target_name,
+    distance_meters: alert.distance_meters,
+    occurred_at: alert.occurred_at,
+  };
 }
 
 export type AsmHomeSourceInput = {
@@ -101,13 +106,14 @@ export type AsmHomeSourceInput = {
   teamMtd: TeamSummaryResponse;
   routes: RoutePlanListResponse;
   approvals: ApprovalListResponse;
+  linkRequests: LinkRequestListResponse;
   jointCards: readonly JointVisitCard[];
-  microAreaByCardId: ReadonlyMap<string, string | null>;
-  territory: MyTerritoriesResponse | null;
+  alerts: AlertListResponse | null;
+  planner: PlannerEventListResponse | null;
 };
 
 export function buildAsmHomeSource(input: AsmHomeSourceInput): AsmHomeSource {
-  const { teamToday, teamMtd, routes, approvals } = input;
+  const { teamToday, teamMtd, routes, approvals, linkRequests } = input;
   const asmMrCount = teamToday.asms.reduce((sum, asm) => sum + asm.mr_count, 0);
 
   return {
@@ -124,11 +130,12 @@ export function buildAsmHomeSource(input: AsmHomeSourceInput): AsmHomeSource {
         assigned_area_count: row.assigned_area_count,
         planned: row.kpi.planned,
         completed: row.kpi.completed,
+        did_not_meet: row.kpi.did_not_meet,
+        mr_diverted: row.kpi.mr_diverted,
       })),
       mrs_truncated: teamToday.next_cursor !== null,
     },
-    team_mtd: { completed: teamMtd.totals.kpi.completed, did_not_meet: teamMtd.totals.kpi.did_not_meet },
-    mr_areas: mrAreasFromTerritory(input.territory),
+    team_mtd: { planned: teamMtd.totals.kpi.planned, completed: teamMtd.totals.kpi.completed, did_not_meet: teamMtd.totals.kpi.did_not_meet },
     routes_today: routes.items.map((plan) => {
       const planned = plan.stops.filter((stop) => stop.origin !== "MR_AD_HOC");
       return {
@@ -147,8 +154,27 @@ export function buildAsmHomeSource(input: AsmHomeSourceInput): AsmHomeSource {
       pending: approvals.items.filter((item) => item.status === "PENDING_APPROVAL").length,
       has_more: approvals.next_cursor !== null,
     },
-    bell_cards: input.jointCards.map((card) => toBellCard(card, input.microAreaByCardId.get(card.id) ?? null)),
+    link_approvals: {
+      pending: linkRequests.items.filter((item) => item.status === "PENDING_APPROVAL").length,
+      has_more: linkRequests.next_cursor !== null,
+    },
+    bell_cards: input.jointCards.map(toBellCard),
+    field_alerts: input.alerts ? input.alerts.items.map(toSlimAlert) : null,
+    upcoming: input.planner
+      ? input.planner.items.map((event) => ({ id: event.id, title: event.title, starts_at: event.starts_at, ends_at: event.ends_at, is_all_day: event.is_all_day }))
+      : null,
+    upcoming_has_more: input.planner?.next_cursor != null,
   };
+}
+
+/** A secondary Home read: 4xx, 5xx and contract failures degrade to `fallback`; offline and auth failures still propagate. */
+async function secondary<T>(promise: Promise<T>, fallback: T): Promise<T> {
+  try {
+    return await bestEffort(promise, fallback);
+  } catch (err) {
+    if (err instanceof ApiError && err.status >= 500) return fallback;
+    throw err;
+  }
 }
 
 /* -------------------------------------------------------------------------- */
@@ -217,45 +243,23 @@ export function createHomeData(deps: HomeDataDeps) {
         const istDate = getCurrentIstDateString(instant);
         const e = deps.endpoints;
 
-        const [teamToday, teamMtd, routes, approvals, joint, territory] = await Promise.all([
+        const plannerFrom = instant.toISOString();
+        const plannerTo = new Date(instant.getTime() + PLANNER_WINDOW_DAYS * DAY_MS).toISOString();
+
+        // One parallel round trip. MR Area names come from the shared territory query, and bell cards render
+        // straight from the joint-visit payload (no per-card doctor / chemist lookups).
+        const [teamToday, teamMtd, routes, approvals, linkRequests, joint, alerts, planner] = await Promise.all([
           e.getTeamSummary({ from: istDate, to: istDate, limit: 100 }),
           e.getTeamSummary({ from: getIstMonthStartString(instant), to: istDate, limit: 1 }),
           e.getRoutes({ from: istDate, to: istDate, limit: 100 }),
-          bestEffort<ApprovalListResponse>(e.getApprovals({ status: "PENDING_APPROVAL", limit: APPROVAL_PAGE_SIZE }), {
-            items: [],
-            next_cursor: null,
-          }),
-          bestEffort(e.getJointVisits({ status: "PENDING", limit: BELL_CARD_LIMIT }), { items: [], nextCursor: null }),
-          bestEffort<MyTerritoriesResponse | null>(e.getMyTerritories(), null),
+          secondary<ApprovalListResponse>(e.getApprovals({ status: "PENDING_APPROVAL", limit: APPROVAL_PAGE_SIZE }), EMPTY_PAGE),
+          secondary<LinkRequestListResponse>(e.getLinkRequests({ status: "PENDING_APPROVAL", limit: APPROVAL_PAGE_SIZE }), EMPTY_PAGE),
+          secondary(e.getJointVisits({ status: "PENDING", limit: BELL_CARD_LIMIT }), { items: [], nextCursor: null }),
+          secondary<AlertListResponse | null>(e.getAlerts({ from: istDate, to: istDate, limit: FIELD_ALERT_LIMIT }), null),
+          secondary<PlannerEventListResponse | null>(e.getPlannerEvents({ from: plannerFrom, to: plannerTo, limit: UPCOMING_LIMIT }), null),
         ]);
 
-        // The card carries only ids; look up the Micro-Area for the few live ones (best effort).
-        const live = joint.items.filter((card) => Date.parse(card.window_expires_at) > instant.getTime()).slice(0, BELL_MICRO_AREA_LOOKUPS);
-        const lookups = await mapWithConcurrency(live, 4, (card) =>
-          bestEffort<string | null>(
-            (card.target_type === "DOCTOR" && card.doctor_id
-              ? e.getDoctorDetail(card.doctor_id)
-              : card.chemist_id
-                ? e.getChemistDetail(card.chemist_id)
-                : Promise.resolve(null)
-            ).then((detail) => detail?.micro_area_name ?? null),
-            null,
-          ),
-        );
-        const microAreaByCardId = new Map(live.map((card, index) => [card.id, lookups[index] ?? null] as const));
-
-        if (territory) await saveSnapshot(await deps.getDb(), userId, "TERRITORY", territory, instant).catch(() => undefined);
-
-        return buildAsmHomeSource({
-          istDate,
-          teamToday,
-          teamMtd,
-          routes,
-          approvals,
-          jointCards: joint.items,
-          microAreaByCardId,
-          territory,
-        });
+        return buildAsmHomeSource({ istDate, teamToday, teamMtd, routes, approvals, linkRequests, jointCards: joint.items, alerts, planner });
       }),
   };
 }

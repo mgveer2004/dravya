@@ -96,21 +96,30 @@ export function asmSource(overrides: Partial<AsmHomeSource> = {}): AsmHomeSource
       ad_hoc_pending: 2,
       mr_count: 3,
       mrs: [
-        { mr_id: mrA, full_name: "Asha Rao", employee_code: "MR-001", assigned_area_count: 2, planned: 10, completed: 10 },
-        { mr_id: mrB, full_name: "Bharat Shah", employee_code: "MR-002", assigned_area_count: 1, planned: 20, completed: 2 },
-        { mr_id: mrC, full_name: "Chitra Nair", employee_code: "MR-003", assigned_area_count: 0, planned: 0, completed: 0 },
+        { mr_id: mrA, full_name: "Asha Rao", employee_code: "MR-001", assigned_area_count: 2, planned: 10, completed: 10, did_not_meet: 0, mr_diverted: 0 },
+        { mr_id: mrB, full_name: "Bharat Shah", employee_code: "MR-002", assigned_area_count: 1, planned: 20, completed: 2, did_not_meet: 1, mr_diverted: 3 },
+        { mr_id: mrC, full_name: "Chitra Nair", employee_code: "MR-003", assigned_area_count: 0, planned: 0, completed: 0, did_not_meet: 0, mr_diverted: 0 },
       ],
       mrs_truncated: false,
     },
-    team_mtd: { completed: 90, did_not_meet: 10 },
-    mr_areas: { [mrA]: ["Andheri West", "Bandra"], [mrB]: ["Powai"] },
+    team_mtd: { planned: 120, completed: 90, did_not_meet: 10 },
     routes_today: [
       { mr_id: mrA, day_type: "WORKDAY", published: true, route_started_at: "2026-12-07T03:00:00.000Z", route_ended_at: "2026-12-07T10:00:00.000Z", stop_total: 10, stop_completed: 10 },
       { mr_id: mrB, day_type: "WORKDAY", published: true, route_started_at: "2026-12-07T03:30:00.000Z", route_ended_at: null, stop_total: 20, stop_completed: 2 },
     ],
     routes_truncated: false,
     entity_approvals: { pending: 4, has_more: false },
+    link_approvals: { pending: 1, has_more: false },
     bell_cards: [],
+    field_alerts: [],
+    upcoming: [],
+    upcoming_has_more: false,
     ...overrides,
   };
+}
+
+/** Area names per MR id, in the shape `mrAreasFromTerritory` produces (the fixture's first two MRs). */
+export function asmMrAreas(source: AsmHomeSource): Record<string, string[]> {
+  const [a, b] = source.team_today.mrs;
+  return { ...(a ? { [a.mr_id]: ["Andheri West", "Bandra"] } : {}), ...(b ? { [b.mr_id]: ["Powai"] } : {}) };
 }

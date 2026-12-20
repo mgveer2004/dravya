@@ -1,7 +1,6 @@
 import type { TargetType } from "@dravya/shared";
-import type { AsmHomeSource } from "../api/read-models";
+import type { AsmHomeSource, SlimFieldAlert, SlimPlannerEvent } from "../api/read-models";
 import { getCurrentIstDateString } from "../utils/ist-date";
-import { computeMetRate } from "./kpi";
 
 /** The joint-visit bell is live for 30 minutes from `window_started_at`. */
 export const JOINT_VISIT_WINDOW_MINUTES = 30;
@@ -11,7 +10,6 @@ export type BellCardView = {
   mrName: string;
   targetName: string;
   targetType: TargetType;
-  microAreaName: string | null;
   /** Whole minutes left, rounded up so the last partial minute still reads "1m left"; 0..30. */
   minutesLeft: number;
   expiresAt: string;
@@ -28,31 +26,50 @@ export type TeamMrRow = {
   /** 0 assigned Areas. */
   benched: boolean;
   status: TeamRouteStatus;
-  stopsCompleted: number;
-  stopsTotal: number;
+  /** Today's planned route targets met / planned: the same unit (and source) as the Visits Met tile. */
+  met: number;
+  planned: number;
+  didNotMeet: number;
+  diverted: number;
+};
+
+export type VisitTally = {
+  met: number;
+  planned: number;
+  /** Whole percent of planned targets met; null when nothing was planned (never 100% on an empty day). */
+  rate: number | null;
 };
 
 export type AsmHomeView = {
   bellCards: BellCardView[];
   approvals: {
     /** MR ad-hoc stops awaiting this ASM's decision today; null when the snapshot is from an older day. */
-    adHocCount: number | null;
-    /** Pending New Doctor + New Chemist submissions. */
-    newEntityCount: number;
-    /** True when the queue page was full, so the real count may be higher ("100+"). */
-    newEntityCountCapped: boolean;
+    adHoc: number | null;
+    /** Pending New Doctor + New Chemist profiles. */
+    profiles: number;
+    /** Pending Doctor <-> Chemist link requests. */
+    links: number;
+    total: number;
+    /** True when a queue page was full, so the real count may be higher ("100+"). */
+    capped: boolean;
   };
   kpi: {
-    teamVisitsToday: { done: number; planned: number } | null;
-    mtdTeamVisits: number | null;
-    teamMetRate: number | null;
+    /** MRs whose route started today / team size. Null when the snapshot is from an older day. */
+    activeMrs: { started: number; total: number } | null;
+    visitsToday: VisitTally | null;
+    /** Ended routes vs started-or-planned workday routes still open. */
+    eod: { submitted: number; pending: number } | null;
+    /** Month to date; null when the snapshot is from an older month. */
+    mtd: (VisitTally & { didNotMeet: number }) | null;
   };
-  /** Null when the snapshot is from an older day. `unscheduled` MRs are highlighted in amber. */
-  coverage: { planned: number; total: number; unscheduled: number } | null;
   team: TeamMrRow[];
   teamTruncated: boolean;
   /** True when "today" figures come from a previous IST day (offline cold start the next morning). */
   stale: boolean;
+  /** Null when the read failed (rendered as unavailable, never as "no alerts"). */
+  fieldAlerts: SlimFieldAlert[] | null;
+  upcoming: SlimPlannerEvent[] | null;
+  upcomingHasMore: boolean;
 };
 
 const STATUS_RANK: Record<TeamRouteStatus, number> = {
@@ -63,6 +80,14 @@ const STATUS_RANK: Record<TeamRouteStatus, number> = {
   OFF_DAY: 4,
   COMPLETED: 5,
 };
+
+/** Met / planned as a whole percent, clamped to 0..100. Nothing planned is null (an em dash), never 100%. */
+export function visitRate(met: number, planned: number): number | null {
+  if (planned <= 0) return null;
+  return Math.round((Math.max(0, Math.min(met, planned)) / planned) * 100);
+}
+
+const tally = (met: number, planned: number): VisitTally => ({ met, planned, rate: visitRate(met, planned) });
 
 /** Live (PENDING, unexpired) joint-visit cards, soonest-expiring first. Expiry is evaluated at render time. */
 export function resolveBellCards(cards: AsmHomeSource["bell_cards"], now: Date): BellCardView[] {
@@ -77,18 +102,54 @@ export function resolveBellCards(cards: AsmHomeSource["bell_cards"], now: Date):
       mrName: card.mr_name,
       targetName: card.target_name,
       targetType: card.target_type,
-      microAreaName: card.micro_area_name,
       minutesLeft: Math.min(JOINT_VISIT_WINDOW_MINUTES, Math.max(0, Math.ceil((expiresMs - nowMs) / 60_000))),
       expiresAt: card.window_expires_at,
     }));
 }
 
+export const isRouteStarted = (status: TeamRouteStatus): boolean => status === "ON_ROUTE" || status === "COMPLETED";
+
+/** Today's EOD split: an ended route is submitted; a planned or running workday route is pending; the rest owe none. */
+export function splitEod(team: readonly TeamMrRow[]): { submitted: TeamMrRow[]; pending: TeamMrRow[]; noEod: TeamMrRow[] } {
+  return {
+    submitted: team.filter((row) => row.status === "COMPLETED"),
+    pending: team.filter((row) => row.status === "ON_ROUTE" || row.status === "PLANNED"),
+    noEod: team.filter((row) => row.status === "NO_ROUTE" || row.status === "OFF_DAY" || row.status === "UNKNOWN"),
+  };
+}
+
+export type TeamMetric = "VISITS" | "POB";
+
+export type RankedTeamRow = TeamMrRow & {
+  /** Targets met (VISITS) or today's POB in rupees (POB); null when the POB is not known. */
+  value: number | null;
+  /** Bar fill 0..1: met / planned for VISITS, share of the team's top POB for POB. */
+  progress: number;
+};
+
+/** My Team Today ranking: highest first, ties by name. Unknown POB sorts last. */
+export function rankTeam(team: readonly TeamMrRow[], metric: TeamMetric, pobByMr: Readonly<Record<string, number | null>> = {}): RankedTeamRow[] {
+  if (metric === "VISITS") {
+    return team
+      .map((row) => ({ ...row, value: row.met, progress: row.planned > 0 ? Math.min(1, row.met / row.planned) : 0 }))
+      .sort((a, b) => b.met - a.met || b.planned - a.planned || a.name.localeCompare(b.name));
+  }
+  const values = team.map((row) => pobByMr[row.mrId] ?? null);
+  const top = Math.max(0, ...values.map((value) => value ?? 0));
+  return team
+    .map((row, index) => {
+      const value = values[index] ?? null;
+      return { ...row, value, progress: value !== null && top > 0 ? value / top : 0 };
+    })
+    .sort((a, b) => (b.value ?? -1) - (a.value ?? -1) || a.name.localeCompare(b.name));
+}
+
 /**
  * Everything the ASM Home renders, from the stored source. Pure: the same code serves the live response and the
  * encrypted offline snapshot, so the two can never drift. There is deliberately no "my own route" anywhere in here:
- * ASMs manage MR routes and joint visits, they do not run solo routes.
+ * ASMs manage MR routes and joint visits, they do not run solo routes. `mrAreas` comes from the shared territory query.
  */
-export function buildAsmHome(source: AsmHomeSource, now: Date = new Date()): AsmHomeView {
+export function buildAsmHome(source: AsmHomeSource, now: Date = new Date(), mrAreas: Readonly<Record<string, string[]>> = {}): AsmHomeView {
   const today = getCurrentIstDateString(now);
   const sameDay = source.ist_date === today;
   const sameMonth = source.ist_date.slice(0, 7) === today.slice(0, 7);
@@ -114,34 +175,44 @@ export function buildAsmHome(source: AsmHomeSource, now: Date = new Date()): Asm
         mrId: mr.mr_id,
         name: mr.full_name,
         employeeCode: mr.employee_code,
-        areaNames: source.mr_areas[mr.mr_id] ?? [],
+        areaNames: mrAreas[mr.mr_id] ?? [],
         assignedAreaCount: mr.assigned_area_count,
         benched: mr.assigned_area_count === 0,
         status,
-        stopsCompleted: route?.stop_completed ?? 0,
-        stopsTotal: route?.stop_total ?? 0,
+        met: sameDay ? mr.completed : 0,
+        planned: sameDay ? mr.planned : 0,
+        didNotMeet: sameDay ? mr.did_not_meet : 0,
+        diverted: sameDay ? mr.mr_diverted : 0,
       };
     })
     .sort((a, b) => STATUS_RANK[a.status] - STATUS_RANK[b.status] || a.name.localeCompare(b.name));
 
   const total = Math.max(source.team_today.mr_count, source.team_today.mrs.length);
-  const planned = team.filter((row) => row.status !== "NO_ROUTE" && row.status !== "UNKNOWN").length;
+  const eod = splitEod(team);
+  const adHoc = sameDay ? source.team_today.ad_hoc_pending : null;
+  const profiles = source.entity_approvals.pending;
+  const links = source.link_approvals.pending;
 
   return {
     bellCards: resolveBellCards(source.bell_cards, now),
     approvals: {
-      adHocCount: sameDay ? source.team_today.ad_hoc_pending : null,
-      newEntityCount: source.entity_approvals.pending,
-      newEntityCountCapped: source.entity_approvals.has_more,
+      adHoc,
+      profiles,
+      links,
+      total: profiles + links + (adHoc ?? 0),
+      capped: source.entity_approvals.has_more || source.link_approvals.has_more,
     },
     kpi: {
-      teamVisitsToday: sameDay ? { done: source.team_today.completed, planned: source.team_today.planned } : null,
-      mtdTeamVisits: sameMonth ? source.team_mtd.completed : null,
-      teamMetRate: sameMonth ? computeMetRate(source.team_mtd.completed, source.team_mtd.did_not_meet) : null,
+      activeMrs: sameDay ? { started: team.filter((row) => isRouteStarted(row.status)).length, total } : null,
+      visitsToday: sameDay ? tally(source.team_today.completed, source.team_today.planned) : null,
+      eod: sameDay ? { submitted: eod.submitted.length, pending: eod.pending.length } : null,
+      mtd: sameMonth ? { ...tally(source.team_mtd.completed, source.team_mtd.planned), didNotMeet: source.team_mtd.did_not_meet } : null,
     },
-    coverage: sameDay ? { planned, total, unscheduled: Math.max(0, total - planned) } : null,
     team,
     teamTruncated: source.team_today.mrs_truncated || source.routes_truncated,
     stale: !sameDay,
+    fieldAlerts: source.field_alerts,
+    upcoming: source.upcoming,
+    upcomingHasMore: source.upcoming_has_more,
   };
 }

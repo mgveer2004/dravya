@@ -1,6 +1,7 @@
 import {
   CustomerStatusSchema,
   EntityTypeSchema,
+  FieldAlertTypeSchema,
   JointVisitStatusSchema,
   ProductSchema,
   RouteDayTypeSchema,
@@ -200,6 +201,34 @@ export type NotificationListResponse = z.output<typeof NotificationListResponseS
 export const MarkNotificationReadResponseSchema = z.object({ notification: NotificationItemSchema });
 
 /* -------------------------------------------------------------------------- */
+/* GET /api/link-requests, GET /api/my-planner                                */
+/* -------------------------------------------------------------------------- */
+
+/** Only what the ASM Home approval count needs; the doctor / chemist / requester blocks are stripped at parse time. */
+export const LinkRequestListResponseSchema = z.object({
+  items: z.array(z.object({ id: z.uuid(), status: z.string(), created_at: isoLike })),
+  next_cursor: z.string().nullable(),
+});
+export type LinkRequestListResponse = z.output<typeof LinkRequestListResponseSchema>;
+
+/** The caller's own private diary (user_calendar_events); self-scoped by RLS, never another user's rows. */
+export const PlannerEventSchema = z.object({
+  id: z.uuid(),
+  title: z.string(),
+  notes: z.string().nullable(),
+  starts_at: isoLike,
+  ends_at: isoLike,
+  is_all_day: z.boolean(),
+});
+export type PlannerEvent = z.output<typeof PlannerEventSchema>;
+
+export const PlannerEventListResponseSchema = z.object({
+  items: z.array(PlannerEventSchema),
+  next_cursor: z.string().nullable(),
+});
+export type PlannerEventListResponse = z.output<typeof PlannerEventListResponseSchema>;
+
+/* -------------------------------------------------------------------------- */
 /* Encrypted cache payloads (cached_morning_prefetch / cached_home_snapshots) */
 /* -------------------------------------------------------------------------- */
 
@@ -240,22 +269,40 @@ export const BellCardSchema = z.object({
   mr_name: z.string(),
   target_type: TargetTypeSchema,
   target_name: z.string(),
-  /** Best-effort lookup of the target's Micro-Area (the card itself only carries ids). */
-  micro_area_name: z.string().nullable(),
   status: JointVisitStatusSchema,
   window_started_at: isoLike,
   window_expires_at: isoLike,
 });
 export type BellCard = z.output<typeof BellCardSchema>;
 
+const count = z.number().int().nonnegative();
+
+/** Per-MR route-target counts for today (GET /api/reports/team-summary): one unit for every Home number. */
 const SlimMrRowSchema = z.object({
   mr_id: z.uuid(),
   full_name: z.string(),
   employee_code: z.string().nullable(),
-  assigned_area_count: z.number().int().nonnegative(),
-  planned: z.number().int().nonnegative(),
-  completed: z.number().int().nonnegative(),
+  assigned_area_count: count,
+  planned: count,
+  completed: count,
+  did_not_meet: count,
+  mr_diverted: count,
 });
+
+/** A field_alerts row as Home shows it (RLS already hides DLP incidents from an ASM). */
+const SlimFieldAlertSchema = z.object({
+  id: z.uuid(),
+  alert_type: FieldAlertTypeSchema,
+  subject_user_id: z.uuid(),
+  subject_name: z.string(),
+  target_name: z.string().nullable(),
+  distance_meters: z.number().nullable(),
+  occurred_at: isoLike,
+});
+export type SlimFieldAlert = z.output<typeof SlimFieldAlertSchema>;
+
+const SlimPlannerEventSchema = PlannerEventSchema.pick({ id: true, title: true, starts_at: true, ends_at: true, is_all_day: true });
+export type SlimPlannerEvent = z.output<typeof SlimPlannerEventSchema>;
 
 const SlimRouteSchema = z.object({
   mr_id: z.uuid(),
@@ -268,25 +315,33 @@ const SlimRouteSchema = z.object({
 });
 export type SlimRoute = z.output<typeof SlimRouteSchema>;
 
-/** ASM_HOME snapshot: the inputs of buildAsmHome (pure), so offline and online render through the same code. */
+/**
+ * ASM_HOME snapshot: the inputs of buildAsmHome (pure), so offline and online render through the same code. MR Area
+ * names are not stored here: Home reads them from the shared GET /api/my-territories query. A snapshot saved in the
+ * older shape fails this schema and is treated as a cache miss.
+ */
 export const AsmHomeSourceSchema = z.object({
   ist_date: z.iso.date(),
   team_today: z.object({
-    planned: z.number().int().nonnegative(),
-    completed: z.number().int().nonnegative(),
-    ad_hoc_pending: z.number().int().nonnegative(),
-    mr_count: z.number().int().nonnegative(),
+    planned: count,
+    completed: count,
+    ad_hoc_pending: count,
+    mr_count: count,
     mrs: z.array(SlimMrRowSchema),
     /** True when the roster exceeded one page (limit 100). */
     mrs_truncated: z.boolean(),
   }),
-  team_mtd: z.object({ completed: z.number().int().nonnegative(), did_not_meet: z.number().int().nonnegative() }),
-  /** Area names per MR id, from GET /api/my-territories. */
-  mr_areas: z.record(z.string(), z.array(z.string())),
+  team_mtd: z.object({ planned: count, completed: count, did_not_meet: count }),
   routes_today: z.array(SlimRouteSchema),
   routes_truncated: z.boolean(),
-  entity_approvals: z.object({ pending: z.number().int().nonnegative(), has_more: z.boolean() }),
+  entity_approvals: z.object({ pending: count, has_more: z.boolean() }),
+  link_approvals: z.object({ pending: count, has_more: z.boolean() }),
   bell_cards: z.array(BellCardSchema),
+  /** Today's field alerts, newest first; null when the read failed (never rendered as "no alerts"). */
+  field_alerts: z.array(SlimFieldAlertSchema).nullable(),
+  /** The ASM's own upcoming My Planner entries, soonest first; null when the read failed. */
+  upcoming: z.array(SlimPlannerEventSchema).nullable(),
+  upcoming_has_more: z.boolean(),
 });
 export type AsmHomeSource = z.output<typeof AsmHomeSourceSchema>;
 

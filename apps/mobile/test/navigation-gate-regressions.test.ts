@@ -107,6 +107,10 @@ describe("ASM shell never stacks duplicate screens", () => {
   const asmFiles = (readdirSync(join(root, "app", "(asm)"), { recursive: true }) as string[])
     .filter((file) => /\.tsx?$/.test(file))
     .map((file) => ({ file, source: read(join("app", "(asm)", file)) }));
+  const asmFeatureFiles = (readdirSync(join(root, "features", "asm"), { recursive: true }) as string[])
+    .filter((file) => /\.tsx?$/.test(file))
+    .map((file) => ({ file: `features/asm/${file}`, source: read(join("features", "asm", file)) }));
+  const drawerScreens = ["directory", "territories", "eod-reports", "activity-log", "products", "planner"] as const;
 
   it("has the Stack-around-tabs layout with every expected screen", () => {
     const files = asmFiles.map(({ file }) => file.replace(/\\/g, "/")).sort();
@@ -118,38 +122,81 @@ describe("ASM shell never stacks duplicate screens", () => {
       "(tabs)/routes.tsx",
       "(tabs)/team.tsx",
       "_layout.tsx",
+      "activity-log.tsx",
+      "directory.tsx",
+      "eod-reports.tsx",
       "live-map.tsx",
       "messages/[peerId].tsx",
       "notifications.tsx",
+      "planner.tsx",
+      "products.tsx",
       "profile.tsx",
+      "territories.tsx",
     ]);
-    assert.match(read("app/(asm)/_layout.tsx"), /export const unstable_settings = \{ anchor: "\(tabs\)" \};/);
+    const layout = read("app/(asm)/_layout.tsx");
+    assert.match(layout, /export const unstable_settings = \{ anchor: "\(tabs\)" \};/);
+    for (const screen of drawerScreens) assert.match(layout, new RegExp(`<Stack\\.Screen name="${screen}" />`), screen);
   });
 
-  it("no (asm) screen calls router.push", () => {
-    assert.deepEqual(asmFiles.filter(({ source }) => source.includes("router.push(")).map(({ file }) => file), []);
+  it("no (asm) screen and no features/asm module calls router.push or useRouter", () => {
+    const sources = [...asmFiles, ...asmFeatureFiles];
+    assert.deepEqual(sources.filter(({ source }) => source.includes("router.push(")).map(({ file }) => file), []);
+    assert.deepEqual(sources.filter(({ source }) => source.includes("useRouter")).map(({ file }) => file), []);
   });
 
-  it("ASM Home and the shared header open screens through useGuardedNavigate", () => {
+  it("ASM Home, its golden header and the shared header open screens through useGuardedNavigate", () => {
     const home = read("app/(asm)/(tabs)/index.tsx");
+    const asmHeader = read("features/asm/asm-home-header.tsx");
     const header = read("components/home-header.tsx");
-    for (const source of [home, header]) {
+    for (const source of [home, asmHeader, header]) {
       assert.equal(source.includes("router.push("), false);
       assert.equal(source.includes("useRouter"), false);
       assert.match(source, /const open = useGuardedNavigate\(\);/);
     }
     assert.match(home, /open\("\/\(asm\)\/notifications"\)/);
+    assert.match(home, /open\("\/\(asm\)\/eod-reports"\)/);
+    assert.match(home, /open\("\/\(asm\)\/planner"\)/);
+    assert.match(asmHeader, /open\("\/\(asm\)\/live-map"\)/);
+    assert.match(asmHeader, /open\("\/\(asm\)\/notifications"\)/);
+    assert.equal(home.includes("components/home-header"), false, "ASM Home uses the golden MR-style header, not the flat white HomeHeader");
+    assert.match(home, /<GoldenHeaderBand/);
     assert.match(header, /open\(role === "MR" \? "\/\(mr\)\/notifications" : "\/\(asm\)\/notifications"\)/);
   });
 
+  it("the menu drawer closes, then opens each screen through useGuardedNavigate, and every row lands on a real ASM screen", () => {
+    const drawer = read("features/asm/asm-menu-drawer.tsx");
+    assert.match(drawer, /const open = useGuardedNavigate\(\);/);
+    assert.match(drawer, /onPress=\{\(\) => dismiss\(\(\) => open\(item\.href\)\)\}/);
+    const hrefs = [...drawer.matchAll(/href: "\/\(asm\)\/([a-z-]+)"/g)].map((match) => match[1]);
+    assert.deepEqual(hrefs, ["profile", "directory", "territories", "eod-reports", "activity-log", "products", "planner"]);
+    const files = new Set(asmFiles.map(({ file }) => file.replace(/\\/g, "/")));
+    for (const href of hrefs) assert.ok(files.has(`${href}.tsx`), `${href} has a screen`);
+    assert.equal(drawer.includes("/(mr)/"), false);
+  });
+
   it("every ASM stack screen has a guarded Back that falls back into the ASM tabs", () => {
-    assert.match(read("app/(asm)/live-map.tsx"), /showBack\s+backFallback="\/\(asm\)\/\(tabs\)"/);
+    const tabsBack = /showBack\s+backFallback="\/\(asm\)\/\(tabs\)"/;
+    assert.match(read("app/(asm)/live-map.tsx"), tabsBack);
     assert.match(read("app/(asm)/profile.tsx"), /<PageScreen title="Profile" showBack backFallback="\/\(asm\)\/\(tabs\)">/);
     assert.match(read("app/(asm)/notifications.tsx"), /<NotificationsView showBack \/>/);
     assert.match(read("app/(asm)/messages/[peerId].tsx"), /backFallback="\/\(asm\)\/\(tabs\)\/messages"/);
+    for (const screen of ["directory", "territories", "activity-log", "products"]) {
+      const source = read(`app/(asm)/${screen}.tsx`);
+      assert.match(source, /<ComingSoon/, screen);
+      assert.match(source, tabsBack, screen);
+    }
+    assert.match(read("app/(asm)/eod-reports.tsx"), /<AsmEodReportsScreen \/>/);
+    assert.match(read("app/(asm)/planner.tsx"), /<AsmPlannerScreen \/>/);
+    assert.match(read("features/asm/asm-eod-reports-screen.tsx"), tabsBack);
+    assert.match(read("features/asm/asm-planner-screen.tsx"), tabsBack);
     assert.match(read("components/coming-soon.tsx"), /useGuardedBack\(backFallback\)/);
     assert.match(read("components/page-screen.tsx"), /useGuardedBack\(backFallback\)/);
     assert.match(read("features/messages/chat-screen.tsx"), /useGuardedBack\(backFallback as Href\)/);
+  });
+
+  it("no ASM screen or features/asm module links into the MR shell", () => {
+    const offenders = [...asmFiles, ...asmFeatureFiles].filter(({ source }) => source.includes('"/(mr)')).map(({ file }) => file);
+    assert.deepEqual(offenders, []);
   });
 
   it("the ASM profile signs out through the shared ConfirmModal hook", () => {
