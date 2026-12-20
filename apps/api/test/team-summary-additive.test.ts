@@ -1,5 +1,6 @@
 import "./support/quiet.ts";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { after, before, describe, it } from "node:test";
 import {
   getQuestionsForStage,
@@ -93,8 +94,9 @@ describe("TeamSummaryResponseSchema: additive fields and forward-compatible pars
 
 /**
  * Over real Express HTTP + PGlite with forced RLS. Today, MR1 (ASM1) meets Gon20 (POB 1500), Qz0 (no POB), Clnk
- * (POB 5000) and Chon (POB 900, then INVALIDATED), and misses Gwm45; MR3 (ASM2) meets Cj1 (POB 700).
- * MR2 never starts; MR4's only activity is a route ten days ago.
+ * (POB 5000) and Chon (POB 900, then INVALIDATED), and misses Gwm45; ad hoc, MR1 also meets Adok (POB 400, APPROVED)
+ * and Adrej (POB 2500, REJECTED). MR3 (ASM2) meets Cj1 (POB 700). MR2 never starts; MR4's only activity is a route
+ * ten days ago.
  */
 describe("GET /api/reports/team-summary: met mix, POB and last_active_at (HTTP + PGlite)", () => {
   let h: Harness;
@@ -146,7 +148,7 @@ describe("GET /api/reports/team-summary: met mix, POB and last_active_at (HTTP +
 
   before(async () => {
     h = await createFieldHarness();
-    await owner("UPDATE public.doctors SET is_dispensing = true WHERE id = $1", [h.ent.Gon20]);
+    await owner("UPDATE public.doctors SET is_dispensing = true WHERE id = ANY($1::uuid[])", [[h.ent.Gon20, h.ent.Adok]]);
     h.ok(await h.call("MR1", "POST", `/api/routes/${h.route.MR1_TODAY}/start`, {}));
     h.ok(await h.call("MR3", "POST", `/api/routes/${h.route.MR3_TODAY}/start`, {}));
 
@@ -163,6 +165,24 @@ describe("GET /api/reports/team-summary: met mix, POB and last_active_at (HTTP +
     await syncVisit("MR1", "MR1_TODAY", "Gwm45", { status: "DID_NOT_MEET", met: false, did_not_meet_reason: "In surgery" }, -900);
     await syncVisit("MR3", "MR3_TODAY", "Cj1", { chemistAuditExecution: chemistAudit(-600, { pobAmountInr: 700 }) }, -600);
     await owner("UPDATE public.visits SET deviation_status = 'INVALIDATED', counts_toward_kpi = false, invalidated_at = now() WHERE client_uuid = $1", [chonVisit]);
+
+    // Ad-hoc stops, decided like POST /api/visits/:id/ad-hoc-decision (whose 21:30 IST window may already be closed today).
+    const adHocVisit = async (target: Json, payload: Json, at: number, decision: "APPROVED" | "REJECTED") => {
+      const created = h.ok(await h.call("MR1", "POST", `/api/routes/${h.route.MR1_TODAY}/ad-hoc-stops`, { client_uuid: randomUUID(), targets: [target] }), 201);
+      const item = visitItem(created.targets[0].route_stop_target_id as string, payload, { occurred_at: iso(at) });
+      assert.deepEqual((await h.sync("MR1", [item]))[0], { client_uuid: item.client_uuid, status: "ACCEPTED" });
+      await owner(
+        `UPDATE public.visits SET deviation_status = $2::public.deviation_status, counts_toward_kpi = $3::boolean, approved_by = $4, approved_at = now()
+         WHERE client_uuid = $1`,
+        [item.client_uuid, decision, decision === "APPROVED", h.uid("ASM1")],
+      );
+      await owner(
+        "UPDATE public.route_plan_stops SET deviation_status = $2::public.deviation_status, updated_at = now() WHERE id = (SELECT route_plan_stop_id FROM public.visits WHERE client_uuid = $1)",
+        [item.client_uuid, decision],
+      );
+    };
+    await adHocVisit({ target_type: "DOCTOR", doctor_id: h.ent.Adok }, { doctorVisitExecution: doctorForm(-500, { dispensingPobAmountInr: 400 }) }, -500, "APPROVED");
+    await adHocVisit({ target_type: "CHEMIST", chemist_id: h.ent.Adrej }, { chemistAuditExecution: chemistAudit(-400, { pobAmountInr: 2500 }) }, -400, "REJECTED");
 
     // MR1's newest ping is newer than its route start; the older one in the same batch never wins.
     const pings = [pingItem(120), pingItem(60)];
@@ -206,18 +226,39 @@ describe("GET /api/reports/team-summary: met mix, POB and last_active_at (HTTP +
     assert.equal(Number(invalid!.n), 900, "the invalidated visit really carries POB in the database");
 
     const body = await summary("CEO", today());
-    assert.deepEqual(pobOf(mrRow(body, "MR1")), { pob_total_inr: 6500, pob_orders_count: 2 });
+    assert.deepEqual(pobOf(mrRow(body, "MR1")), { pob_total_inr: 6900, pob_orders_count: 3 }, "Gon20 + Clnk + APPROVED ad-hoc Adok");
     assert.deepEqual(pobOf(mrRow(body, "MR3")), { pob_total_inr: 700, pob_orders_count: 1 });
     assert.deepEqual(pobOf(mrRow(body, "MR2")), { pob_total_inr: 0, pob_orders_count: 0 });
-    assert.deepEqual(pobOf(asmRow(body, "ASM1")), { pob_total_inr: 6500, pob_orders_count: 2 });
+    assert.deepEqual(pobOf(asmRow(body, "ASM1")), { pob_total_inr: 6900, pob_orders_count: 3 });
     assert.deepEqual(pobOf(asmRow(body, "ASM2")), { pob_total_inr: 700, pob_orders_count: 1 });
-    assert.deepEqual(pobOf(body.totals), { pob_total_inr: 7200, pob_orders_count: 3 });
+    assert.deepEqual(pobOf(body.totals), { pob_total_inr: 7600, pob_orders_count: 4 });
 
     for (const [who, mr] of [["ASM1", "MR1"], ["ASM2", "MR3"], ["ASM1", "MR2"]] as const) {
       const eod = h.ok(await h.call(who, "GET", `/api/reports/mr-summary?mrId=${h.uid(mr)}&${today()}`)).eod_detail as Json;
       const eodInr = eod.bag_rollup.pob.doctor_total_inr + eod.bag_rollup.pob.chemist_total_inr;
       assert.equal(mrRow(await summary(who, today()), mr).pob_total_inr, eodInr, `${mr}: Home POB == EOD bag`);
     }
+  });
+
+  it("REJECTED ad-hoc POB is excluded from team-summary and the EOD bag; APPROVED ad-hoc and planned POB still count", async () => {
+    const [rejected] = await owner<{ n: number }>(
+      `SELECT a.pob_amount_inr AS n FROM public.chemist_visit_audits AS a JOIN public.visits AS v ON v.route_stop_target_id = a.route_target_id
+       WHERE v.chemist_id = $1 AND v.deviation_status = 'REJECTED' AND v.status = 'ON_SITE'`,
+      [h.ent.Adrej],
+    );
+    assert.equal(Number(rejected!.n), 2500, "the rejected ad-hoc visit really carries POB in the database");
+
+    const body = await summary("CEO", today());
+    const without = { pob_total_inr: 6900, pob_orders_count: 3 };
+    assert.deepEqual(pobOf(mrRow(body, "MR1")), without, "MR row: no ₹2,500 from Adrej");
+    assert.deepEqual(pobOf(asmRow(body, "ASM1")), without, "ASM rollup: no ₹2,500 from Adrej");
+    assert.deepEqual(pobOf(body.totals), { pob_total_inr: 7600, pob_orders_count: 4 }, "team totals: no ₹2,500 from Adrej");
+
+    const eod = h.ok(await h.call("ASM1", "GET", `/api/reports/mr-summary?mrId=${h.uid("MR1")}&${today()}`)).eod_detail as Json;
+    assert.deepEqual(eod.bag_rollup.pob, { doctor_total_inr: 1500 + 400, chemist_total_inr: 5000 }, "EOD bag: planned + APPROVED ad-hoc, no REJECTED");
+    const rejectedCard = (eod.chemist_audits as Json[]).find((a) => a.chemist_id === h.ent.Adrej);
+    assert.equal(rejectedCard?.outcome, "MET", "the REJECTED ad-hoc visit stays on the EOD timeline");
+    assert.ok((eod.doctor_visits as Json[]).some((v) => v.doctor_id === h.ent.Adok), "the APPROVED ad-hoc visit is listed");
   });
 
   it("limit=1 pages keep totals and ASM rows whole-scope (POB, met mix and KPIs across every MR)", async () => {
@@ -239,7 +280,7 @@ describe("GET /api/reports/team-summary: met mix, POB and last_active_at (HTTP +
     // The mobile MTD call: month start .. today, one MR row, team-wide totals.
     const mtd = await summary("ASM1", `from=${h.today.slice(0, 8)}01&to=${h.today}&limit=1`);
     assert.equal(mtd.mrs.length, 1);
-    assert.deepEqual(pobOf(mtd.totals), { pob_total_inr: 6500, pob_orders_count: 2 });
+    assert.deepEqual(pobOf(mtd.totals), { pob_total_inr: 6900, pob_orders_count: 3 });
     assert.deepEqual([mtd.totals.doctors_met, mtd.totals.chemists_met], [2, 2]);
   });
 

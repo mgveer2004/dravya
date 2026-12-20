@@ -117,7 +117,7 @@ type MixPobRow = { doctors_met: number; chemists_met: number; pob_total_inr: num
 
 /**
  * Per-MR KPI + met mix + POB + chemist lifecycle; used as a CTE (`per_mr`) by the team report.
- * `pob` mirrors eod-detail.ts exactly: met (ON_SITE / SUBMITTED_VIA_WATERMARK), non-INVALIDATED visits of the
+ * `pob` mirrors eod-detail.ts exactly: met (ON_SITE / SUBMITTED_VIA_WATERMARK), non-INVALIDATED / non-REJECTED visits of the
  * route days in range, each priced by the latest doctor log / chemist audit of its route target.
  */
 const PER_MR_CTE = `
@@ -147,6 +147,7 @@ const PER_MR_CTE = `
       AND (v.doctor_id IS NOT NULL OR v.chemist_id IS NOT NULL)
       AND v.status::text IN ('ON_SITE', 'SUBMITTED_VIA_WATERMARK')
       AND v.deviation_status IS DISTINCT FROM 'INVALIDATED'
+      AND v.deviation_status IS DISTINCT FROM 'REJECTED'
   ),
   pob AS (
     SELECT pv.mr_id, sum(pv.amount)::bigint AS pob_total_inr, count(*) FILTER (WHERE pv.amount > 0)::int AS pob_orders_count

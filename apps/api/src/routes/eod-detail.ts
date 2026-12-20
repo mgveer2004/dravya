@@ -37,6 +37,8 @@ const CLOSED_STATUSES = ["ON_SITE", "SUBMITTED_VIA_WATERMARK", "DID_NOT_MEET"];
 
 /** An ad-hoc visit invalidated at the 9:30 PM IST cutoff is never part of the day (visit cards, KPIs or Areas). */
 const VALID_VISIT = "v.deviation_status IS DISTINCT FROM 'INVALIDATED'";
+/** A REJECTED ad-hoc visit stays on the day's cards, but its POB never reaches the bag totals (team-summary mirrors this). */
+const COUNTS_POB = "(v.deviation_status IS DISTINCT FROM 'REJECTED') AS counts_pob";
 
 type RouteRow = {
   id: string;
@@ -51,6 +53,7 @@ type VisitBase = {
   visit_status: VisitSubmissionStatus;
   occurred_at: Date | string;
   micro_area_name: string | null;
+  counts_pob: boolean;
 };
 type DoctorVisitRow = VisitBase &
   DoctorSummaryRow & { visit_log_id: string | null; doctor_id: string; doctor_name: string | null; visit_stage: number | null; private_note: string | null };
@@ -152,7 +155,7 @@ const DOCTOR_VISITS_SQL = `
            FROM jsonb_array_elements(l.samples_given) WITH ORDINALITY AS e(item, ord)
            JOIN public.products AS p ON p.id::text = e.item ->> 'productId'
          ), '[]'::jsonb) AS samples,
-         l.dispensing_pob_amount_inr AS pob_amount_inr, l.next_step_agreed AS next_step, l.private_note
+         l.dispensing_pob_amount_inr AS pob_amount_inr, l.next_step_agreed AS next_step, l.private_note, ${COUNTS_POB}
   FROM public.visits AS v
   JOIN public.route_plans AS rp ON rp.id = v.route_plan_id
   LEFT JOIN LATERAL (
@@ -174,7 +177,7 @@ const CHEMIST_AUDITS_SQL = `
          v.status::text AS visit_status, v.occurred_at,
          a.did_not_meet_reason_code AS dnm_reason_code,
          CASE WHEN a.did_not_meet_reason_code IS NOT NULL THEN a.did_not_meet_note ELSE v.did_not_meet_reason END AS dnm_reason,
-         a.pob_amount_inr,
+         a.pob_amount_inr, ${COUNTS_POB},
          coalesce((
            SELECT jsonb_agg(jsonb_build_object('product_name', p.name, 'status', s.status, 'shelf_units', s.shelf_units) ORDER BY p.name, p.id)
            FROM public.chemist_shelf_stocks AS s JOIN public.products AS p ON p.id = s.product_id
@@ -239,13 +242,13 @@ async function divertedStopsOf(client: DbClient, mrId: string, planDate: string,
   }));
 }
 
-/** Samples summed per product (sorted by name, then id) and the day's POB rupees, over met visits only. */
+/** Samples summed per product (sorted by name, then id) and the day's POB rupees, over met visits only (POB skips REJECTED ad-hoc). */
 function bagRollupOf(doctorRows: readonly DoctorVisitRow[], chemistRows: readonly ChemistAuditRow[]): EodBagRollup {
   const samples = new Map<string, { product_id: string; product_name: string; total_units: number }>();
   let doctorInr = 0;
   for (const row of doctorRows) {
     if (outcomeOf(row.visit_status) !== "MET") continue;
-    doctorInr += Number(row.pob_amount_inr ?? 0);
+    if (row.counts_pob) doctorInr += Number(row.pob_amount_inr ?? 0);
     for (const s of samplesOf(row.samples)) {
       const entry = samples.get(s.product_id) ?? { product_id: s.product_id, product_name: s.product_name, total_units: 0 };
       entry.total_units += s.units;
@@ -253,7 +256,7 @@ function bagRollupOf(doctorRows: readonly DoctorVisitRow[], chemistRows: readonl
     }
   }
   const chemistInr = chemistRows
-    .filter((row) => outcomeOf(row.visit_status) === "MET")
+    .filter((row) => outcomeOf(row.visit_status) === "MET" && row.counts_pob)
     .reduce((sum, row) => sum + Number(row.pob_amount_inr ?? 0), 0);
   return {
     samples: [...samples.values()].sort((a, b) => a.product_name.localeCompare(b.product_name) || a.product_id.localeCompare(b.product_id)),
