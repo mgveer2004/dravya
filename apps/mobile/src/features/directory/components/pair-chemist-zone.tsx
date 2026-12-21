@@ -21,7 +21,15 @@ const isHorizontalDrag = (dx: number, dy: number) => Math.abs(dx) > 10 && Math.a
  * linked chemist into place, Primary -> Secondary -> Territory -> Primary; tapping the zone opens whichever chemist is
  * currently visible.
  */
-export function PairChemistZone({ chemists, onOpen }: { chemists: readonly PairChemist[]; onOpen: OpenProfile }) {
+export function PairChemistZone({
+  chemists,
+  onOpen,
+  approvalPendingLabel = "Pending approval",
+}: {
+  chemists: readonly PairChemist[];
+  onOpen: OpenProfile;
+  approvalPendingLabel?: string;
+}) {
   const count = chemists.length;
   const [index, setIndex] = useState(0);
   const visibleIndex = index < count ? index : 0;
@@ -80,7 +88,7 @@ export function PairChemistZone({ chemists, onOpen }: { chemists: readonly PairC
             <EntityIconBadge kind="chemist" />
             {chemist.linkTier !== "PRIMARY" ? <LinkTierTag tier={chemist.linkTier} /> : <View style={styles.spacer} />}
             <View style={styles.corner} pointerEvents="none">
-              {pending ? <PendingDot label={chemist.localSync ? "Pending sync" : "Pending approval"} /> : null}
+              {pending ? <PendingDot label={chemist.localSync ? "Pending sync" : approvalPendingLabel} /> : null}
               <ChemistCornerBadge status={chemist.customerStatus} />
             </View>
           </View>

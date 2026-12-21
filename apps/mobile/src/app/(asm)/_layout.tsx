@@ -23,6 +23,10 @@ export default function AsmLayout() {
       <Stack.Screen name="visits-met" />
       <Stack.Screen name="todays-pob" />
       <Stack.Screen name="directory" />
+      <Stack.Screen name="add-doctor" />
+      <Stack.Screen name="add-chemist" />
+      <Stack.Screen name="doctor/[id]" />
+      <Stack.Screen name="chemist/[id]" />
       <Stack.Screen name="territories" />
       <Stack.Screen name="eod-reports" />
       <Stack.Screen name="activity-log" />

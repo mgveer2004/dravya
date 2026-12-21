@@ -1,5 +1,5 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
-import { useRouter } from "expo-router";
+import { useRouter, type Href } from "expo-router";
 import type { ReactNode } from "react";
 import { ActivityIndicator, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
@@ -11,10 +11,12 @@ import { colors, fontScale, getScreenPadding, radii, shadows, spacing, touchTarg
 import { backGate } from "../../../utils/press-gate";
 import type { StatusPillView } from "../profile-view";
 
+const MR_DIRECTORY: Href = "/(mr)/directory";
+
 /** Back arrow that returns to wherever the profile was opened from (Directory, map, or another profile). */
-function useBack(): () => void {
+function useBack(fallback: Href): () => void {
   const router = useRouter();
-  return useSinglePress(() => (router.canGoBack() ? router.back() : router.replace("/(mr)/directory")), backGate);
+  return useSinglePress(() => (router.canGoBack() ? router.back() : router.replace(fallback)), backGate);
 }
 
 function StatusPill({ pill }: { pill: StatusPillView }) {
@@ -29,14 +31,20 @@ function StatusPill({ pill }: { pill: StatusPillView }) {
   );
 }
 
-type ScaffoldProps = { eyebrow: string; status?: StatusPillView; children: ReactNode };
+type ScaffoldProps = {
+  eyebrow: string;
+  status?: StatusPillView;
+  /** Where Back lands when there is no screen beneath the profile. */
+  backFallback?: Href;
+  children: ReactNode;
+};
 
 /**
  * Full-page profile frame on the shared champagne backdrop: a quiet top bar (back, `Doctor Profile` eyebrow, status
  * pill) above a scrolling body. The entity name lives only in the hero card, never twice.
  */
-export function ProfileScaffold({ eyebrow, status, children }: ScaffoldProps) {
-  const back = useBack();
+export function ProfileScaffold({ eyebrow, status, backFallback = MR_DIRECTORY, children }: ScaffoldProps) {
+  const back = useBack(backFallback);
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const gutter = getScreenPadding(width);
@@ -66,10 +74,20 @@ export function ProfileScaffold({ eyebrow, status, children }: ScaffoldProps) {
 }
 
 /** Loading / not-found body shown inside the same frame, so the back arrow always works. */
-export function ProfileMessage({ eyebrow, loading, message }: { eyebrow: string; loading: boolean; message?: string }) {
-  const back = useBack();
+export function ProfileMessage({
+  eyebrow,
+  loading,
+  message,
+  backFallback = MR_DIRECTORY,
+}: {
+  eyebrow: string;
+  loading: boolean;
+  message?: string;
+  backFallback?: Href;
+}) {
+  const back = useBack(backFallback);
   return (
-    <ProfileScaffold eyebrow={eyebrow}>
+    <ProfileScaffold eyebrow={eyebrow} backFallback={backFallback}>
       <View style={styles.center}>
         {loading ? <ActivityIndicator color={colors.goldText} /> : null}
         <Text style={styles.centerText}>{loading ? "Loading profile…" : message}</Text>

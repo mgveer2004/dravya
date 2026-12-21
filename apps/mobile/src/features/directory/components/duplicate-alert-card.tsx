@@ -4,10 +4,10 @@ import { StyleSheet, Text, View } from "react-native";
 import { colors, fontScale, radii, spacing, typography } from "../../../theme/tokens";
 import { duplicateHitLine, type DuplicateHit } from "../duplicate-detection";
 
-type Props = { kind: "doctor" | "chemist"; hits: readonly DuplicateHit[] };
+type Props = { kind: "doctor" | "chemist"; hits: readonly DuplicateHit[]; reviewer?: string };
 
 /** Non-blocking amber warning: existing entries within 100 m of the pin, or with a similar name in this Micro-Area. */
-export function DuplicateAlertCard({ kind, hits }: Props) {
+export function DuplicateAlertCard({ kind, hits, reviewer = "your ASM" }: Props) {
   if (hits.length === 0) return null;
   const noun = kind === "doctor" ? "doctor" : "chemist";
   return (
@@ -29,7 +29,7 @@ export function DuplicateAlertCard({ kind, hits }: Props) {
         </View>
       ))}
       <Text style={styles.footer}>
-        {`Already listed within ${NEARBY_DUPLICATE_WARNING_METERS}m or under a similar name. Check it is not the same ${noun}; you can still submit and your ASM will review it.`}
+        {`Already listed within ${NEARBY_DUPLICATE_WARNING_METERS}m or under a similar name. Check it is not the same ${noun}; you can still submit and ${reviewer} will review it.`}
       </Text>
     </View>
   );

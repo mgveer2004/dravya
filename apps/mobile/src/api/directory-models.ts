@@ -4,6 +4,7 @@ import {
   DoctorCategorySchema,
   DoctorChemistLinkStatusSchema,
   FacilityTypeSchema,
+  RoleSchema,
 } from "@dravya/shared";
 import { z } from "zod";
 
@@ -45,6 +46,15 @@ export type LinkedDoctorDto = z.output<typeof linkedDoctorSchema>;
 
 const optionalText = z.string().nullable().default(null);
 
+/** Who created the row (`created_by` + `submitted_by_role`). Older API builds omit it, so it stays optional. */
+const submittedBySchema = z.object({ id: z.uuid(), full_name: z.string(), employee_code: z.string().nullable(), role: RoleSchema });
+export type SubmittedByDto = z.output<typeof submittedBySchema>;
+
+const approvalFields = {
+  submitted_by: submittedBySchema.nullable().optional(),
+  rejection_reason: z.string().nullable().optional(),
+};
+
 export const DoctorDtoSchema = z.object({
   id: z.uuid(),
   code: z.string().nullable(),
@@ -69,6 +79,7 @@ export const DoctorDtoSchema = z.object({
   pin_accuracy_meters: z.number(),
   /** entity_status: PENDING_APPROVAL, ACTIVE, REJECTED, PIN_REDROP_REQUIRED, INACTIVE (left open on purpose). */
   status: z.string(),
+  ...approvalFields,
   total_visit_count: z.number().int().nonnegative(),
   ...visitCountFields,
   linked_chemists: z.array(linkedChemistSchema).default([]),
@@ -96,6 +107,7 @@ export const ChemistDtoSchema = z.object({
   longitude: z.number(),
   pin_accuracy_meters: z.number(),
   status: z.string(),
+  ...approvalFields,
   total_visit_count: z.number().int().nonnegative(),
   ...visitCountFields,
   pending_link_requests: z.array(z.object({ id: z.uuid(), doctor: z.object({ id: z.uuid(), name: z.string() }) })).default([]),

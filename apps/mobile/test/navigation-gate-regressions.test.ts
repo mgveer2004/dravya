@@ -124,7 +124,11 @@ describe("ASM shell never stacks duplicate screens", () => {
       "_layout.tsx",
       "active-mrs.tsx",
       "activity-log.tsx",
+      "add-chemist.tsx",
+      "add-doctor.tsx",
+      "chemist/[id].tsx",
       "directory.tsx",
+      "doctor/[id].tsx",
       "eod-reports.tsx",
       "live-map.tsx",
       "messages/[peerId].tsx",
@@ -185,11 +189,14 @@ describe("ASM shell never stacks duplicate screens", () => {
     assert.match(read("app/(asm)/profile.tsx"), /<PageScreen title="Profile" showBack backFallback="\/\(asm\)\/\(tabs\)">/);
     assert.match(read("app/(asm)/notifications.tsx"), /<NotificationsView showBack \/>/);
     assert.match(read("app/(asm)/messages/[peerId].tsx"), /backFallback="\/\(asm\)\/\(tabs\)\/messages"/);
-    for (const screen of ["directory", "activity-log", "products"]) {
+    for (const screen of ["activity-log", "products"]) {
       const source = read(`app/(asm)/${screen}.tsx`);
       assert.match(source, /<ComingSoon/, screen);
       assert.match(source, tabsBack, screen);
     }
+    assert.match(read("app/(asm)/directory.tsx"), /<AsmDirectoryView \/>/);
+    assert.equal(read("app/(asm)/directory.tsx").includes("ComingSoon"), false, "the Directory is no longer a placeholder");
+    assert.match(read("features/asm/asm-directory-view.tsx"), /useGuardedBack\("\/\(asm\)\/\(tabs\)"\)/);
     assert.match(read("app/(asm)/territories.tsx"), /<AsmTerritoriesView \/>/);
     assert.equal(read("app/(asm)/territories.tsx").includes("ComingSoon"), false, "Territory & Handovers is no longer a placeholder");
     assert.match(read("features/asm/asm-territories-view.tsx"), tabsBack);
@@ -560,6 +567,92 @@ describe("ASM shell never stacks duplicate screens", () => {
     assert.match(list, /onPressQuestionnaire && answers > 0/);
     assert.match(list, /minHeight: 40/);
     assert.match(list, /accessibilityRole="button"/);
+  });
+
+  it("ASM Directory, Add Doctor / Add Chemist and read-only profiles: guarded navigation, RBM copy, tokens only", () => {
+    const layout = read("app/(asm)/_layout.tsx");
+    const sources = {
+      directoryRoute: read("app/(asm)/directory.tsx"),
+      addDoctorRoute: read("app/(asm)/add-doctor.tsx"),
+      addChemistRoute: read("app/(asm)/add-chemist.tsx"),
+      doctorRoute: read("app/(asm)/doctor/[id].tsx"),
+      chemistRoute: read("app/(asm)/chemist/[id].tsx"),
+      model: read("features/asm/asm-directory.ts"),
+      hooks: read("features/asm/use-asm-directory.ts"),
+      view: read("features/asm/asm-directory-view.tsx"),
+      addMenu: read("features/asm/asm-add-menu-button.tsx"),
+      addView: read("features/asm/asm-add-entity-view.tsx"),
+      doctorProfile: read("features/asm/asm-doctor-profile-view.tsx"),
+      chemistProfile: read("features/asm/asm-chemist-profile-view.tsx"),
+      profileSections: read("features/asm/asm-profile-sections.tsx"),
+    };
+    for (const screen of ["add-doctor", "add-chemist", "doctor/\\[id\\]", "chemist/\\[id\\]"]) {
+      assert.match(layout, new RegExp(`<Stack\\.Screen name="${screen}" />`), screen);
+    }
+    assert.match(sources.addDoctorRoute, /<AsmAddEntityView mode="doctor" \/>/);
+    assert.match(sources.addChemistRoute, /<AsmAddEntityView mode="chemist" \/>/);
+    assert.match(sources.doctorRoute, /<AsmDoctorProfileView id=\{id \?\? ""\} \/>/);
+    assert.match(sources.chemistRoute, /<AsmChemistProfileView id=\{id \?\? ""\} \/>/);
+
+    const banned = [
+      "router.push(",
+      "useRouter",
+      '"/(mr)',
+      "/(mr)/",
+      "storage/outbox",
+      "sync/outbox-flusher",
+      "asm-areas-dropdown",
+      "areasFromTerritories",
+      "buildOfflineTerritoryTree",
+      "createLinkRequest",
+      "useLinkFlow",
+      "LinkButton",
+      "LinkPickerModal",
+      "updateDoctor",
+      "updateChemist",
+      "useProfileEdit",
+      "ProfileFieldEditModal",
+      "useOpenProfile",
+    ];
+    for (const [name, source] of Object.entries(sources)) {
+      for (const word of banned) assert.equal(source.includes(word), false, `${name}: ${word}`);
+      assert.equal(/reviewed by your ASM|ASM approval/i.test(source), false, `${name}: ASM review copy`);
+      assert.equal(/(^|[^.\w])fetch\(/.test(source), false, `${name}: no direct fetch()`);
+      assert.equal(/["'`]\/api\//.test(source), false, `${name}: no literal /api/ path`);
+      assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(source), false, `${name}: no hardcoded hex colors`);
+      assert.equal(/rgba?\(/.test(source), false, `${name}: no inline rgba colors`);
+    }
+    for (const [name, source] of Object.entries(sources)) {
+      const fromAsmAreas = source.match(/import \{([^}]*)\} from "\.\/asm-areas";/)?.[1]?.trim() ?? null;
+      assert.ok(fromAsmAreas === null || fromAsmAreas === "formatZoneCode", `${name}: Areas come from raw useTerritory() data, only the zone label from asm-areas`);
+    }
+    for (const word of ["react-native", "react\"", "useQuery", "endpoints"]) assert.equal(sources.model.includes(word), false, `pure model: ${word}`);
+
+    assert.match(sources.hooks, /useTerritory\(\)/);
+    assert.match(sources.hooks, /buildAsmAreaOptions\(/);
+    assert.match(sources.hooks, /buildAsmTerritoryTree\(/);
+    assert.match(sources.hooks, /const open = useGuardedNavigate\(\);/);
+    assert.match(sources.hooks, /"\/\(asm\)\/doctor\/\[id\]" : "\/\(asm\)\/chemist\/\[id\]"/);
+    assert.match(sources.view, /partitionAsmDirectoryRecords\(/);
+    assert.match(sources.view, /<AreaSwitcher/);
+    assert.match(sources.view, /<AsmAddMenuButton/);
+    assert.match(sources.view, /approvalPendingLabel=\{ASM_DIRECTORY_COPY\.pendingApproval\}/);
+    assert.match(sources.addMenu, /const open = useGuardedNavigate\(\);/);
+    assert.match(sources.addMenu, /"\/\(asm\)\/add-doctor" \| "\/\(asm\)\/add-chemist"/);
+    assert.match(sources.addView, /useGuardedBack\(backFallback\)/);
+    assert.match(sources.addView, /showBack backFallback=\{backFallback\}/);
+    assert.match(sources.addView, /approvalCopy=\{approvalCopy\}/);
+    assert.match(sources.addView, /useAsmTerritoryTree\(\)/);
+    assert.match(sources.model, /export const ASM_DIRECTORY_HREF = "\/\(asm\)\/directory" as const;/);
+    for (const profile of [sources.doctorProfile, sources.chemistProfile]) {
+      assert.match(profile, /backFallback=\{backFallback\}/);
+      assert.match(profile, /<AsmApprovalCard meta=\{meta\} \/>/);
+      assert.match(profile, /<AsmTerritoryCard /);
+      assert.match(profile, /<AsmPinCard /);
+      assert.match(profile, /useAsmOpenProfile\(\)/);
+      assert.match(profile, /onAction=\{READ_ONLY\}/);
+      assert.match(profile, /contactRows\(\w+, false\)/);
+    }
   });
 
   it("every ASM MR entry point opens the MR EOD Report through useGuardedNavigate, with no Step 5.5 leftovers", () => {

@@ -9,13 +9,16 @@ type Props = {
   selection: TerritorySelection;
   onChange: (selection: TerritorySelection) => void;
   microAreaError?: string | null;
+  missingMicroAreaNote?: string;
 };
+
+const MR_MISSING_MICRO_AREA_NOTE = "Micro-Area missing? Ask your ASM to add it to your Area, then reopen this screen.";
 
 /**
  * Area-first territory block: State & City are a read-only summary of the chosen Area, the Area is locked when the MR
  * has only one (otherwise a dropdown of their own Areas), and the Micro-Area list is filtered to that Area.
  */
-export function TerritoryPickerFields({ tree, selection, onChange, microAreaError }: Props) {
+export function TerritoryPickerFields({ tree, selection, onChange, microAreaError, missingMicroAreaNote = MR_MISSING_MICRO_AREA_NOTE }: Props) {
   const microAreas = microAreasInArea(tree, selection.areaId);
   const lockedArea = tree.areas.length === 1 ? tree.areas[0]! : null;
   const summary = stateCityLabel(tree, selection);
@@ -65,7 +68,7 @@ export function TerritoryPickerFields({ tree, selection, onChange, microAreaErro
         error={microAreaError}
         emptyMessage="This Area has no Micro-Areas yet."
       />
-      <Text style={styles.note}>Micro-Area missing? Ask your ASM to add it to your Area, then reopen this screen.</Text>
+      <Text style={styles.note}>{missingMicroAreaNote}</Text>
     </View>
   );
 }

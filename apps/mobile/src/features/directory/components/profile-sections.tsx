@@ -217,15 +217,15 @@ export function ExpandToggle({ count, noun, expanded, onPress }: { count: number
 }
 
 /** Amber `Link Pending ASM Approval` row with the partner it is waiting on. */
-export function LinkPendingPill({ partnerName }: { partnerName: string }) {
+export function LinkPendingPill({ partnerName, caption = "Link Pending ASM Approval" }: { partnerName: string; caption?: string }) {
   return (
-    <View style={styles.pending} accessible accessibilityLabel={`Link Pending ASM Approval with ${partnerName}`}>
+    <View style={styles.pending} accessible accessibilityLabel={`${caption} with ${partnerName}`}>
       <Ionicons name="time-outline" size={16} color={colors.pendingAmber} />
       <View style={styles.flex}>
         <Text style={styles.pendingTitle} numberOfLines={1}>
           {partnerName}
         </Text>
-        <Text style={styles.pendingSub}>Link Pending ASM Approval</Text>
+        <Text style={styles.pendingSub}>{caption}</Text>
       </View>
     </View>
   );

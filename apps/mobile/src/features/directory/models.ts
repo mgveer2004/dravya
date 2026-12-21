@@ -18,6 +18,19 @@ export type PendingLink = { id: string; partnerId: string; partnerName: string }
  */
 export type LocalSync = { state: "PENDING_SYNC" | "SYNC_FAILED"; reason: string | null };
 
+/** Who submitted a server row (`role` is the submitting role: MR, ASM, ...). */
+export type Submitter = { id: string; fullName: string; employeeCode: string | null; role: string };
+
+/** Approval facts only manager screens read; absent on local outbox previews and older API payloads. */
+type ApprovalFacts = { submittedBy?: Submitter | null; rejectionReason?: string | null };
+
+const approvalFactsOf = (dto: Pick<DoctorDto, "submitted_by" | "rejection_reason">): ApprovalFacts => ({
+  submittedBy: dto.submitted_by
+    ? { id: dto.submitted_by.id, fullName: dto.submitted_by.full_name, employeeCode: dto.submitted_by.employee_code, role: dto.submitted_by.role }
+    : null,
+  rejectionReason: dto.rejection_reason ?? null,
+});
+
 /** One tiered doctor_chemist_links row (ACTIVE, or PENDING_APPROVAL with its new entity), seen from one side. */
 export type TieredLink = {
   linkId: string;
@@ -71,7 +84,7 @@ type Place = {
   lastVisitedAt: string | null;
 };
 
-export type DirectoryDoctor = Place & {
+export type DirectoryDoctor = Place & ApprovalFacts & {
   kind: "doctor";
   id: string;
   code: string | null;
@@ -100,7 +113,7 @@ export type DirectoryDoctor = Place & {
   pendingLinks: PendingLink[];
 };
 
-export type DirectoryChemist = Place & {
+export type DirectoryChemist = Place & ApprovalFacts & {
   kind: "chemist";
   id: string;
   code: string | null;
@@ -173,6 +186,7 @@ export function toDirectoryDoctor(dto: DoctorDto): DirectoryDoctor {
     isDispensing: dto.is_dispensing,
     sharedFacilityId: dto.shared_facility_id,
     status: dto.status,
+    ...approvalFactsOf(dto),
     isPending: isPendingStatus(dto.status),
     localSync: null,
     totalVisitCount: dto.total_visit_count,
@@ -195,6 +209,7 @@ export function toDirectoryChemist(dto: ChemistDto): DirectoryChemist {
     linkedDoctorName: dto.linked_doctor?.full_name ?? null,
     linkedDoctors: toTieredLinks(dto.linked_doctors, (link) => ({ id: link.doctor.id, code: link.doctor.code, name: link.doctor.full_name })),
     status: dto.status,
+    ...approvalFactsOf(dto),
     isPending: isPendingStatus(dto.status),
     localSync: null,
     totalVisitCount: dto.total_visit_count,

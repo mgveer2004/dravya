@@ -9,20 +9,25 @@ import { PairChemistZone } from "./pair-chemist-zone";
 
 export type OpenProfile = (target: { type: "doctor" | "chemist"; id: string }) => void;
 
-type CardProps = { entry: DirectoryEntry; onOpen: OpenProfile };
+/** Accessibility label of the amber dot on a server row still waiting for approval. */
+export const DEFAULT_APPROVAL_PENDING_LABEL = "Pending approval";
+
+type CardProps = { entry: DirectoryEntry; onOpen: OpenProfile; approvalPendingLabel?: string };
 
 /** Every Directory card shares this minimum height so the list scans as one even column at 360dp. */
 export const CARD_MIN_HEIGHT = 96;
 
 /** Dispatches to the three card shapes of the Directory. */
-export function DirectoryCard({ entry, onOpen }: CardProps) {
-  if (entry.type === "linked_pair") return <LinkedPairCard doctor={entry.doctor} chemists={entry.chemists} onOpen={onOpen} />;
-  if (entry.type === "dispensing_doctor") return <DispensingDoctorCard doctor={entry.doctor} onOpen={onOpen} />;
-  return <IndependentChemistCard chemist={entry.chemist} onOpen={onOpen} />;
+export function DirectoryCard({ entry, onOpen, approvalPendingLabel = DEFAULT_APPROVAL_PENDING_LABEL }: CardProps) {
+  if (entry.type === "linked_pair") {
+    return <LinkedPairCard doctor={entry.doctor} chemists={entry.chemists} onOpen={onOpen} approvalPendingLabel={approvalPendingLabel} />;
+  }
+  if (entry.type === "dispensing_doctor") return <DispensingDoctorCard doctor={entry.doctor} onOpen={onOpen} approvalPendingLabel={approvalPendingLabel} />;
+  return <IndependentChemistCard chemist={entry.chemist} onOpen={onOpen} approvalPendingLabel={approvalPendingLabel} />;
 }
 
 const isUnsettled = (entity: DirectoryDoctor | DirectoryChemist) => entity.isPending || entity.localSync !== null;
-const pendingLabel = (entity: DirectoryDoctor | DirectoryChemist) => (entity.localSync ? "Pending sync" : "Pending approval");
+const pendingLabel = (entity: DirectoryDoctor | DirectoryChemist, approval: string) => (entity.localSync ? "Pending sync" : approval);
 
 function QuietTag({ label }: { label: string }) {
   return (
@@ -35,13 +40,13 @@ function QuietTag({ label }: { label: string }) {
 }
 
 /** Doctor zone: stethoscope badge row, name, specialty, Micro-Area. */
-function DoctorBody({ doctor, tag }: { doctor: DirectoryDoctor; tag?: string }) {
+function DoctorBody({ doctor, tag, approvalPendingLabel }: { doctor: DirectoryDoctor; tag?: string; approvalPendingLabel: string }) {
   return (
     <View style={styles.body}>
       <View style={styles.header}>
         <EntityIconBadge kind="doctor" />
         <View style={styles.corner} pointerEvents="none">
-          {isUnsettled(doctor) ? <PendingDot label={pendingLabel(doctor)} /> : null}
+          {isUnsettled(doctor) ? <PendingDot label={pendingLabel(doctor, approvalPendingLabel)} /> : null}
           {tag ? <QuietTag label={tag} /> : null}
         </View>
       </View>
@@ -64,7 +69,17 @@ function DoctorBody({ doctor, tag }: { doctor: DirectoryDoctor; tag?: string }) 
  * Doctor with 1+ linked chemists: an even 50/50 split, a cool 1px hairline and a small gold connector on the seam. The
  * chemist half starts on the Primary chemist and cycles the rest in place (`+N` pill or a horizontal swipe).
  */
-export function LinkedPairCard({ doctor, chemists, onOpen }: { doctor: DirectoryDoctor; chemists: readonly PairChemist[]; onOpen: OpenProfile }) {
+export function LinkedPairCard({
+  doctor,
+  chemists,
+  onOpen,
+  approvalPendingLabel = DEFAULT_APPROVAL_PENDING_LABEL,
+}: {
+  doctor: DirectoryDoctor;
+  chemists: readonly PairChemist[];
+  onOpen: OpenProfile;
+  approvalPendingLabel?: string;
+}) {
   return (
     <View style={styles.card}>
       <Pressable
@@ -73,12 +88,12 @@ export function LinkedPairCard({ doctor, chemists, onOpen }: { doctor: Directory
         onPress={() => onOpen({ type: "doctor", id: doctor.id })}
         style={({ pressed }) => [styles.zone, pressed && styles.pressed]}
       >
-        <DoctorBody doctor={doctor} />
+        <DoctorBody doctor={doctor} approvalPendingLabel={approvalPendingLabel} />
       </Pressable>
 
       <View style={styles.hairline} />
 
-      <PairChemistZone chemists={chemists} onOpen={onOpen} />
+      <PairChemistZone chemists={chemists} onOpen={onOpen} approvalPendingLabel={approvalPendingLabel} />
 
       <View style={styles.seam} pointerEvents="none" accessible={false} importantForAccessibility="no-hide-descendants">
         <View style={styles.connector}>
@@ -89,7 +104,15 @@ export function LinkedPairCard({ doctor, chemists, onOpen }: { doctor: Directory
   );
 }
 
-export function DispensingDoctorCard({ doctor, onOpen }: { doctor: DirectoryDoctor; onOpen: OpenProfile }) {
+export function DispensingDoctorCard({
+  doctor,
+  onOpen,
+  approvalPendingLabel = DEFAULT_APPROVAL_PENDING_LABEL,
+}: {
+  doctor: DirectoryDoctor;
+  onOpen: OpenProfile;
+  approvalPendingLabel?: string;
+}) {
   return (
     <Pressable
       accessibilityRole="button"
@@ -98,13 +121,21 @@ export function DispensingDoctorCard({ doctor, onOpen }: { doctor: DirectoryDoct
       style={({ pressed }) => [styles.card, pressed && styles.pressed]}
     >
       <View style={styles.zone}>
-        <DoctorBody doctor={doctor} tag="Dispensing" />
+        <DoctorBody doctor={doctor} tag="Dispensing" approvalPendingLabel={approvalPendingLabel} />
       </View>
     </Pressable>
   );
 }
 
-export function IndependentChemistCard({ chemist, onOpen }: { chemist: DirectoryChemist; onOpen: OpenProfile }) {
+export function IndependentChemistCard({
+  chemist,
+  onOpen,
+  approvalPendingLabel = DEFAULT_APPROVAL_PENDING_LABEL,
+}: {
+  chemist: DirectoryChemist;
+  onOpen: OpenProfile;
+  approvalPendingLabel?: string;
+}) {
   return (
     <Pressable
       accessibilityRole="button"
@@ -117,7 +148,7 @@ export function IndependentChemistCard({ chemist, onOpen }: { chemist: Directory
           <View style={styles.header}>
             <EntityIconBadge kind="chemist" />
             <View style={styles.corner} pointerEvents="none">
-              {isUnsettled(chemist) ? <PendingDot label={pendingLabel(chemist)} /> : null}
+              {isUnsettled(chemist) ? <PendingDot label={pendingLabel(chemist, approvalPendingLabel)} /> : null}
               <QuietTag label="Independent" />
               <ChemistCornerBadge status={chemist.customerStatus} />
             </View>

@@ -50,6 +50,18 @@ async function enqueue(target: SubmitTarget, deps: SubmitDeps): Promise<SubmitOu
 
 export type SubmitNotice = { message: string; tone: "info" | "warning" };
 
+/** Approval wording on the Add Doctor / Add Chemist forms for a submitter whose approver is not the ASM. */
+export type ApprovalCopy = {
+  /** Under Submit once the pin is ready. */
+  pendingNote: string;
+  /** Toast after Submit for Approval. */
+  notice: (name: string, outcome: SubmitOutcome) => SubmitNotice;
+  /** Who reviews a possible duplicate, e.g. `your RBM`. */
+  reviewer: string;
+  /** Hint under the Micro-Area picker. */
+  missingMicroAreaNote: string;
+};
+
 /** Toast copy after Submit for Approval: sent now, sent without consent rows, or saved offline for automatic retry. */
 export function submitNotice(name: string, outcome: SubmitOutcome): SubmitNotice {
   const who = name.trim().replace(/\s+/g, " ") || "The entry";

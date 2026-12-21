@@ -13,7 +13,7 @@ import { findChemistDuplicates } from "../duplicate-detection";
 import type { DirectoryChemist, DirectoryDoctor } from "../models";
 import { CUSTOMER_STATUS_OPTIONS } from "../profile-options";
 import { describeCreateError } from "../submit-errors";
-import { submitNotice, type SubmitNotice } from "../submit-entity";
+import { submitNotice, type ApprovalCopy, type SubmitNotice } from "../submit-entity";
 import { EMPTY_SELECTION, type TerritorySelection, type TerritoryTree } from "../territory-picker";
 import { doctorLinkOptions, LINK_OUT_OF_RANGE_FORM_MESSAGE, outOfRangeSelections, pruneSelections, setDoctorLinkTier, toggleDoctorLink } from "../tiered-links";
 import { draftStore } from "../use-directory-data";
@@ -34,9 +34,11 @@ type Props = {
   doctors: readonly DirectoryDoctor[];
   chemists: readonly DirectoryChemist[];
   onSubmitted: (notice: SubmitNotice) => void;
+  /** Overrides the ASM-approval wording; the MR Add Chemist screen never passes it. */
+  approvalCopy?: ApprovalCopy;
 };
 
-export function AddChemistForm({ tree, doctors, chemists, onSubmitted }: Props) {
+export function AddChemistForm({ tree, doctors, chemists, onSubmitted, approvalCopy }: Props) {
   const [draft, setDraft] = useState<ChemistDraft>(EMPTY_CHEMIST_DRAFT);
   const [selection, setSelection] = useState<TerritorySelection>(EMPTY_SELECTION);
   const [errors, setErrors] = useState<FieldErrors<ChemistField>>({});
@@ -131,7 +133,7 @@ export function AddChemistForm({ tree, doctors, chemists, onSubmitted }: Props) 
         preview: buildEntityPreview(tree, selection, point),
       });
       persistence.markSubmitted();
-      onSubmitted(submitNotice(draft.name, outcome));
+      onSubmitted((approvalCopy?.notice ?? submitNotice)(draft.name, outcome));
     } catch (err) {
       setErrors({ form: describeCreateError(err) });
     }
@@ -183,7 +185,13 @@ export function AddChemistForm({ tree, doctors, chemists, onSubmitted }: Props) 
       </FormSection>
 
       <FormSection title="2 · Territory & store">
-        <TerritoryPickerFields tree={tree} selection={selection} onChange={changeTerritory} microAreaError={errors.microAreaId} />
+        <TerritoryPickerFields
+          tree={tree}
+          selection={selection}
+          onChange={changeTerritory}
+          microAreaError={errors.microAreaId}
+          missingMicroAreaNote={approvalCopy?.missingMicroAreaNote}
+        />
       </FormSection>
 
       <FormSection title="3 · Contact info">
@@ -200,7 +208,7 @@ export function AddChemistForm({ tree, doctors, chemists, onSubmitted }: Props) 
           maxLength={300}
           error={errors.address}
         />
-        <DuplicateAlertCard kind="chemist" hits={duplicates} />
+        <DuplicateAlertCard kind="chemist" hits={duplicates} reviewer={approvalCopy?.reviewer} />
       </FormSection>
 
       <FormSection title="5 · Link nearby doctors">
@@ -225,7 +233,7 @@ export function AddChemistForm({ tree, doctors, chemists, onSubmitted }: Props) 
       {errors.form ? <Banner tone="danger" message={errors.form} /> : null}
       <Text style={styles.note}>
         {pinReady
-          ? "The chemist is saved as Pending Approval and is not routable until your ASM approves it."
+          ? (approvalCopy?.pendingNote ?? "The chemist is saved as Pending Approval and is not routable until your ASM approves it.")
           : "Submit unlocks once a live GPS pin (20m or better) is locked."}
       </Text>
       <Button label="Submit for Approval" onPress={submit} loading={entity.busy} disabled={!pinReady || entity.busy} />

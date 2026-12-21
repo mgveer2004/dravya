@@ -33,7 +33,7 @@ import { findDoctorDuplicates } from "../duplicate-detection";
 import type { DirectoryChemist, DirectoryDoctor } from "../models";
 import { CLINIC_TIER_OPTIONS, DISPENSING_NOTE, DISPENSING_OPTIONS, GENDER_OPTIONS, OPD_OPTIONS, QUALIFICATION_OPTIONS } from "../profile-options";
 import { describeCreateError } from "../submit-errors";
-import { submitNotice, type SubmitNotice } from "../submit-entity";
+import { submitNotice, type ApprovalCopy, type SubmitNotice } from "../submit-entity";
 import { EMPTY_SELECTION, type TerritorySelection, type TerritoryTree } from "../territory-picker";
 import { chemistLinkOptions, LINK_OUT_OF_RANGE_FORM_MESSAGE, outOfRangeSelections, pruneSelections, setChemistLinkTier, toggleChemistLink } from "../tiered-links";
 import { draftStore, useMainGateHospitals } from "../use-directory-data";
@@ -56,9 +56,11 @@ type Props = {
   doctors: readonly DirectoryDoctor[];
   chemists: readonly DirectoryChemist[];
   onSubmitted: (notice: SubmitNotice) => void;
+  /** Overrides the ASM-approval wording; the MR Add Doctor screen never passes it. */
+  approvalCopy?: ApprovalCopy;
 };
 
-export function AddDoctorForm({ tree, doctors, chemists, onSubmitted }: Props) {
+export function AddDoctorForm({ tree, doctors, chemists, onSubmitted, approvalCopy }: Props) {
   const [draft, setDraft] = useState<DoctorDraft>(EMPTY_DOCTOR_DRAFT);
   const [selection, setSelection] = useState<TerritorySelection>(EMPTY_SELECTION);
   const [errors, setErrors] = useState<FieldErrors<DoctorField>>({});
@@ -185,7 +187,7 @@ export function AddDoctorForm({ tree, doctors, chemists, onSubmitted }: Props) {
         preview: buildEntityPreview(tree, selection, location),
       });
       persistence.markSubmitted();
-      onSubmitted(submitNotice(draft.fullName, outcome));
+      onSubmitted((approvalCopy?.notice ?? submitNotice)(draft.fullName, outcome));
     } catch (err) {
       setErrors({ form: describeCreateError(err) });
     }
@@ -245,7 +247,13 @@ export function AddDoctorForm({ tree, doctors, chemists, onSubmitted }: Props) {
       </FormSection>
 
       <FormSection title="2 · Territory & practice">
-        <TerritoryPickerFields tree={tree} selection={selection} onChange={changeTerritory} microAreaError={errors.microAreaId} />
+        <TerritoryPickerFields
+          tree={tree}
+          selection={selection}
+          onChange={changeTerritory}
+          microAreaError={errors.microAreaId}
+          missingMicroAreaNote={approvalCopy?.missingMicroAreaNote}
+        />
         <SegmentedControl
           label="Dispensing doctor*"
           options={DISPENSING_OPTIONS}
@@ -307,7 +315,7 @@ export function AddDoctorForm({ tree, doctors, chemists, onSubmitted }: Props) {
           maxLength={300}
           error={errors.address}
         />
-        <DuplicateAlertCard kind="doctor" hits={duplicates} />
+        <DuplicateAlertCard kind="doctor" hits={duplicates} reviewer={approvalCopy?.reviewer} />
       </FormSection>
 
       {isLinkSectionVisible(draft) ? (
@@ -330,7 +338,7 @@ export function AddDoctorForm({ tree, doctors, chemists, onSubmitted }: Props) {
       {errors.form ? <Banner tone="danger" message={errors.form} /> : null}
       <Text style={styles.note}>
         {pinReady
-          ? "The doctor is saved as Pending Approval and is not routable until your ASM approves it."
+          ? (approvalCopy?.pendingNote ?? "The doctor is saved as Pending Approval and is not routable until your ASM approves it.")
           : "Submit unlocks once a live GPS pin (20m or better) is locked, or an existing hospital is joined."}
       </Text>
       <Button label="Submit for Approval" onPress={submit} loading={entity.busy} disabled={!pinReady || entity.busy} />
