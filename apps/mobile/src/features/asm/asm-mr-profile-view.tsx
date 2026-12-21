@@ -4,6 +4,7 @@ import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-quer
 import { useState } from "react";
 import { ActivityIndicator, Linking, StyleSheet, Text, View } from "react-native";
 import { ApiError } from "../../api/errors";
+import { Banner } from "../../components/banner";
 import { Button } from "../../components/button";
 import { Badge, type Tone } from "../../components/home-ui";
 import { PageScreen } from "../../components/page-screen";
@@ -31,8 +32,10 @@ import {
   profileMonthNav,
   statusLabel,
 } from "./asm-mr-profile";
+import { AsmMrStatusSheet } from "./asm-mr-status-sheet";
 import { AsmPobTargetModal } from "./asm-pob-target-modal";
 import { initialsOf } from "./asm-team-roster";
+import { canManageMr, SUSPENDED_BANNER } from "./asm-territories";
 import { useAsmHomeView } from "./use-asm-home-view";
 
 const AVATAR_SIZE = 64;
@@ -49,6 +52,7 @@ export function AsmMrProfileView({ mrId }: { mrId: string }) {
   const [todayIst] = useState(() => getCurrentIstDateString());
   const [selectedMonth, setSelectedMonth] = useState(() => currentIstMonth(todayIst));
   const [targetOpen, setTargetOpen] = useState(false);
+  const [manageOpen, setManageOpen] = useState(false);
   const validId = isMrId(mrId);
   const nav = profileMonthNav(selectedMonth, todayIst);
 
@@ -78,6 +82,8 @@ export function AsmMrProfileView({ mrId }: { mrId: string }) {
 
   const teamRow = home.view && !home.view.stale ? (home.view.team.find((row) => row.mrId === mrId) ?? null) : null;
   const pageError = !validId ? describeProfileLoadError(new ApiError(404, "MR_NOT_FOUND")) : !profile && query.isError ? describeProfileLoadError(query.error) : null;
+  const status = profile?.mr.status ?? null;
+  const manageable = status !== null && canManageMr(status);
 
   return (
     <PageScreen
@@ -87,6 +93,13 @@ export function AsmMrProfileView({ mrId }: { mrId: string }) {
       backFallback="/(asm)/(tabs)/team"
       refreshing={pull.refreshing}
       onRefresh={validId ? () => void pull.refresh() : undefined}
+      headerRight={
+        manageable ? (
+          <PressableScale accessibilityRole="button" accessibilityLabel="Manage MR" onPress={() => setManageOpen(true)} hitSlop={4} style={styles.manage}>
+            <Ionicons name="ellipsis-horizontal" size={22} color={colors.text} />
+          </PressableScale>
+        ) : undefined
+      }
     >
       {pageError ? (
         <View style={styles.errorCard} accessibilityRole="alert">
@@ -101,6 +114,15 @@ export function AsmMrProfileView({ mrId }: { mrId: string }) {
         <ActivityIndicator style={styles.spinner} size="large" color={colors.goldText} />
       ) : (
         <>
+          {status === "SUSPENDED" ? <Banner tone="warning" message={SUSPENDED_BANNER} /> : null}
+          {status !== null && !manageable ? (
+            <View style={styles.readOnly} accessible accessibilityLabel="Exited. This profile is read-only.">
+              <Badge label="Exited" tone="neutral" icon="lock-closed-outline" />
+              <Text style={styles.muted} maxFontSizeMultiplier={fontScale.header}>
+                Left the company · Read-only profile
+              </Text>
+            </View>
+          ) : null}
           <ProfileHero profile={profile} onChat={() => open(`/(asm)/messages/${mrId}`)} />
           <AsmMrMonthCard
             nav={nav}
@@ -133,6 +155,20 @@ export function AsmMrProfileView({ mrId }: { mrId: string }) {
               monthYear={month.monthYear}
               target={month.target}
               onClose={() => setTargetOpen(false)}
+            />
+          ) : null}
+          {manageable && status !== null ? (
+            <AsmMrStatusSheet
+              visible={manageOpen}
+              mrId={mrId}
+              mrName={profile.mr.full_name}
+              status={status}
+              onClose={() => setManageOpen(false)}
+              onManageTerritory={() => {
+                setManageOpen(false);
+                open("/(asm)/territories");
+              }}
+              onChanged={() => home.refetch()}
             />
           ) : null}
         </>
@@ -323,6 +359,8 @@ function DetailRow({
 const styles = StyleSheet.create({
   flex: { flex: 1, minWidth: 0 },
   spinner: { marginVertical: spacing.xl },
+  manage: { width: touchTarget.min, height: touchTarget.min, alignItems: "center", justifyContent: "center", marginRight: -spacing.xs },
+  readOnly: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: spacing.xs },
   card: {
     padding: spacing.md,
     gap: spacing.md,

@@ -8,6 +8,7 @@ import { PressableScale } from "../../components/pressable-scale";
 import { useGuardedNavigate } from "../../hooks/use-guarded-navigate";
 import { useUserRefresh } from "../../hooks/use-user-refresh";
 import { colors, fontScale, radii, shadows, spacing, tabularNums, touchTarget, typography } from "../../theme/tokens";
+import { AsmAddMrSheet } from "./asm-add-mr-sheet";
 import { buildTeamRoster, filterTeamRoster, formatRosterStats, teamRosterSubtitle, type TeamRosterRow } from "./asm-team-roster";
 import { useAsmHomeView } from "./use-asm-home-view";
 
@@ -18,6 +19,7 @@ export function AsmTeamRosterView() {
   const open = useGuardedNavigate();
   const home = useAsmHomeView();
   const [query, setQuery] = useState("");
+  const [addOpen, setAddOpen] = useState(false);
   const pull = useUserRefresh(() => home.refetch());
 
   const source = home.loaded?.data ?? null;
@@ -32,7 +34,20 @@ export function AsmTeamRosterView() {
   const messageMr = (mrId: string) => open(`/(asm)/messages/${mrId}`);
 
   return (
-    <PageScreen title="My Team" subtitle={roster ? teamRosterSubtitle(roster) : undefined} refreshing={pull.refreshing} onRefresh={() => void pull.refresh()}>
+    <PageScreen
+      title="My Team"
+      subtitle={roster ? teamRosterSubtitle(roster) : undefined}
+      refreshing={pull.refreshing}
+      onRefresh={() => void pull.refresh()}
+      headerRight={
+        <PressableScale accessibilityRole="button" accessibilityLabel="Add MR" accessibilityHint="Opens the Add MR form" onPress={() => setAddOpen(true)} hitSlop={4} style={styles.add}>
+          <Ionicons name="add" size={20} color={colors.goldText} />
+          <Text style={styles.addText} maxFontSizeMultiplier={fontScale.header}>
+            Add MR
+          </Text>
+        </PressableScale>
+      }
+    >
       {home.loaded?.fromCache || stale ? <Banner tone="info" message="Showing offline data — pull down to refresh live status." /> : null}
       {!roster ? (
         home.error ? (
@@ -60,6 +75,7 @@ export function AsmTeamRosterView() {
           {home.view?.teamTruncated ? <Text style={styles.note}>Showing the first 100 MRs on your team.</Text> : null}
         </>
       )}
+      <AsmAddMrSheet visible={addOpen} onClose={() => setAddOpen(false)} onCreated={() => home.refetch()} />
     </PageScreen>
   );
 }
@@ -139,6 +155,20 @@ function RosterCard({ row, onPress, onMessage }: { row: TeamRosterRow; onPress: 
 }
 
 const styles = StyleSheet.create({
+  add: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: spacing.xxs,
+    minHeight: touchTarget.min,
+    minWidth: touchTarget.min,
+    paddingHorizontal: spacing.sm,
+    borderRadius: radii.pill,
+    backgroundColor: colors.goldBadge,
+    borderWidth: 1,
+    borderColor: colors.goldBorder,
+  },
+  addText: { ...typography.label, fontWeight: "700", color: colors.goldText },
   spinner: { marginVertical: spacing.xl },
   empty: { ...typography.body, color: colors.textMuted, paddingVertical: spacing.sm },
   note: { ...typography.caption, color: colors.textMuted },

@@ -77,7 +77,17 @@ export function AsmHomeHeader({ greeting, name, zone, dateLabel, unread, onOpenM
         </View>
       </View>
 
-      {zone ? <AsmAreasDropdown visible={areasOpen} zone={zone} onClose={() => setAreasOpen(false)} /> : null}
+      {zone ? (
+        <AsmAreasDropdown
+          visible={areasOpen}
+          zone={zone}
+          onClose={() => setAreasOpen(false)}
+          onManageTerritories={() => {
+            setAreasOpen(false);
+            open("/(asm)/territories");
+          }}
+        />
+      ) : null}
     </View>
   );
 }

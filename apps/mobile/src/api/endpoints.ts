@@ -1,6 +1,9 @@
 import {
   AlertListResponseSchema,
+  AssignAreaMrRequestSchema,
   ChemistVisitRecapsResponseSchema,
+  CreateUserRequestSchema,
+  CreateUserResponseSchema,
   DirectMessageListResponseSchema,
   DirectMessageThreadsResponseSchema,
   DoctorVisitRecapsResponseSchema,
@@ -12,13 +15,16 @@ import {
   MrProfileResponseSchema,
   MrSummaryResponseSchema,
   ProductListResponseSchema,
+  SafeUserSchema,
   SendDirectMessageResponseSchema,
   TeamSummaryResponseSchema,
   TrackingSettingsResponseSchema,
+  UpdateUserStatusRequestSchema,
   UpsertMrMonthlyTargetResponseSchema,
   VISIT_RECAP_MAX_LIMIT,
   type AlertListResponse,
   type ChemistVisitRecapsResponse,
+  type CreateUserResponse,
   type DirectMessageListResponse,
   type DirectMessageThreadsResponse,
   type DoctorVisitRecapsResponse,
@@ -30,16 +36,18 @@ import {
   type MrProfileResponse,
   type MrSummaryResponse,
   type ProductListResponse,
+  type SafeUser,
   type SendDirectMessageResponse,
   type TeamSummaryResponse,
   type TrackingSettingsResponse,
   type UpsertMrMonthlyTargetResponse,
 } from "@dravya/shared";
-import type { z } from "zod";
+import { z } from "zod";
 import type { ApiClient } from "./client";
 import { MorningBundleResponseSchema, type MorningBundleResponse } from "./morning-bundle";
 import {
   ApprovalListResponseSchema,
+  AssignAreaMrResponseSchema,
   ChemistDetailResponseSchema,
   DoctorDetailResponseSchema,
   LinkRequestListResponseSchema,
@@ -48,7 +56,9 @@ import {
   NotificationListResponseSchema,
   PlannerEventListResponseSchema,
   RoutePlanListResponseSchema,
+  UnassignAreaMrResponseSchema,
   type ApprovalListResponse,
+  type AssignAreaMrResponse,
   type EntityDetail,
   type LinkRequestListResponse,
   type MyTerritoriesResponse,
@@ -56,7 +66,14 @@ import {
   type NotificationListResponse,
   type PlannerEventListResponse,
   type RoutePlanListResponse,
+  type UnassignAreaMrResponse,
 } from "./read-models";
+
+/** The only statuses the ASM app may set: suspend and reactivate. Marking an MR as exited is an RBM-and-above action. */
+export const ASM_MR_STATUSES = ["ACTIVE", "SUSPENDED"] as const;
+export type AsmMrStatus = (typeof ASM_MR_STATUSES)[number];
+
+const UpdateUserStatusResponseSchema = z.object({ user: SafeUserSchema });
 
 /** Query-string builder: drops undefined values and percent-encodes the rest (no token ever goes in a URL). */
 export function buildQuery(params: Record<string, string | number | undefined>): string {
@@ -257,5 +274,40 @@ export function createEndpoints(api: Pick<ApiClient, "request">) {
         body: {},
         schema: MarkThreadReadResponseSchema,
       }),
+
+    /**
+     * POST /api/users: an ASM creates an MR on their own team (role and manager come from the server). The body is
+     * re-parsed through the strict shared schema, so only `full_name`, `email` and `phone` (as +91XXXXXXXXXX) go out.
+     * `temporary_password` comes back only when the welcome email was not sent.
+     */
+    createMr: (body: { full_name: string; email: string; phone: string }): Promise<CreateUserResponse> =>
+      api.request("/api/users", {
+        method: "POST",
+        body: CreateUserRequestSchema.parse({ full_name: body.full_name, email: body.email, phone: body.phone }),
+        schema: CreateUserResponseSchema,
+      }),
+
+    /** PATCH /api/users/:id/status: suspend or reactivate a direct-report MR. */
+    updateMrStatus: async (mrId: string, status: AsmMrStatus): Promise<SafeUser> => {
+      if (!(ASM_MR_STATUSES as readonly string[]).includes(status)) throw new Error(`Unsupported MR status: ${status}`);
+      const { user } = await api.request(`/api/users/${encodeURIComponent(mrId)}/status`, {
+        method: "PATCH",
+        body: UpdateUserStatusRequestSchema.parse({ status }),
+        schema: UpdateUserStatusResponseSchema,
+      });
+      return user;
+    },
+
+    /** POST /api/areas/:areaId/mr: assigns a vacant Area, or atomically swaps the active MR of an occupied one. */
+    assignAreaMr: (areaId: string, mrId: string): Promise<AssignAreaMrResponse> =>
+      api.request(`/api/areas/${encodeURIComponent(areaId)}/mr`, {
+        method: "POST",
+        body: AssignAreaMrRequestSchema.parse({ mr_id: mrId }),
+        schema: AssignAreaMrResponseSchema,
+      }),
+
+    /** DELETE /api/areas/:areaId/mr: the Area becomes vacant at once; assignment history and visits stay. */
+    unassignAreaMr: (areaId: string): Promise<UnassignAreaMrResponse> =>
+      api.request(`/api/areas/${encodeURIComponent(areaId)}/mr`, { method: "DELETE", schema: UnassignAreaMrResponseSchema }),
   };
 }

@@ -8,6 +8,8 @@ export type AsmZoneArea = {
   name: string;
   /** Secondary code, null when it would just repeat `name`. */
   code: string | null;
+  /** The assigned MR's user id, null when the Area is vacant. */
+  mrId: string | null;
   mrName: string | null;
   /** Vacant: no MR assigned (`needs_mr`, or no MR name to show). */
   needsMr: boolean;
@@ -59,7 +61,7 @@ function toZoneArea(area: AsmZone["areas"][number]): AsmZoneArea {
   const name = areaLabel(area);
   const code = area.code.trim();
   const mrName = area.mr?.full_name.trim() || null;
-  return { id: area.id, name, code: code && code !== name ? code : null, mrName, needsMr: area.needs_mr || mrName === null };
+  return { id: area.id, name, code: code && code !== name ? code : null, mrId: area.mr?.id ?? null, mrName, needsMr: area.needs_mr || mrName === null };
 }
 
 /**

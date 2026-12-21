@@ -138,6 +138,22 @@ export const MyTerritoriesResponseSchema = z.discriminatedUnion("role", [MrTerri
 export type MyTerritoriesResponse = z.output<typeof MyTerritoriesResponseSchema>;
 
 /* -------------------------------------------------------------------------- */
+/* POST / DELETE /api/areas/:areaId/mr (ASM assigns, swaps or benches an Area's MR) */
+/* -------------------------------------------------------------------------- */
+
+/** 201 on a new assignment or swap, 200 when the MR already held the Area (`swapped: false`, no previous MR). */
+export const AssignAreaMrResponseSchema = z.object({
+  assignment: z.object({ id: z.uuid(), area_id: z.uuid(), mr_user_id: z.uuid(), assigned_at: isoLike }),
+  previous_mr_id: z.uuid().nullable(),
+  swapped: z.boolean(),
+});
+export type AssignAreaMrResponse = z.output<typeof AssignAreaMrResponseSchema>;
+
+/** `ended: false` when the Area was already vacant (idempotent). */
+export const UnassignAreaMrResponseSchema = z.object({ ended: z.boolean(), previous_mr_id: z.uuid().nullable() });
+export type UnassignAreaMrResponse = z.output<typeof UnassignAreaMrResponseSchema>;
+
+/* -------------------------------------------------------------------------- */
 /* GET /api/doctors/:id and GET /api/chemists/:id (territory + chemist NEW/EXISTING) */
 /* -------------------------------------------------------------------------- */
 

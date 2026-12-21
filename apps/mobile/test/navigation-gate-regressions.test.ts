@@ -185,11 +185,14 @@ describe("ASM shell never stacks duplicate screens", () => {
     assert.match(read("app/(asm)/profile.tsx"), /<PageScreen title="Profile" showBack backFallback="\/\(asm\)\/\(tabs\)">/);
     assert.match(read("app/(asm)/notifications.tsx"), /<NotificationsView showBack \/>/);
     assert.match(read("app/(asm)/messages/[peerId].tsx"), /backFallback="\/\(asm\)\/\(tabs\)\/messages"/);
-    for (const screen of ["directory", "territories", "activity-log", "products"]) {
+    for (const screen of ["directory", "activity-log", "products"]) {
       const source = read(`app/(asm)/${screen}.tsx`);
       assert.match(source, /<ComingSoon/, screen);
       assert.match(source, tabsBack, screen);
     }
+    assert.match(read("app/(asm)/territories.tsx"), /<AsmTerritoriesView \/>/);
+    assert.equal(read("app/(asm)/territories.tsx").includes("ComingSoon"), false, "Territory & Handovers is no longer a placeholder");
+    assert.match(read("features/asm/asm-territories-view.tsx"), tabsBack);
     assert.match(read("app/(asm)/eod-reports.tsx"), /<AsmEodReportsScreen \/>/);
     assert.match(read("app/(asm)/planner.tsx"), /<AsmPlannerScreen \/>/);
     assert.match(read("features/asm/asm-eod-reports-screen.tsx"), tabsBack);
@@ -210,13 +213,16 @@ describe("ASM shell never stacks duplicate screens", () => {
     assert.match(profile, /\{signOutDialog\}/);
   });
 
-  it("the Assigned Areas dropdown is covered by the scans above and never navigates or fetches", () => {
+  it("the Assigned Areas dropdown is covered by the scans above and never navigates or fetches itself", () => {
     const dropdown = asmFeatureFiles.find(({ file }) => file.replace(/\\/g, "/") === "features/asm/asm-areas-dropdown.tsx");
     assert.ok(dropdown, "asm-areas-dropdown.tsx is in the scanned features/asm set");
     for (const banned of ["router.", "useRouter", "useGuardedNavigate", '"/(mr)', "useQuery", "useTerritory", "endpoints", "/api/"]) {
       assert.equal(dropdown.source.includes(banned), false, banned);
     }
     assert.match(dropdown.source, /<SheetModal/);
+    assert.match(dropdown.source, /label="Manage Territories"[\s\S]{0,120}trailingIcon="arrow-forward"[\s\S]{0,160}onPress=\{onManageTerritories\}/);
+    const header = read("features/asm/asm-home-header.tsx");
+    assert.match(header, /onManageTerritories=\{\(\) => \{\s*setAreasOpen\(false\);\s*open\("\/\(asm\)\/territories"\);\s*\}\}/, "the Home header closes the sheet, then opens Territory & Handovers guarded");
   });
 
   it("only the shared useTerritory() hook reads territory on ASM Home, Profile and the dropdown", () => {
@@ -392,6 +398,95 @@ describe("ASM shell never stacks duplicate screens", () => {
     assert.match(card, /disabled=\{!nav\.canGoOlder\}/);
     assert.match(card, /disabled=\{!nav\.canGoNewer\}/);
     assert.match(card, /width: touchTarget\.min,\s+height: touchTarget\.min,/);
+  });
+
+  it("MR lifecycle (Add MR, Territory & Handovers, Suspend / Reactivate): typed endpoints, guarded navigation, tokens only", () => {
+    const sources = {
+      route: read("app/(asm)/territories.tsx"),
+      addMrModel: read("features/asm/asm-add-mr.ts"),
+      addMrSheet: read("features/asm/asm-add-mr-sheet.tsx"),
+      territoriesModel: read("features/asm/asm-territories.ts"),
+      territoriesView: read("features/asm/asm-territories-view.tsx"),
+      areaSheet: read("features/asm/asm-area-manage-sheet.tsx"),
+      statusSheet: read("features/asm/asm-mr-status-sheet.tsx"),
+      sheetAction: read("features/asm/asm-sheet-action.tsx"),
+    };
+    for (const [name, source] of Object.entries(sources)) {
+      for (const banned of ["router.push(", "useRouter", '"/(mr)', "/(mr)/", "storage/outbox", "sync/outbox-flusher"]) {
+        assert.equal(source.includes(banned), false, `${name}: ${banned}`);
+      }
+      assert.equal(/(^|[^.\w])fetch\(/.test(source), false, `${name}: no direct fetch()`);
+      assert.equal(/["'`]\/api\//.test(source), false, `${name}: no direct /api/ path`);
+      assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(source), false, `${name}: no hardcoded hex colors`);
+      assert.equal(/rgba?\(/.test(source), false, `${name}: no inline rgba colors`);
+    }
+    for (const name of ["addMrModel", "territoriesModel"] as const) {
+      for (const banned of ["react-native", "useQuery", "useMutation", "endpoints", "Date.now(", "new Date()"]) {
+        assert.equal(sources[name].includes(banned), false, `pure model ${name}: ${banned}`);
+      }
+    }
+
+    const endpointsSource = read("api/endpoints.ts");
+    assert.match(endpointsSource, /createMr: \(body: \{ full_name: string; email: string; phone: string \}\)/);
+    assert.match(endpointsSource, /CreateUserRequestSchema\.parse\(\{ full_name: body\.full_name, email: body\.email, phone: body\.phone \}\)/);
+    assert.match(endpointsSource, /schema: CreateUserResponseSchema/);
+    assert.match(endpointsSource, /export const ASM_MR_STATUSES = \["ACTIVE", "SUSPENDED"\] as const;/);
+    assert.match(endpointsSource, /updateMrStatus: async \(mrId: string, status: AsmMrStatus\)/);
+    assert.match(endpointsSource, /AssignAreaMrRequestSchema\.parse\(\{ mr_id: mrId \}\)/);
+    assert.match(endpointsSource, /unassignAreaMr: \(areaId: string\)[\s\S]{0,160}method: "DELETE"/);
+    for (const source of [endpointsSource, sources.statusSheet]) {
+      assert.equal(/status:\s*["'`]EXITED["'`]/.test(source), false, "the ASM app never sends status EXITED");
+      assert.equal(source.includes('"EXITED"'), false, "no EXITED literal on the ASM status write path");
+    }
+
+    assert.match(sources.addMrSheet, /endpoints\.createMr\(/);
+    assert.match(sources.addMrSheet, /endpoints\.assignAreaMr\(areaId, created\.user\.id\)/);
+    assert.match(sources.addMrSheet, /partitionStillVacant\(/, "a stale cache never turns Add MR into a silent swap");
+    assert.match(sources.addMrSheet, /Share\.share\(/);
+    assert.equal(sources.addMrSheet.includes("expo-clipboard"), false, "no new clipboard package");
+    assert.match(sources.addMrSheet, /outcome\.mode === "CREDENTIALS" && password/);
+    for (const token of ["colors.espresso,", "colors.espressoBorder", "colors.espressoGold", "colors.onEspresso }", "colors.onEspressoMuted"]) {
+      assert.ok(sources.addMrSheet.includes(token), `credentials card: ${token}`);
+    }
+    assert.match(sources.addMrModel, /area\.needsMr === true && area\.mrId === null/);
+
+    const roster = read("features/asm/asm-team-roster-view.tsx");
+    assert.match(roster, /headerRight=\{/);
+    assert.match(roster, /accessibilityLabel="Add MR"/);
+    assert.match(roster, /minHeight: touchTarget\.min,\s+minWidth: touchTarget\.min,/);
+    assert.match(roster, /<AsmAddMrSheet visible=\{addOpen\} onClose=\{\(\) => setAddOpen\(false\)\} onCreated=\{\(\) => home\.refetch\(\)\} \/>/);
+
+    const view = sources.territoriesView;
+    assert.match(view, /title="Territory & Handovers"/);
+    assert.match(view, /const open = useGuardedNavigate\(\);/);
+    assert.match(view, /useAsmHomeView\(\)/);
+    assert.match(view, /useUserRefresh\(/);
+    assert.match(view, /placeholder="Search area code, name, or MR\.\.\."/);
+    assert.match(view, /<FilterPills/);
+    assert.match(view, /accessibilityLabel=\{`Manage \$\{code\}`\}/);
+    assert.match(view, /manage: \{ width: touchTarget\.min, height: touchTarget\.min/);
+    assert.match(view, /onViewProfile=\{\(mrId\) => open\(`\/\(asm\)\/mr\/\$\{mrId\}`\)\}/);
+    assert.match(view, /onChanged=\{\(\) => home\.refetch\(\)\}/);
+    for (const token of ["colors.espresso,", "colors.espressoBorder", "colors.espressoDivider", "colors.onEspresso }", "colors.onEspressoMuted"]) {
+      assert.ok(view.includes(token), `summary strip: ${token}`);
+    }
+
+    assert.match(sources.areaSheet, /endpoints\.assignAreaMr\(area\.id, next\.mrId\)/);
+    assert.match(sources.areaSheet, /endpoints\.unassignAreaMr\(area\.id\)/);
+    assert.match(sources.areaSheet, /swapConfirmMessage\(/);
+    assert.match(sources.areaSheet, /unassignConfirmMessage\(/);
+    assert.match(sources.areaSheet, /queryKey: \[MR_PROFILE_QUERY_KEY\]/);
+    assert.equal(sources.areaSheet.includes("useGuardedNavigate"), false, "the sheet hands navigation back to the screen");
+
+    const profile = read("features/asm/asm-mr-profile-view.tsx");
+    assert.match(sources.statusSheet, /endpoints\.updateMrStatus\(mrId, NEXT_STATUS\[next\]\)/);
+    assert.match(sources.statusSheet, /queryKey: \[MR_PROFILE_QUERY_KEY, mrId\]/);
+    assert.match(sources.statusSheet, /SUSPEND_CONFIRM_POINTS/);
+    assert.match(profile, /accessibilityLabel="Manage MR"/);
+    assert.match(profile, /const manageable = status !== null && canManageMr\(status\);/);
+    assert.match(profile, /status === "SUSPENDED" \? <Banner tone="warning" message=\{SUSPENDED_BANNER\} \/>/);
+    assert.match(profile, /open\("\/\(asm\)\/territories"\)/);
+    assert.match(profile, /onChanged=\{\(\) => home\.refetch\(\)\}/);
   });
 
   it("MR EOD Report: nested route, guarded Back, typed endpoint only, no MR outbox, tokens only", () => {

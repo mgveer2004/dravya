@@ -1,5 +1,6 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
+import { Button } from "../../components/button";
 import { Badge } from "../../components/home-ui";
 import { PressableScale } from "../../components/pressable-scale";
 import { SheetModal } from "../../components/sheet-modal";
@@ -13,10 +14,15 @@ type AsmAreasDropdownProps = {
   visible: boolean;
   zone: AsmZoneSummary;
   onClose: () => void;
+  /** Footer CTA: the caller closes the sheet and opens Territory & Handovers. */
+  onManageTerritories: () => void;
 };
 
-/** Assigned Areas sheet behind the Home zone pill: every Area per zone with its MR, or Vacant. No navigation, no request. */
-export function AsmAreasDropdown({ visible, zone, onClose }: AsmAreasDropdownProps) {
+/**
+ * Assigned Areas sheet behind the Home zone pill: every Area per zone with its MR, or Vacant. It makes no request and
+ * does not navigate itself; the footer hands off to the caller.
+ */
+export function AsmAreasDropdown({ visible, zone, onClose, onManageTerritories }: AsmAreasDropdownProps) {
   const { height } = useWindowDimensions();
   const multiZone = zone.groups.length > 1;
 
@@ -57,6 +63,15 @@ export function AsmAreasDropdown({ visible, zone, onClose }: AsmAreasDropdownPro
           ))}
         </ScrollView>
       )}
+      <View style={styles.footer}>
+        <Button
+          label="Manage Territories"
+          variant="secondary"
+          trailingIcon="arrow-forward"
+          accessibilityHint="Opens Territory & Handovers"
+          onPress={onManageTerritories}
+        />
+      </View>
     </SheetModal>
   );
 }
@@ -109,4 +124,5 @@ const styles = StyleSheet.create({
   areaCode: { ...typography.caption, color: colors.textMuted, letterSpacing: 0.3 },
   status: { flexShrink: 1, maxWidth: "48%", alignItems: "flex-end" },
   empty: { ...typography.body, color: colors.textMuted, paddingVertical: spacing.xs },
+  footer: { paddingTop: spacing.xs, borderTopWidth: 1, borderTopColor: colors.hairlineWarm },
 });
